@@ -94,7 +94,8 @@ def _time(seconds: float) -> str:
 def _played(c: dict) -> str:
     stages = c["seconds_by_stage"]
     menus = sum(v for k, v in stages.items() if k in ("menu", "transition"))
-    text = f"{_time(c['total_play_seconds'])} played over {c['sessions_total']} sessions"
+    text = f"{_time(c['total_play_seconds'])} played over {c['sessions_total']} session"
+    text += "" if c["sessions_total"] == 1 else "s"
     if menus:
         text += f", {_time(menus)} of it in menus"
     if stages.get("untagged"):

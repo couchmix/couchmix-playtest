@@ -143,7 +143,9 @@ def test_recording_and_index_work_offline(browser_path, trial_factory, tmp_path)
         assert page.locator("#position").inner_text() == "#2 / 8"
         page.locator("a[data-i='8']").first.click()
         assert page.locator("#frame").get_attribute("src") == "screens/008.jpg"
-        page.wait_for_function("document.querySelector('#frame').naturalWidth===960")
+        # wait_for_function polls with eval, which the page's security policy blocks.
+        page.eval_on_selector("#frame", "image => image.decode()")
+        assert page.eval_on_selector("#frame", "image => image.naturalWidth") == 960
         for width in (390, 1280):
             page.set_viewport_size({"width": width, "height": 780})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
