@@ -497,22 +497,7 @@ class CouchmixRuntime:
         self.last_action = action
         film = None if boot else self.film
         self.burst_frames = []
-        self._unfreeze()
         segments = list(self.game.validate(action).segments())
-        if boot:
-            # Wait until non-blank content appears and any attached game drains
-            # its opening controller probe (clearing static boot splash screens).
-            wait_start = time.monotonic()
-            settle_deadline = wait_start + DEFAULT_SETTLE_MAX_S
-            while time.monotonic() < settle_deadline:
-                self._ensure_alive()
-                if not self._is_blank(self._capture()):
-                    break
-                time.sleep(0.25)
-            self._wait_evdev_drain(settle_deadline)
-            extra_s = max(0.0, time.monotonic() - wait_start)
-            if extra_s >= 0.5:
-                self.idle_ticks += round(extra_s * FPS)
         total_s = action.ticks / FPS
         burst = max(1, min(12, int(burst)))
         capture_at: list[float] = []
@@ -520,12 +505,27 @@ class CouchmixRuntime:
             # Capture (burst - 1) intermediate frames evenly across the active action;
             # the final frozen frame completes the burst.
             capture_at = [total_s * i / burst for i in range(1, burst)]
-        if film:
-            film.begin(tick, step_id, self.last_image, watching)
-        action_start = time.monotonic()
         next_cap = 0
         held: list[int] = []
         try:
+            self._unfreeze()
+            if boot:
+                # Wait until non-blank content appears and any attached game drains
+                # its opening controller probe (clearing static boot splash screens).
+                wait_start = time.monotonic()
+                settle_deadline = wait_start + DEFAULT_SETTLE_MAX_S
+                while time.monotonic() < settle_deadline:
+                    self._ensure_alive()
+                    if not self._is_blank(self._capture()):
+                        break
+                    time.sleep(0.25)
+                self._wait_evdev_drain(settle_deadline)
+                extra_s = max(0.0, time.monotonic() - wait_start)
+                if extra_s >= 0.5:
+                    self.idle_ticks += round(extra_s * FPS)
+            if film:
+                film.begin(tick, step_id, self.last_image, watching)
+            action_start = time.monotonic()
             for keys, frames in segments:
                 if held and film and film.tripped.is_set():
                     break
@@ -569,14 +569,18 @@ class CouchmixRuntime:
                 post_s = max(0.0, time.monotonic() - post_start)
                 if post_s >= 0.5:
                     self.idle_ticks += round(post_s * FPS)
-        finally:
-            # An error mid-move must not leave the game running while the agent thinks.
             if film:
                 film.pause()
             self._freeze()
-        # Allow labwc one compositor refresh to finish presenting the last committed buffer.
-        time.sleep(0.03)
-        final = self._capture()
+            # Allow labwc one compositor refresh to finish presenting the last committed buffer.
+            time.sleep(0.03)
+            final = self._capture()
+        except BaseException:
+            # An error must not leave the game running while the agent thinks, or a late picture behind.
+            if film:
+                film.drop()
+            self._freeze()
+            raise
         if film:
             film.end(final, tick + self.last_action.ticks)
         self.last_image = final

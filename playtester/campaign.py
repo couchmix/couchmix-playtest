@@ -385,6 +385,21 @@ def _finding_rules(directory: Path, entry: dict):
             )
 
 
+def _link_screens(directory: Path, session: str, frames: list[int] | None, evidence: list[str]):
+    """Add the screenshots of the named frames to a finding's evidence."""
+    if not session:
+        return
+    sdir = directory / "sessions" / session
+    if not sdir.is_dir():
+        sdir = directory / session
+    for fid in frames or []:
+        candidate = sdir / f"screens/{int(fid):03}.jpg"
+        if candidate.is_file():
+            rel = candidate.resolve().relative_to(directory).as_posix()
+            if rel not in evidence:
+                evidence.append(rel)
+
+
 @transaction
 def add_finding(
     directory: Path,
@@ -419,18 +434,7 @@ def add_finding(
         raise ValueError("Finding requires both a non-empty title and summary")
 
     evidence = _normalize_evidence(directory, evidence_files)
-    # Auto-link frame screenshots if session + frames were provided and no explicit evidence given.
-    if session and frames:
-        sdir = directory / "sessions" / session
-        if not sdir.is_dir():
-            sdir = directory / session
-        if sdir.is_dir():
-            for fid in frames:
-                candidate = sdir / f"screens/{int(fid):03}.jpg"
-                if candidate.is_file():
-                    rel = candidate.resolve().relative_to(directory).as_posix()
-                    if rel not in evidence:
-                        evidence.append(rel)
+    _link_screens(directory, session, frames, evidence)
 
     next_num = max((int(f["id"][1:]) for f in findings if f["id"][1:].isdigit()), default=0) + 1
     entry = {
@@ -497,6 +501,8 @@ def update_finding(
     current = campaign.get("format", 1) >= state.FORMAT
     if current and status == "confirmed":
         raise ValueError("Only a second agent's review confirms a finding (campaign review)")
+    if current and status == "hypothesis" and target["status"] == "confirmed":
+        raise ValueError(f"{target['reviewed_by']} confirmed this. Change the finding to send it back to review")
     if current and severity is not None and target["status"] == "confirmed":
         raise ValueError(
             f"{target['reviewed_by']} set this severity. If new evidence changes it, add the "
@@ -550,6 +556,8 @@ def update_finding(
         if lines is not None:
             target["lines"] = [x.upper() for x in lines]
         _finding_rules(directory, target)
+        if session is not None or frames is not None:
+            _link_screens(directory, target["session"], target["frames"], target["evidence_files"])
         # A verdict only covers the text and evidence it was given for. Undoing an edit restores it.
         verdict = standing(target, state.load(directory, "reviews", []))
         if target["status"] != "dropped":
@@ -557,6 +565,7 @@ def update_finding(
             target["status"] = "confirmed" if good else "hypothesis"
             if good:
                 target["severity"] = verdict["severity"]
+                target["author_severity"] = verdict["author_severity"]
     target["updated"] = _now()
     campaign["updated"] = _now()
     write_json(directory / "findings.json", findings)

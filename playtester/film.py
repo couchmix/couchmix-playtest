@@ -127,6 +127,13 @@ class Filmer:
             if after is not None and self.trip is None:
                 self._compare(after, self._elapsed() if tick is None else tick, final=True)
 
+    def drop(self):
+        """Stop filming an action that failed, and discard the picture in flight."""
+        with self._changed:
+            self._rolling = False
+            self._take += 1
+            self._changed.notify_all()
+
     def _elapsed(self) -> int:
         return self._tick + round((time.monotonic() - self._started) * FPS)
 
@@ -156,11 +163,12 @@ class Filmer:
                 tick, step = self._elapsed(), self._step
             try:
                 image = self.capture()
-                image.resize(FILM_SIZE).save(self.folder / f"{self.count:06}.jpg", quality=84)
+                small = image.resize(FILM_SIZE)
                 with self._changed:
                     if take == self._take:
                         if self.trip is None:
                             self._compare(image, tick)
+                        small.save(self.folder / f"{self.count:06}.jpg", quality=84)
                         row = {"n": self.count, "tick": tick, "step": step}
                         self._index.write(json.dumps(row) + "\n")
                         self._index.flush()
@@ -180,6 +188,7 @@ class Filmer:
         with self._changed:
             self._rolling = False
             self._closed = True
+            self._take += 1  # A capture can outlast the wait below. Its picture is dropped.
             self._changed.notify_all()
         self._thread.join(timeout=3.0)
         self._index.close()

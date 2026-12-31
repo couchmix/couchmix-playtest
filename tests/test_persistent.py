@@ -253,6 +253,13 @@ def test_the_player_cannot_undo_a_verdict(camp):
     assert [i["id"] for i in verdicts.waiting(camp)] == ["F01"]
     row = update_finding(camp, "F01", summary="It hovers.")["finding"]
     assert (row["status"], row["severity"]) == ("confirmed", "polish") and not verdicts.waiting(camp)
+    with pytest.raises(ValueError, match="Neon confirmed this"):
+        update_finding(camp, "F01", status="hypothesis")
+
+    # Agreeing with the reviewer along the way doesn't hide that the player first said blocker.
+    update_finding(camp, "F01", summary="Worse than it was.")
+    row = update_finding(camp, "F01", summary="It hovers.", severity="polish")["finding"]
+    assert (row["severity"], row["author_severity"]) == ("polish", "blocker")
 
     # Making a refuted claim again leaves it refuted, for findings and goals alike.
     submit(camp, "F01", "refuted")
@@ -261,6 +268,13 @@ def test_the_player_cannot_undo_a_verdict(camp):
     submit(camp, "G05", "refuted")
     goals.close(camp, "G05", "not-applicable", reason="One raft")
     assert [i["id"] for i in verdicts.waiting(camp)] == ["F01", "G05"]
+
+
+def test_naming_the_frames_later_links_their_pictures(camp):
+    record(camp, "a", play())
+    finding(camp, session="", frames=[], source_ref="hat.gd:3")
+    row = update_finding(camp, "F01", session="a", frames=[4])["finding"]
+    assert row["evidence_files"] == ["sessions/a/screens/004.jpg"]
 
 
 def test_an_unclear_finding_can_be_refiled(camp):

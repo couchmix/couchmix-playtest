@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageDraw
@@ -170,24 +171,49 @@ def test_awkward_folders_and_the_last_picture(tmp_path):
     assert cut(folder, 117, 120, tmp_path / "tail.mp4").stat().st_size > 1000
 
 
-def test_an_error_mid_move_leaves_the_game_frozen(tmp_path):
+@pytest.mark.parametrize("fails", ["validate", "boot", "send", "last picture"])
+def test_an_error_leaves_the_game_frozen_and_no_late_picture(tmp_path, fails):
     from playtester.game import Step
     from playtester.runtime import CouchmixRuntime
 
-    class Broken:
-        def send(self, _keys):
-            raise RuntimeError("controller went away")
+    def broken(*_args):
+        time.sleep(0.05)
+        raise RuntimeError("went away")
 
-    game = type("Game", (), {"validate": staticmethod(lambda action: action)})
+    def slow():
+        time.sleep(0.3)
+        return screen()
+
     runtime = object.__new__(CouchmixRuntime)
-    runtime.game, runtime.proxy, runtime.last_image = game, Broken(), None
-    runtime.film = Filmer(tmp_path, screen, fps=40)
-    calls = []
-    runtime._unfreeze = lambda: calls.append("run")
-    runtime._freeze = lambda: calls.append("freeze")
+    runtime.game = SimpleNamespace(validate=broken if fails == "validate" else lambda action: action)
+    runtime.proxy = SimpleNamespace(
+        send=broken if fails == "send" else lambda _keys: None,
+        verify=lambda _state, _frames: {"evdev_clients": 1},
+    )
+    runtime.last_image, runtime.ticks, runtime.pad_opened, runtime.frozen = None, 0, True, True
+    runtime._ensure_alive = lambda: None
+    runtime._capture = broken
+    runtime._unfreeze = lambda: setattr(runtime, "frozen", False)
+    runtime._freeze = lambda: setattr(runtime, "frozen", True)
+    film = runtime.film = Filmer(tmp_path, slow, fps=40)
     try:
         with pytest.raises(RuntimeError, match="went away"):
-            runtime.step(Step(("a",), 5), step_id=1, watching=True)
-        assert calls == ["run", "freeze"] and not runtime.film._rolling
+            runtime.step(Step(("a",), 5), boot=fails == "boot", step_id=1, watching=True)
+        assert runtime.frozen and not film._rolling
+        time.sleep(0.4)
+        assert read_index(tmp_path) == [] and not list((tmp_path / "film").glob("*.jpg"))
     finally:
-        runtime.film.close()
+        film.close()
+
+
+def test_closing_during_a_slow_picture_drops_it(tmp_path):
+    def slow():
+        time.sleep(3.4)
+        return screen()
+
+    film = Filmer(tmp_path, slow, fps=40)
+    film.begin(0, 1, None, watching=False)
+    time.sleep(0.05)
+    film.close()
+    film._thread.join(2)
+    assert film.error is None and not list((tmp_path / "film").glob("*.jpg"))
