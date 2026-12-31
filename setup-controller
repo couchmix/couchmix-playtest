@@ -1,0 +1,39 @@
+#!/bin/sh
+# Build the local Couchmix pad shim and ensure web-runtime support libraries.
+# No root access, /dev/uinput, or paired console required.
+set -eu
+base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+couchmix="${COUCHMIX_ROOT:-$base/../couchmix}"
+[ -r "$couchmix/console/input/couchmix_input.py" ] || {
+    echo "Set COUCHMIX_ROOT to the local Couchmix checkout" >&2
+    exit 1
+}
+dest="$base/.venv/controller"
+arch=$(cc -print-multiarch)
+mkdir -p "$dest"
+
+# Compile the zero-dependency evdev preload shim for jailed Couchmix games.
+cc -O2 -shared -fPIC -Wall -Wextra "$base/playtester/pad_shim.c" -o "$dest/libpad_shim.so" -ldl
+sha256sum "$base/playtester/pad_shim.c" | cut -d' ' -f1 >"$dest/libpad_shim.sha256"
+
+# Couchmix's pinned web runtime's pads helper links against libSDL2-2.0.so.0.
+# On dev containers where libsdl2-2.0-0 isn't installed system-wide, unpack it locally.
+lib="$dest/usr/lib/$arch"
+if [ ! -f "/usr/lib/$arch/libSDL2-2.0.so.0" ] && [ ! -f "$lib/libSDL2-2.0.so.0" ]; then
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    (
+        cd "$tmp"
+        apt-get download libsdl2-2.0-0 libpulse0 libsamplerate0 libxss1 libasyncns0
+        for archive in *.deb; do
+            dpkg-deb -x "$archive" "$dest"
+        done
+    )
+fi
+if [ -d "$lib" ]; then
+    ln -sfn "usr/lib/$arch" "$dest/lib"
+fi
+
+# Verify or download Couchmix's pinned web runtime into ~/.cache/couchmix/runtimes/web.
+"$base/.venv/bin/python" -c "from playtester.runtime import ensure_web_runtime; print('Web runtime:', ensure_web_runtime())"
+printf '%s\n' "Universal Couchmix playtest runtime ready in $dest."

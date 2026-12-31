@@ -1,0 +1,444 @@
+"""Persistent playtest campaign state: notebook, cross-session coverage, and findings ledger."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+from PIL import Image
+
+from .game import FPS, load_game
+from .live import PRIMARY_CONTROLS, _controls_used
+from .session import source_id, write_json
+from .visuals import SAME_SCREEN_HAMMING, cluster_dhashes, dhash
+
+PHASES = ("cold-start", "deep-explore", "critique", "confirm", "done")
+CATEGORIES = ("graphics", "ui", "dialogue", "mission", "balance", "feel", "fun", "crash")
+SEVERITIES = ("blocker", "major", "minor", "polish", "preserve")
+STATUSES = ("hypothesis", "confirmed", "dropped")
+SEVERITY_RANK = {name: i for i, name in enumerate(SEVERITIES)}
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _load_json(path: Path, default):
+    if not path.is_file():
+        return default
+    return json.loads(path.read_text())
+
+
+def init_campaign(
+    target: str | Path,
+    directory: Path,
+    *,
+    goal: str | None = None,
+    games_root: Path | None = None,
+    slug: str | None = None,
+    build_dir: Path | None = None,
+    build: bool = False,
+) -> dict:
+    """Create a persistent multi-phase playtest campaign workspace for any Couchmix game."""
+    directory = directory.resolve()
+    if (directory / "campaign.json").exists():
+        raise ValueError(f"Campaign already exists at {directory}")
+    game = load_game(
+        target,
+        games_root=games_root,
+        slug=slug,
+        build_dir=build_dir,
+        build=build,
+    )
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "sessions").mkdir(exist_ok=True)
+    (directory / "evidence").mkdir(exist_ok=True)
+
+    campaign = {
+        "format": 1,
+        "created": _now(),
+        "updated": _now(),
+        "phase": "cold-start",
+        "target": str(target),
+        "goal": goal
+        or (
+            "Explore the game persistently through Couchmix to uncover graphics/UI defects, "
+            "nonsensical dialogue or missions, and gameplay/feel/balance issues — and identify "
+            "what genuinely feels fun and worth preserving."
+        ),
+        "game": game.serializable(),
+        "source": source_id(game),
+    }
+    notebook = {
+        "discovered_controls": {},
+        "explored": [],
+        "leads": [],
+        "notes": [],
+    }
+    write_json(directory / "campaign.json", campaign)
+    write_json(directory / "notebook.json", notebook)
+    write_json(directory / "findings.json", [])
+    return {
+        "ok": True,
+        "campaign": str(directory),
+        "game": game.slug,
+        "title": game.title,
+        "kind": game.kind,
+        "phase": campaign["phase"],
+        "goal": campaign["goal"],
+    }
+
+
+def load_campaign(directory: Path) -> tuple[dict, dict, list[dict]]:
+    directory = directory.resolve()
+    cpath = directory / "campaign.json"
+    if not cpath.is_file():
+        raise ValueError(f"No campaign.json found in {directory}")
+    campaign = json.loads(cpath.read_text())
+    notebook = _load_json(
+        directory / "notebook.json",
+        {"discovered_controls": {}, "explored": [], "leads": [], "notes": []},
+    )
+    findings = _load_json(directory / "findings.json", [])
+    return campaign, notebook, findings
+
+
+def update_notebook(
+    directory: Path,
+    *,
+    phase: str | None = None,
+    discovered_controls: dict[str, str] | None = None,
+    explored: list[str] | None = None,
+    add_leads: list[str] | None = None,
+    close_lead: tuple[str, str, str] | None = None,
+    note: str | None = None,
+) -> dict:
+    """Update persistent campaign working memory across agent turns."""
+    directory = directory.resolve()
+    campaign, notebook, _ = load_campaign(directory)
+    if phase is not None:
+        if phase not in PHASES:
+            raise ValueError(f"Invalid phase {phase!r}. Choose from: {', '.join(PHASES)}")
+        campaign["phase"] = phase
+    if discovered_controls:
+        for k, v in discovered_controls.items():
+            notebook["discovered_controls"][k.strip().lower()] = v.strip()
+    if explored:
+        for item in explored:
+            clean = item.strip()
+            if clean and clean not in notebook["explored"]:
+                notebook["explored"].append(clean)
+    if add_leads:
+        existing_texts = {lead["text"] for lead in notebook["leads"]}
+        for text in add_leads:
+            clean = text.strip()
+            if not clean or clean in existing_texts:
+                continue
+            lid = f"L{len(notebook['leads']) + 1:02}"
+            notebook["leads"].append(
+                {"id": lid, "text": clean, "status": "open", "note": "", "created": _now()}
+            )
+            existing_texts.add(clean)
+    if close_lead:
+        lid, status, resolution = close_lead
+        if status not in ("open", "tested", "wontfix"):
+            raise ValueError("Lead status must be open, tested, or wontfix")
+        matched = next((x for x in notebook["leads"] if x["id"].upper() == lid.upper()), None)
+        if not matched:
+            raise ValueError(f"Unknown lead {lid!r}")
+        matched["status"] = status
+        if resolution:
+            matched["note"] = resolution.strip()
+    if note:
+        notebook["notes"].append({"at": _now(), "text": note.strip()})
+    campaign["updated"] = _now()
+    write_json(directory / "campaign.json", campaign)
+    write_json(directory / "notebook.json", notebook)
+    return {
+        "ok": True,
+        "campaign": str(directory),
+        "phase": campaign["phase"],
+        "notebook": notebook,
+    }
+
+
+def _session_traces(directory: Path) -> list[tuple[Path, dict]]:
+    sessions_root = directory / "sessions"
+    if not sessions_root.is_dir():
+        return []
+    found: list[tuple[Path, dict]] = []
+    for trace_path in sorted(sessions_root.rglob("trace.json")):
+        try:
+            data = json.loads(trace_path.read_text())
+        except (OSError, ValueError):
+            continue
+        found.append((trace_path.parent, data))
+    return found
+
+
+def compute_coverage(directory: Path) -> dict:
+    """Aggregate visual novelty, control coverage, play time, FPS, and findings across all sessions."""
+    directory = directory.resolve()
+    campaign, notebook, findings = load_campaign(directory)
+    traces = _session_traces(directory)
+
+    all_hashes: list[str] = []
+    all_controls: set[str] = set()
+    all_errors: list[str] = []
+    total_steps = 0
+    total_ticks = 0
+    completed = 0
+    fps_samples: list[float] = []
+    session_rows = []
+
+    for sdir, trace in traces:
+        frames = trace.get("frames", [])
+        s_hashes: list[str] = []
+        for row in frames:
+            h = row.get("dhash")
+            if not h:
+                fpath = sdir / row["file"]
+                if fpath.is_file():
+                    with Image.open(fpath) as img:
+                        h = dhash(img)
+            if h:
+                s_hashes.append(h)
+                all_hashes.append(h)
+        used = _controls_used(frames)
+        all_controls.update(used)
+        steps = max(0, len(frames) - 1)
+        ticks = frames[-1]["ticks"] if frames else 0
+        total_steps += steps
+        total_ticks += ticks
+        if trace.get("state") == "complete":
+            completed += 1
+        errs = trace.get("runtime_errors") or []
+        for e in errs:
+            if e not in all_errors:
+                all_errors.append(e)
+        fs = (trace.get("runtime") or {}).get("frame_summary") or {}
+        fps = None
+        if fs.get("active_frames") and fs.get("active_ms"):
+            fps = round(fs["active_frames"] / (fs["active_ms"] / 1000.0), 1)
+            fps_samples.append(fps)
+        rel = sdir.relative_to(directory).as_posix()
+        session_rows.append(
+            {
+                "name": sdir.name,
+                "path": rel,
+                "mode": trace.get("mode"),
+                "state": trace.get("state"),
+                "steps": steps,
+                "play_seconds": round(ticks / FPS, 1),
+                "unique_screens": len(cluster_dhashes(s_hashes, SAME_SCREEN_HAMMING)),
+                "controls_tried": len(used),
+                "pad_opened": (trace.get("controller") or {}).get("pad_opened"),
+                "active_fps": fps,
+                "runtime_errors": len(errs),
+                "branched_from": trace.get("branched_from"),
+            }
+        )
+
+    unique_campaign = len(cluster_dhashes(all_hashes, SAME_SCREEN_HAMMING))
+    tried = [c for c in PRIMARY_CONTROLS if c in all_controls]
+    untried = [c for c in PRIMARY_CONTROLS if c not in all_controls]
+    by_severity = dict.fromkeys(SEVERITIES, 0)
+    by_category = dict.fromkeys(CATEGORIES, 0)
+    by_status = dict.fromkeys(STATUSES, 0)
+    for f in findings:
+        by_severity[f["severity"]] = by_severity.get(f["severity"], 0) + 1
+        by_category[f["category"]] = by_category.get(f["category"], 0) + 1
+        by_status[f["status"]] = by_status.get(f["status"], 0) + 1
+
+    open_leads = [lead for lead in notebook.get("leads", []) if lead.get("status") == "open"]
+    coverage = {
+        "campaign": str(directory),
+        "game": campaign["game"]["slug"],
+        "title": campaign["game"]["title"],
+        "phase": campaign["phase"],
+        "updated": _now(),
+        "sessions_total": len(traces),
+        "sessions_complete": completed,
+        "total_steps": total_steps,
+        "total_play_seconds": round(total_ticks / FPS, 1),
+        "unique_screens": unique_campaign,
+        "controls_tried": tried,
+        "controls_untried": untried,
+        "control_coverage_pct": round(100.0 * len(tried) / len(PRIMARY_CONTROLS), 1),
+        "avg_active_fps": round(sum(fps_samples) / len(fps_samples), 1) if fps_samples else None,
+        "runtime_errors": all_errors,
+        "explored_areas": notebook.get("explored", []),
+        "discovered_controls": notebook.get("discovered_controls", {}),
+        "open_leads": open_leads,
+        "findings_by_severity": by_severity,
+        "findings_by_category": by_category,
+        "findings_by_status": by_status,
+        "sessions": session_rows,
+    }
+    write_json(directory / "coverage.json", coverage)
+    return coverage
+
+
+def _normalize_evidence(directory: Path, paths: list[str] | None) -> list[str]:
+    if not paths:
+        return []
+    out: list[str] = []
+    for raw in paths:
+        p = Path(raw)
+        p = p.resolve() if p.is_absolute() else (directory / p).resolve()
+        if not p.is_file():
+            raise ValueError(f"Evidence file does not exist: {raw}")
+        try:
+            out.append(p.relative_to(directory).as_posix())
+        except ValueError:
+            out.append(str(p))
+    return out
+
+
+def add_finding(
+    directory: Path,
+    *,
+    title: str,
+    category: str,
+    severity: str,
+    summary: str,
+    status: str = "confirmed",
+    player_impact: str = "",
+    recommendation: str = "",
+    verification: str = "",
+    session: str = "",
+    frames: list[int] | None = None,
+    evidence_files: list[str] | None = None,
+    repro_inputs: list[str] | None = None,
+    source_ref: str = "",
+) -> dict:
+    """Record a structured, evidence-linked finding in findings.json."""
+    directory = directory.resolve()
+    campaign, _, findings = load_campaign(directory)
+    if category not in CATEGORIES:
+        raise ValueError(f"Invalid category {category!r}. Choose from: {', '.join(CATEGORIES)}")
+    if severity not in SEVERITIES:
+        raise ValueError(f"Invalid severity {severity!r}. Choose from: {', '.join(SEVERITIES)}")
+    if status not in STATUSES:
+        raise ValueError(f"Invalid status {status!r}. Choose from: {', '.join(STATUSES)}")
+    if not title.strip() or not summary.strip():
+        raise ValueError("Finding requires both a non-empty title and summary")
+
+    evidence = _normalize_evidence(directory, evidence_files)
+    # Auto-link frame screenshots if session + frames were provided and no explicit evidence given.
+    if session and frames:
+        sdir = directory / "sessions" / session
+        if not sdir.is_dir():
+            sdir = directory / session
+        if sdir.is_dir():
+            for fid in frames:
+                candidate = sdir / f"screens/{int(fid):03}.jpg"
+                if candidate.is_file():
+                    rel = candidate.resolve().relative_to(directory).as_posix()
+                    if rel not in evidence:
+                        evidence.append(rel)
+
+    next_num = max((int(f["id"][1:]) for f in findings if f["id"][1:].isdigit()), default=0) + 1
+    entry = {
+        "id": f"F{next_num:02}",
+        "title": title.strip(),
+        "category": category,
+        "severity": severity,
+        "status": status,
+        "summary": summary.strip(),
+        "player_impact": player_impact.strip(),
+        "recommendation": recommendation.strip(),
+        "verification": verification.strip(),
+        "session": session.strip(),
+        "frames": [int(x) for x in (frames or [])],
+        "evidence_files": evidence,
+        "repro_inputs": [str(x).strip() for x in (repro_inputs or []) if str(x).strip()],
+        "source_ref": source_ref.strip(),
+        "created": _now(),
+        "updated": _now(),
+    }
+    findings.append(entry)
+    campaign["updated"] = _now()
+    write_json(directory / "findings.json", findings)
+    write_json(directory / "campaign.json", campaign)
+    return {"ok": True, "finding": entry}
+
+
+def update_finding(
+    directory: Path,
+    finding_id: str,
+    *,
+    title: str | None = None,
+    category: str | None = None,
+    severity: str | None = None,
+    status: str | None = None,
+    summary: str | None = None,
+    player_impact: str | None = None,
+    recommendation: str | None = None,
+    verification: str | None = None,
+    evidence_files: list[str] | None = None,
+    repro_inputs: list[str] | None = None,
+    source_ref: str | None = None,
+) -> dict:
+    directory = directory.resolve()
+    campaign, _, findings = load_campaign(directory)
+    target = next((f for f in findings if f["id"].upper() == finding_id.upper()), None)
+    if not target:
+        raise ValueError(f"Unknown finding {finding_id!r}")
+    if category is not None:
+        if category not in CATEGORIES:
+            raise ValueError(f"Invalid category {category!r}")
+        target["category"] = category
+    if severity is not None:
+        if severity not in SEVERITIES:
+            raise ValueError(f"Invalid severity {severity!r}")
+        target["severity"] = severity
+    if status is not None:
+        if status not in STATUSES:
+            raise ValueError(f"Invalid status {status!r}")
+        target["status"] = status
+    if title is not None:
+        target["title"] = title.strip()
+    if summary is not None:
+        target["summary"] = summary.strip()
+    if player_impact is not None:
+        target["player_impact"] = player_impact.strip()
+    if recommendation is not None:
+        target["recommendation"] = recommendation.strip()
+    if verification is not None:
+        target["verification"] = verification.strip()
+    if evidence_files:
+        for rel in _normalize_evidence(directory, evidence_files):
+            if rel not in target["evidence_files"]:
+                target["evidence_files"].append(rel)
+    if repro_inputs is not None:
+        target["repro_inputs"] = [str(x).strip() for x in repro_inputs if str(x).strip()]
+    if source_ref is not None:
+        target["source_ref"] = source_ref.strip()
+    target["updated"] = _now()
+    campaign["updated"] = _now()
+    write_json(directory / "findings.json", findings)
+    write_json(directory / "campaign.json", campaign)
+    return {"ok": True, "finding": target}
+
+
+def list_findings(
+    directory: Path,
+    *,
+    category: str | None = None,
+    severity: str | None = None,
+    status: str | None = None,
+) -> list[dict]:
+    _, _, findings = load_campaign(directory)
+    out = []
+    for f in findings:
+        if category and f["category"] != category:
+            continue
+        if severity and f["severity"] != severity:
+            continue
+        if status and f["status"] != status:
+            continue
+        out.append(f)
+    out.sort(key=lambda f: (SEVERITY_RANK.get(f["severity"], 99), f["id"]))
+    return out

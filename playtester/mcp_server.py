@@ -1,0 +1,449 @@
+"""Zero-dependency stdio MCP server exposing Couchmix live playtest & campaign tools."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from .campaign import (
+    CATEGORIES,
+    PHASES,
+    SEVERITIES,
+    STATUSES,
+    add_finding,
+    compute_coverage,
+    init_campaign,
+    list_findings,
+    update_finding,
+    update_notebook,
+)
+from .campaign_report import render_campaign
+from .live import (
+    act_session,
+    crop_session,
+    probe_session,
+    sheet_session,
+    start_session,
+    status_session,
+    stop_session,
+)
+
+SERVER_INFO = {"name": "couchmix-playtest", "version": "1.0.0"}
+PROTOCOL_VERSION = "2024-11-05"
+
+TOOLS = [
+    {
+        "name": "campaign_init",
+        "description": "Initialize a persistent playtest campaign workspace for any Couchmix game path, archive, or slug.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string"},
+                "directory": {"type": "string"},
+                "goal": {"type": "string"},
+                "slug": {"type": "string"},
+                "build_dir": {"type": "string"},
+                "build": {"type": "boolean"},
+            },
+            "required": ["target", "directory"],
+        },
+    },
+    {
+        "name": "campaign_note",
+        "description": "Update persistent campaign notebook: phase, discovered controls, explored areas, leads, or notes.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "campaign": {"type": "string"},
+                "phase": {"type": "string", "enum": list(PHASES)},
+                "discovered_controls": {"type": "object", "additionalProperties": {"type": "string"}},
+                "explored": {"type": "array", "items": {"type": "string"}},
+                "add_leads": {"type": "array", "items": {"type": "string"}},
+                "close_lead": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "status": {"type": "string", "enum": ["open", "tested", "wontfix"]},
+                        "note": {"type": "string"},
+                    },
+                    "required": ["id", "status"],
+                },
+                "note": {"type": "string"},
+            },
+            "required": ["campaign"],
+        },
+    },
+    {
+        "name": "campaign_coverage",
+        "description": "Compute cross-session visual novelty, control coverage, play time, FPS, errors, and open leads.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"campaign": {"type": "string"}},
+            "required": ["campaign"],
+        },
+    },
+    {
+        "name": "campaign_finding_add",
+        "description": "Log a structured, evidence-linked playtest finding (graphics, ui, dialogue, mission, balance, feel, fun, crash).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "campaign": {"type": "string"},
+                "title": {"type": "string"},
+                "category": {"type": "string", "enum": list(CATEGORIES)},
+                "severity": {"type": "string", "enum": list(SEVERITIES)},
+                "status": {"type": "string", "enum": list(STATUSES)},
+                "summary": {"type": "string"},
+                "player_impact": {"type": "string"},
+                "recommendation": {"type": "string"},
+                "verification": {"type": "string"},
+                "session": {"type": "string"},
+                "frames": {"type": "array", "items": {"type": "integer"}},
+                "evidence_files": {"type": "array", "items": {"type": "string"}},
+                "repro_inputs": {"type": "array", "items": {"type": "string"}},
+                "source_ref": {"type": "string"},
+            },
+            "required": ["campaign", "title", "category", "severity", "summary"],
+        },
+    },
+    {
+        "name": "campaign_finding_update",
+        "description": "Update an existing finding's status (hypothesis/confirmed/dropped), severity, evidence, or fix.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "campaign": {"type": "string"},
+                "finding_id": {"type": "string"},
+                "status": {"type": "string", "enum": list(STATUSES)},
+                "severity": {"type": "string", "enum": list(SEVERITIES)},
+                "category": {"type": "string", "enum": list(CATEGORIES)},
+                "title": {"type": "string"},
+                "summary": {"type": "string"},
+                "player_impact": {"type": "string"},
+                "recommendation": {"type": "string"},
+                "verification": {"type": "string"},
+                "evidence_files": {"type": "array", "items": {"type": "string"}},
+                "repro_inputs": {"type": "array", "items": {"type": "string"}},
+                "source_ref": {"type": "string"},
+            },
+            "required": ["campaign", "finding_id"],
+        },
+    },
+    {
+        "name": "campaign_finding_list",
+        "description": "List campaign findings filtered by optional category, severity, or status.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "campaign": {"type": "string"},
+                "category": {"type": "string", "enum": list(CATEGORIES)},
+                "severity": {"type": "string", "enum": list(SEVERITIES)},
+                "status": {"type": "string", "enum": list(STATUSES)},
+            },
+            "required": ["campaign"],
+        },
+    },
+    {
+        "name": "campaign_report",
+        "description": "Generate summary.md and interactive offline index.html for a campaign.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"campaign": {"type": "string"}},
+            "required": ["campaign"],
+        },
+    },
+    {
+        "name": "live_start",
+        "description": "Start a persistent frozen-between-turns Couchmix live game session (optionally branching from an earlier session).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string"},
+                "directory": {"type": "string"},
+                "slug": {"type": "string"},
+                "build_dir": {"type": "string"},
+                "replay_from": {"type": "string"},
+                "until": {"type": "integer"},
+                "save_from": {"type": "string"},
+                "boot": {"type": "integer"},
+                "idle_timeout": {"type": "number"},
+            },
+            "required": ["target", "directory"],
+        },
+    },
+    {
+        "name": "live_act",
+        "description": "Send one or more Couchmix P1 gamepad commands (e.g. a:5:45, ls-right:48, rt@0.8:30) with optional motion-burst strip capture.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "commands": {"type": "array", "items": {"type": "string"}},
+                "note": {"type": "string"},
+                "stage": {"type": "string"},
+                "burst": {"type": "integer"},
+            },
+            "required": ["session", "commands"],
+        },
+    },
+    {
+        "name": "live_probe",
+        "description": "Systematically test untried or specified gamepad controls to discover mechanics or break out of a stall.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "controls": {"type": "array", "items": {"type": "string"}},
+                "hold": {"type": "integer"},
+                "rest": {"type": "integer"},
+                "stop_on_change": {"type": "boolean"},
+            },
+            "required": ["session"],
+        },
+    },
+    {
+        "name": "live_status",
+        "description": "Check live session status, frame count, unique screens, controls tried/untried, and errors.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"session": {"type": "string"}},
+            "required": ["session"],
+        },
+    },
+    {
+        "name": "live_stop",
+        "description": "Cleanly stop a live Couchmix session, capture wlproxy FPS stats, save snapshot, and render report.html.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"session": {"type": "string"}},
+            "required": ["session"],
+        },
+    },
+    {
+        "name": "live_sheet",
+        "description": "Build an annotated contact sheet PNG of all, novel, or selected frames from a session.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "frames": {"type": "array", "items": {"type": "integer"}},
+                "novel_only": {"type": "boolean"},
+                "columns": {"type": "integer"},
+                "out_path": {"type": "string"},
+            },
+            "required": ["session"],
+        },
+    },
+    {
+        "name": "live_crop",
+        "description": "Crop and upscale a region [left, top, right, bottom] of a screenshot for close-up inspection.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string"},
+                "box": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4},
+                "scale": {"type": "integer"},
+                "out_path": {"type": "string"},
+            },
+            "required": ["source", "box"],
+        },
+    },
+]
+
+
+def dispatch_tool(name: str, args: dict) -> dict:
+    if name == "campaign_init":
+        return init_campaign(
+            args["target"],
+            Path(args["directory"]),
+            goal=args.get("goal"),
+            slug=args.get("slug"),
+            build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
+            build=bool(args.get("build", False)),
+        )
+    if name == "campaign_note":
+        close = args.get("close_lead")
+        close_tuple = (close["id"], close["status"], close.get("note", "")) if close else None
+        return update_notebook(
+            Path(args["campaign"]),
+            phase=args.get("phase"),
+            discovered_controls=args.get("discovered_controls"),
+            explored=args.get("explored"),
+            add_leads=args.get("add_leads"),
+            close_lead=close_tuple,
+            note=args.get("note"),
+        )
+    if name == "campaign_coverage":
+        return compute_coverage(Path(args["campaign"]))
+    if name == "campaign_finding_add":
+        return add_finding(
+            Path(args["campaign"]),
+            title=args["title"],
+            category=args["category"],
+            severity=args["severity"],
+            status=args.get("status", "confirmed"),
+            summary=args["summary"],
+            player_impact=args.get("player_impact", ""),
+            recommendation=args.get("recommendation", ""),
+            verification=args.get("verification", ""),
+            session=args.get("session", ""),
+            frames=args.get("frames"),
+            evidence_files=args.get("evidence_files"),
+            repro_inputs=args.get("repro_inputs"),
+            source_ref=args.get("source_ref", ""),
+        )
+    if name == "campaign_finding_update":
+        return update_finding(
+            Path(args["campaign"]),
+            args["finding_id"],
+            title=args.get("title"),
+            category=args.get("category"),
+            severity=args.get("severity"),
+            status=args.get("status"),
+            summary=args.get("summary"),
+            player_impact=args.get("player_impact"),
+            recommendation=args.get("recommendation"),
+            verification=args.get("verification"),
+            evidence_files=args.get("evidence_files"),
+            repro_inputs=args.get("repro_inputs"),
+            source_ref=args.get("source_ref"),
+        )
+    if name == "campaign_finding_list":
+        return {
+            "ok": True,
+            "findings": list_findings(
+                Path(args["campaign"]),
+                category=args.get("category"),
+                severity=args.get("severity"),
+                status=args.get("status"),
+            ),
+        }
+    if name == "campaign_report":
+        return render_campaign(Path(args["campaign"]))
+    if name == "live_start":
+        return start_session(
+            args["target"],
+            Path(args["directory"]),
+            slug=args.get("slug"),
+            build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
+            replay_from=Path(args["replay_from"]) if args.get("replay_from") else None,
+            until=args.get("until"),
+            save_from=Path(args["save_from"]) if args.get("save_from") else None,
+            boot=args.get("boot"),
+            idle_timeout=float(args.get("idle_timeout", 1200.0)),
+        )
+    if name == "live_act":
+        return act_session(
+            Path(args["session"]),
+            args["commands"],
+            note=args.get("note", ""),
+            stage=args.get("stage"),
+            burst=int(args.get("burst", 1)),
+        )
+    if name == "live_probe":
+        return probe_session(
+            Path(args["session"]),
+            controls=args.get("controls"),
+            hold=int(args.get("hold", 6)),
+            rest=int(args.get("rest", 24)),
+            stop_on_change=bool(args.get("stop_on_change", True)),
+        )
+    if name == "live_status":
+        return status_session(Path(args["session"]))
+    if name == "live_stop":
+        return stop_session(Path(args["session"]))
+    if name == "live_sheet":
+        return sheet_session(
+            Path(args["session"]),
+            frames=args.get("frames"),
+            novel_only=bool(args.get("novel_only", False)),
+            out_path=Path(args["out_path"]) if args.get("out_path") else None,
+            columns=int(args.get("columns", 3)),
+        )
+    if name == "live_crop":
+        box = tuple(int(v) for v in args["box"])
+        if len(box) != 4:
+            raise ValueError("box must have 4 integers [left, top, right, bottom]")
+        return crop_session(
+            Path(args["source"]),
+            box,
+            out_path=Path(args["out_path"]) if args.get("out_path") else None,
+            scale=int(args.get("scale", 2)),
+        )
+    raise ValueError(f"Unknown tool {name!r}")
+
+
+def handle_message(msg: dict) -> dict | None:
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": SERVER_INFO,
+            },
+        }
+    if method in ("notifications/initialized", "notifications/cancelled"):
+        return None
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
+    if method == "tools/call":
+        params = msg.get("params") or {}
+        name = params.get("name", "")
+        arguments = params.get("arguments") or {}
+        try:
+            payload = dispatch_tool(name, arguments)
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                    "isError": False,
+                },
+            }
+        except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps({"ok": False, "error": str(exc)})}],
+                    "isError": True,
+                },
+            }
+    if msg_id is None:
+        return None
+    return {
+        "jsonrpc": "2.0",
+        "id": msg_id,
+        "error": {"code": -32601, "message": f"Method not found: {method}"},
+    }
+
+
+def main():
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError as exc:
+            reply = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"Parse error: {exc}"},
+            }
+        else:
+            reply = handle_message(msg)
+        if reply is not None:
+            sys.stdout.write(json.dumps(reply) + "\n")
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

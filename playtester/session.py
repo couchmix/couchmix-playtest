@@ -1,0 +1,310 @@
+"""Reproducible trial records. One action and the resulting picture per row."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import random
+import subprocess
+import time
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageStat
+
+from .controls import PAD_PROTOCOL
+from .game import FPS, HEIGHT, WIDTH, Game, Step
+from .player import decide
+from .proxy import fingerprint
+from .runtime import launch
+
+# Hash files up to 64 MiB in full; for giant packed assets hash size + head/tail
+# slices so source_id stays fast on multi-GB games while still detecting edits.
+FULL_HASH_LIMIT = 64 << 20
+SLICE_BYTES = 1 << 20
+
+
+def write_json(path: Path, data):
+    temp = path.with_suffix(path.suffix + ".writing")
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+    temp.replace(path)
+
+
+def _hash_file(path: Path) -> bytes:
+    size = path.stat().st_size
+    if size <= FULL_HASH_LIMIT:
+        with path.open("rb") as f:
+            return hashlib.file_digest(f, "sha256").digest()
+    h = hashlib.sha256()
+    h.update(str(size).encode())
+    with path.open("rb") as f:
+        h.update(f.read(SLICE_BYTES))
+        f.seek(size // 2)
+        h.update(f.read(SLICE_BYTES))
+        f.seek(max(0, size - SLICE_BYTES))
+        h.update(f.read(SLICE_BYTES))
+    return h.digest()
+
+
+def program_hash(game: Game) -> str:
+    """Engine-agnostic fingerprint of the Couchmix game bundle being played."""
+    if game.archive:
+        return _hash_file(game.archive).hex()
+    h = hashlib.sha256()
+    h.update(json.dumps(game.manifest_entry, sort_keys=True, ensure_ascii=False).encode())
+    h.update(b"\0")
+    root = game.app_root.resolve()
+    for parent, names, files in os.walk(root):
+        if ".gdignore" in files and Path(parent) != root:
+            names.clear()
+            continue
+        names[:] = sorted(n for n in names if not n.startswith(".") and n != "node_modules")
+        for name in sorted(files):
+            if name.startswith(".") or name == "couchmix-dev.json":
+                continue
+            path = Path(parent) / name
+            target = path.resolve() if path.is_symlink() else path
+            if not target.is_relative_to(root) or not target.is_file():
+                continue
+            h.update(os.fsencode(path.relative_to(root)))
+            h.update(b"\0")
+            h.update(_hash_file(target))
+    return h.hexdigest()
+
+
+def source_id(game: Game, web_runtime: Path | None = None) -> dict:
+    """A revision plus a content hash for the game bundle and Couchmix runtime."""
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(game.repo), *args], stderr=subprocess.DEVNULL, timeout=30
+        )
+
+    result: dict = {
+        "entry_sha256": _hash_file(game.entry).hex(),
+        "program_sha256": program_hash(game),
+    }
+    if game.device == "gamepad":
+        result["controller"] = fingerprint(game.kind, web_runtime)
+    if game.repo.is_dir():
+        try:
+            result["revision"] = git("rev-parse", "HEAD").decode().strip()
+            status = git("status", "--porcelain")
+            result["dirty"] = bool(status)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return result
+
+
+def visual_change(before, after):
+    # Mean absolute difference in a low-resolution thumbnail. Background
+    # animation can also move this value. Treat it as a navigation aid only.
+    if before is None:
+        return None
+    diff = ImageChops.difference(before, after)
+    return round(sum(ImageStat.Stat(diff).mean) / 3 / 255, 5)
+
+
+def jittered(action, ratio, rng):
+    if not ratio or not action.keys or action.frames < 10:
+        return action
+    length = round(action.frames * rng.uniform(1 - ratio, 1 + ratio))
+    return Step(action.keys, max(1, min(600, length)), action.rest)
+
+
+def replay_actions(trace: dict, game: Game):
+    if trace["game"]["slug"] != game.slug:
+        raise ValueError("Cannot replay inputs from a different game")
+    if trace["game"].get("device", "keyboard") != game.device:
+        raise ValueError("Replay must use the same input device as the recording")
+    return [game.validate(Step.parse(row["input"])) for row in trace["frames"][1:]]
+
+
+def _extract_runtime_errors(log_path: Path) -> list[str]:
+    """Pull genuine game/runtime errors while skipping harmless container bus/ALSA noise."""
+    if not log_path.is_file():
+        return []
+    messages = []
+    for line in log_path.read_text(errors="replace").splitlines():
+        if (
+            line.startswith(("SCRIPT ERROR:", "PAGE ERROR:", "[couchmix-web] Error:"))
+            or (line.startswith("ERROR:") and "ERR_CANT_OPEN" not in line)
+            or (line.startswith("[error] ") and "dbus/" not in line)
+        ):
+            messages.append(line[:300])
+    return list(dict.fromkeys(messages))[:5]
+
+
+def run(
+    game: Game,
+    directory: Path,
+    mode: str,
+    *,
+    steps=12,
+    seed=1,
+    jitter=0.0,
+    client=None,
+    replay=None,
+):
+    if not 1 <= steps <= 1000 or not 0 <= jitter <= 0.5:
+        raise ValueError("Use 1–1000 decisions and jitter between 0 and 0.5")
+    if jitter and mode != "route":
+        raise ValueError("Timing jitter is for scripted routes only")
+    if mode in ("discover", "guided") and not client:
+        raise ValueError("A vision client is required for autonomous play")
+    if mode == "guided" and not game.controls:
+        raise ValueError("Guided mode requires --controls (use discover mode for zero-config play)")
+    rng = random.Random(seed)
+    if mode == "replay":
+        if replay["ticks_per_second"] != FPS:
+            raise ValueError("Replay tick rate must match this runtime")
+        game = replace(game, boot=replay["game"]["boot"])
+        actions = replay_actions(replay, game)
+    elif mode == "route":
+        if not game.route:
+            raise ValueError(f"No scripted route for {game.slug}")
+        actions = list(game.intro) + [jittered(a, jitter, rng) for a in game.route]
+    elif mode == "idle":
+        if game.route:
+            actions = list(game.intro) + [Step((), a.frames, a.rest) for a in game.route]
+        else:
+            actions = [Step((), FPS) for _ in range(steps)]
+    elif mode in ("guided", "discover", "manual"):
+        actions = list(game.intro) if mode == "guided" else []
+    else:
+        raise ValueError(f"Unknown mode {mode}")
+
+    directory.mkdir(parents=True, exist_ok=False)
+    (directory / "screens").mkdir()
+    trace = {
+        "format": 1,
+        "protocol": PAD_PROTOCOL if game.device == "gamepad" else 2,
+        "game": game.serializable(),
+        "source": source_id(game),
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
+        "mode": mode,
+        "model": client.model if mode in ("discover", "guided") else None,
+        "seed": seed,
+        "jitter": jitter,
+        "ticks_per_second": FPS,
+        "budget": steps if mode in ("discover", "guided", "manual") else len(actions),
+        "state": "running",
+        "runtime": {
+            "backend": "couchmix",
+            "compositor": "labwc",
+            "capture": "grim",
+            "sandbox": "bwrap+seccomp+wlproxy",
+            "kind": game.kind,
+            "resolution": [WIDTH, HEIGHT],
+        },
+        "frames": [],
+    }
+    if game.device == "gamepad":
+        trace["controller"] = {
+            "service": "couchmix-input",
+            "command": "dev_input",
+            "pad": 1,
+            "device": "couchmix evdev",
+            "layout": "xbox",
+            "readback": "couchmix evdev",
+            "session": "local P1 profile" if game.multi_profile else "single profile",
+        }
+    if mode == "replay":
+        trace["baseline_source"] = replay["source"]
+    rows = trace["frames"]
+    write_json(directory / "trace.json", trace)
+    prev = None
+    elapsed = 0
+
+    def take(renderer, action, source, stage=None, cue="", thinking=0.0):
+        nonlocal prev, elapsed
+        row_id = len(rows)
+        filename = f"screens/{row_id:03}.jpg"
+        before = time.monotonic()
+        extra = getattr(renderer, "idle_ticks", 0)
+        if source == "boot":
+            try:
+                image = renderer.step(action, boot=True)
+            except TypeError:
+                image = renderer.step(action)
+        else:
+            image = renderer.step(action)
+        extra = getattr(renderer, "idle_ticks", 0) - extra
+        seconds = time.monotonic() - before
+        if source != "boot":
+            elapsed += action.ticks
+        image.save(directory / filename, quality=92, subsampling=0)
+        thumb = image.resize((64, 36), Image.Resampling.BOX)
+        row = {
+            "id": row_id,
+            "file": filename,
+            "sha256": hashlib.sha256((directory / filename).read_bytes()).hexdigest(),
+            "source": source,
+            "input": str(action) if source != "boot" else None,
+            "ticks": elapsed,
+            "loading_ticks": extra,
+            "stage_before": stage,
+            "cue": cue,
+            "change": visual_change(prev, thumb),
+            "render_seconds": round(seconds, 2),
+            "decision_seconds": round(thinking, 2),
+        }
+        if game.device == "gamepad":
+            row["controller"] = getattr(renderer, "readbacks", [])
+        rows.append(row)
+        prev = thumb
+        write_json(directory / "trace.json", trace)
+        print(f"{game.slug} #{row_id:02} {source:8} {action!s:19} {cue}", flush=True)
+
+    renderer_ref = None
+    try:
+        with launch(game, directory) as renderer:
+            renderer_ref = renderer
+            web_rt = getattr(renderer, "web_runtime", None)
+            if web_rt:
+                trace["runtime"]["web_runtime"] = web_rt.name
+                trace["source"] = source_id(game, web_rt)
+            if game.device == "gamepad" and getattr(renderer, "proxy", None):
+                trace["controller"]["axis_check"] = renderer.proxy.axis_check
+                trace["controller"]["pad_opened"] = bool(getattr(renderer, "pad_opened", False))
+            take(renderer, Step((), game.boot), "boot")
+            for i, action in enumerate(actions):
+                source = "setup" if mode != "replay" and i < len(game.intro) else mode
+                take(renderer, action, source)
+            if mode in ("guided", "discover", "manual"):
+                for _ in range(steps):
+                    previous = directory / rows[-1]["file"]
+                    start = time.monotonic()
+                    if mode == "manual":
+                        print(f"Screen {previous}", flush=True)
+                        while True:
+                            try:
+                                raw = input("controls:hold[:release] or done > ").strip()
+                                if raw == "done":
+                                    break
+                                action = game.validate(Step.parse(raw))
+                                break
+                            except ValueError as exc:
+                                print(exc, flush=True)
+                        if raw == "done":
+                            break
+                        stage, cue = None, ""
+                    else:
+                        action, stage, cue = decide(client, game, rows, previous, mode == "guided")
+                    take(renderer, action, mode, stage, cue, time.monotonic() - start)
+            if game.device == "gamepad" and hasattr(renderer, "pad_opened"):
+                trace["controller"]["pad_opened"] = bool(renderer.pad_opened)
+        trace["state"] = "complete"
+    except BaseException as exc:
+        trace["state"] = "interrupted"
+        trace["error"] = str(exc)[:500] or type(exc).__name__
+        raise
+    finally:
+        if renderer_ref and getattr(renderer_ref, "frame_summary", None):
+            trace["runtime"]["frame_summary"] = renderer_ref.frame_summary
+        if game.device == "gamepad":
+            trace["runtime_errors"] = _extract_runtime_errors(directory / "game.log")
+        write_json(directory / "trace.json", trace)
+    return trace

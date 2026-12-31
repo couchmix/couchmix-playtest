@@ -1,0 +1,901 @@
+"""Persistent interactive Couchmix playtest daemon for frontier agent campaigns.
+
+Holds a single sandboxed Couchmix game open (frozen between turns via wlproxy +
+SIGSTOP) so an autonomous agent can act, inspect screenshots and motion strips,
+probe controls, branch from any recorded frame, and stop cleanly with full
+provenance (protocol-5 trace.json, wlproxy FPS summary, and offline report.html).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import select
+import signal
+import socket
+import subprocess
+import sys
+import time
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+from PIL import Image
+
+from .controls import AXES, BUTTONS, PAD_PROTOCOL
+from .game import FPS, HEIGHT, WIDTH, Step, load_game
+from .report import render
+from .runtime import launch
+from .session import _extract_runtime_errors, replay_actions, source_id, visual_change, write_json
+from .visuals import (
+    SAME_SCREEN_HAMMING,
+    cluster_dhashes,
+    crop_image,
+    dhash,
+    find_closest,
+    hamming,
+    make_contact_sheet,
+    make_strip,
+)
+
+DEFAULT_IDLE_TIMEOUT = 1200.0
+PRIMARY_CONTROLS = (
+    "a",
+    "b",
+    "x",
+    "y",
+    "start",
+    "back",
+    "rb",
+    "lb",
+    "rt",
+    "lt",
+    "ls-right",
+    "ls-left",
+    "ls-up",
+    "ls-down",
+    "rs-right",
+    "rs-left",
+    "rs-up",
+    "rs-down",
+    "right",
+    "left",
+    "up",
+    "down",
+)
+PROBE_ORDER = (
+    "a",
+    "start",
+    "b",
+    "x",
+    "y",
+    "rb",
+    "lb",
+    "rt",
+    "lt",
+    "ls-right",
+    "ls-left",
+    "ls-up",
+    "ls-down",
+    "right",
+    "left",
+    "up",
+    "down",
+    "back",
+)
+
+
+def _socket_path(directory: Path) -> Path:
+    digest = hashlib.sha256(str(directory.resolve()).encode()).hexdigest()[:16]
+    return Path(f"/tmp/cm-live-{digest}.sock")
+
+
+def _base_control(name: str) -> str:
+    return name.split("@", 1)[0]
+
+
+def _controls_used(frames: list[dict]) -> set[str]:
+    used: set[str] = set()
+    for row in frames:
+        raw = row.get("input")
+        if not raw:
+            continue
+        cmd = raw.split(":", 1)[0]
+        if cmd == "wait":
+            continue
+        for token in cmd.split("+"):
+            used.add(_base_control(token))
+    return used
+
+
+def _session_stats(frames: list[dict]) -> dict:
+    hashes = [row.get("dhash", "") for row in frames if row.get("dhash")]
+    unique = len(cluster_dhashes(hashes))
+    used = _controls_used(frames)
+    tried = [c for c in PRIMARY_CONTROLS if c in used]
+    untried = [c for c in PRIMARY_CONTROLS if c not in used]
+    return {
+        "total_steps": max(0, len(frames) - 1),
+        "total_frames": len(frames),
+        "unique_screens": unique,
+        "controls_tried": tried,
+        "controls_untried": untried,
+        "all_buttons_tried": sorted(used & set(BUTTONS)),
+        "all_axes_tried": sorted(used & set(AXES)),
+    }
+
+
+def _send_rpc(sock_path: Path, payload: dict, timeout: float = 180.0) -> dict:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(timeout)
+        conn.connect(str(sock_path))
+        conn.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        data = b""
+        while b"\n" not in data:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    if not data:
+        raise RuntimeError("Live playtest daemon closed the connection without a reply")
+    return json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
+
+
+def _read_meta(directory: Path) -> dict:
+    meta_path = directory.resolve() / "live.json"
+    if not meta_path.is_file():
+        raise ValueError(f"No live session metadata found at {meta_path}")
+    return json.loads(meta_path.read_text())
+
+
+def _pid_alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _save_burst(
+    directory: Path,
+    frame_id: int,
+    label_prefix: str,
+    burst_frames: list[tuple[float, Image.Image]],
+) -> tuple[str | None, list[str]]:
+    if len(burst_frames) <= 1:
+        return None, []
+    clip_dir = directory / "clips" / f"step-{frame_id:03}"
+    clip_dir.mkdir(parents=True, exist_ok=True)
+    saved_rel: list[str] = []
+    strip_items: list[tuple[str, Image.Image]] = []
+    for idx, (elapsed_s, img) in enumerate(burst_frames, 1):
+        rel = f"clips/step-{frame_id:03}/{idx:02}.jpg"
+        img.save(directory / rel, quality=88, subsampling=0)
+        saved_rel.append(rel)
+        strip_items.append((f"{idx}/{len(burst_frames)} · +{elapsed_s:.2f}s", img))
+    strip_rel = f"clips/step-{frame_id:03}-strip.png"
+    make_strip(
+        strip_items,
+        directory / strip_rel,
+        title=f"#{frame_id:03} · {label_prefix}",
+        columns=min(3, len(strip_items)),
+    )
+    return strip_rel, saved_rel
+
+
+def _serve(config_path: Path):
+    cfg = json.loads(config_path.read_text())
+    directory = Path(cfg["directory"]).resolve()
+    sock_path = Path(cfg["socket"])
+    meta_path = directory / "live.json"
+    idle_timeout = float(cfg.get("idle_timeout", DEFAULT_IDLE_TIMEOUT))
+
+    game = load_game(
+        cfg["target"],
+        games_root=Path(cfg["games_root"]) if cfg.get("games_root") else None,
+        slug=cfg.get("slug"),
+        build_dir=Path(cfg["build_dir"]) if cfg.get("build_dir") else None,
+        brief=cfg.get("brief"),
+        controls=cfg.get("controls"),
+        boot=cfg.get("boot"),
+        build=False,
+    )
+
+    replay_from = Path(cfg["replay_from"]).resolve() if cfg.get("replay_from") else None
+    until = cfg.get("until")
+    save_from = Path(cfg["save_from"]).resolve() if cfg.get("save_from") else None
+    branch_actions: list[Step] = []
+    if replay_from:
+        base_trace = json.loads((replay_from / "trace.json").read_text())
+        if base_trace["ticks_per_second"] != FPS:
+            raise ValueError("Branch replay tick rate must match this runtime")
+        game = replace(game, boot=base_trace["game"]["boot"])
+        all_actions = replay_actions(base_trace, game)
+        if until is not None:
+            if not 0 <= int(until) <= len(all_actions):
+                raise ValueError(f"--until must be between 0 and {len(all_actions)}")
+            branch_actions = all_actions[: int(until)]
+        else:
+            branch_actions = all_actions
+
+    save_seed: Path | None = None
+    if save_from:
+        candidate = save_from / "save-snapshot" if (save_from / "save-snapshot").is_dir() else save_from
+        if not (candidate / "save").is_dir():
+            raise ValueError(f"No save snapshot found in {save_from}")
+        save_seed = candidate
+
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "screens").mkdir(exist_ok=True)
+    (directory / "clips").mkdir(exist_ok=True)
+
+    trace: dict = {
+        "format": 1,
+        "protocol": PAD_PROTOCOL,
+        "game": game.serializable(),
+        "source": source_id(game),
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
+        "mode": "live",
+        "model": "agent",
+        "seed": 0,
+        "jitter": 0.0,
+        "ticks_per_second": FPS,
+        "budget": 0,
+        "state": "running",
+        "runtime": {
+            "backend": "couchmix",
+            "compositor": "labwc",
+            "capture": "grim",
+            "sandbox": "bwrap+seccomp+wlproxy",
+            "kind": game.kind,
+            "resolution": [WIDTH, HEIGHT],
+        },
+        "controller": {
+            "service": "couchmix-input",
+            "command": "dev_input",
+            "pad": 1,
+            "device": "couchmix evdev",
+            "layout": "xbox",
+            "readback": "couchmix evdev",
+            "session": "local P1 profile" if game.multi_profile else "single profile",
+        },
+        "frames": [],
+    }
+    if replay_from:
+        trace["branched_from"] = {
+            "session": str(replay_from),
+            "until": len(branch_actions),
+        }
+    if save_seed:
+        trace["save_from"] = str(save_from)
+    write_json(directory / "trace.json", trace)
+
+    rows = trace["frames"]
+    seen_hashes: list[tuple[int, str]] = []
+    seen_errors: set[str] = set()
+    prev_thumb = None
+    prev_hash: str | None = None
+    elapsed = 0
+    stuck_streak = 0
+    stopping = False
+
+    def handle_sig(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, handle_sig)
+    signal.signal(signal.SIGINT, handle_sig)
+
+    def write_meta(**extra):
+        payload = {
+            "pid": os.getpid(),
+            "socket": str(sock_path),
+            "session": str(directory),
+            "game": game.slug,
+            "title": game.title,
+            "kind": game.kind,
+            "started": trace["created"],
+            "frame_id": rows[-1]["id"] if rows else -1,
+            "screen": str(directory / rows[-1]["file"]) if rows else None,
+            **extra,
+        }
+        write_json(meta_path, payload)
+
+    def take(renderer, action: Step, source: str, *, stage=None, cue="", burst: int = 1) -> dict:
+        nonlocal prev_thumb, prev_hash, elapsed, stuck_streak
+        row_id = len(rows)
+        filename = f"screens/{row_id:03}.jpg"
+        before = time.monotonic()
+        extra = getattr(renderer, "idle_ticks", 0)
+        if source == "boot":
+            image = renderer.step(action, boot=True)
+        else:
+            image = renderer.step(action, burst=burst)
+        extra = getattr(renderer, "idle_ticks", 0) - extra
+        seconds = time.monotonic() - before
+        if source != "boot":
+            elapsed += action.ticks
+        image.save(directory / filename, quality=92, subsampling=0)
+        thumb = image.resize((64, 36), Image.Resampling.BOX)
+        chg = visual_change(prev_thumb, thumb)
+        h = dhash(image)
+        closest_id, closest_dist = find_closest(h, seen_hashes)
+        is_new = closest_dist is None or closest_dist > SAME_SCREEN_HAMMING
+        if source != "boot":
+            same_as_prev = prev_hash is not None and hamming(prev_hash, h) <= SAME_SCREEN_HAMMING
+            if same_as_prev and (chg is None or chg < 0.008):
+                stuck_streak += 1
+            else:
+                stuck_streak = 0
+
+        strip_rel, burst_rel = _save_burst(
+            directory, row_id, str(action), getattr(renderer, "burst_frames", [])
+        )
+
+        all_errors = _extract_runtime_errors(directory / "game.log")
+        new_errors = [e for e in all_errors if e not in seen_errors]
+        seen_errors.update(all_errors)
+
+        row: dict = {
+            "id": row_id,
+            "file": filename,
+            "sha256": hashlib.sha256((directory / filename).read_bytes()).hexdigest(),
+            "dhash": h,
+            "is_new_screen": is_new,
+            "closest_prior_frame": closest_id,
+            "closest_hamming": closest_dist,
+            "source": source,
+            "input": str(action) if source != "boot" else None,
+            "ticks": elapsed,
+            "loading_ticks": extra,
+            "stage_before": stage,
+            "cue": cue[:240],
+            "change": chg,
+            "render_seconds": round(seconds, 2),
+            "decision_seconds": 0.0,
+            "controller": getattr(renderer, "readbacks", []),
+        }
+        if strip_rel:
+            row["strip"] = strip_rel
+            row["burst_files"] = burst_rel
+        rows.append(row)
+        seen_hashes.append((row_id, h))
+        prev_thumb = thumb
+        prev_hash = h
+        trace["budget"] = max(0, len(rows) - 1)
+        write_json(directory / "trace.json", trace)
+        unread = 0
+        if row["controller"]:
+            unread = int(row["controller"][-1].get("unread_bytes", 0))
+        return {
+            "frame_id": row_id,
+            "screen": str(directory / filename),
+            "strip": str(directory / strip_rel) if strip_rel else None,
+            "input": row["input"],
+            "ticks": elapsed,
+            "change": chg,
+            "dhash": h,
+            "is_new_screen": is_new,
+            "closest_prior_frame": closest_id,
+            "closest_hamming": closest_dist,
+            "stuck_streak": stuck_streak,
+            "pad_opened": bool(getattr(renderer, "pad_opened", False)),
+            "unread_bytes": unread,
+            "new_errors": new_errors,
+            "loading_ticks": extra,
+        }
+
+    renderer_ref = None
+    srv: socket.socket | None = None
+    try:
+        with launch(
+            game,
+            directory,
+            save_seed=save_seed,
+            save_export=directory / "save-snapshot",
+        ) as renderer:
+            renderer_ref = renderer
+            web_rt = getattr(renderer, "web_runtime", None)
+            if web_rt:
+                trace["runtime"]["web_runtime"] = web_rt.name
+                trace["source"] = source_id(game, web_rt)
+            if getattr(renderer, "proxy", None):
+                trace["controller"]["axis_check"] = renderer.proxy.axis_check
+                trace["controller"]["pad_opened"] = bool(getattr(renderer, "pad_opened", False))
+            boot_info = take(renderer, Step((), game.boot), "boot")
+            last_info = boot_info
+            for action in branch_actions:
+                last_info = take(renderer, action, "branch")
+            trace["controller"]["pad_opened"] = bool(getattr(renderer, "pad_opened", False))
+            write_json(directory / "trace.json", trace)
+
+            if sock_path.exists():
+                sock_path.unlink()
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(sock_path))
+            srv.listen(4)
+            srv.setblocking(False)
+
+            write_meta(
+                ready=True,
+                stopped=False,
+                pad_opened=bool(renderer.pad_opened),
+                dhash=last_info["dhash"],
+                stats=_session_stats(rows),
+            )
+            last_activity = time.monotonic()
+
+            while not stopping:
+                if time.monotonic() - last_activity > idle_timeout:
+                    break
+                ready_socks, _, _ = select.select([srv], [], [], 0.25)
+                if not ready_socks:
+                    if renderer.proc and renderer.proc.poll() is not None:
+                        break
+                    continue
+                conn, _ = srv.accept()
+                with conn:
+                    conn.settimeout(5.0)
+                    raw = b""
+                    while b"\n" not in raw:
+                        chunk = conn.recv(65536)
+                        if not chunk:
+                            break
+                        raw += chunk
+                    if not raw:
+                        continue
+                    last_activity = time.monotonic()
+                    try:
+                        req = json.loads(raw.split(b"\n", 1)[0].decode("utf-8"))
+                        cmd = req.get("cmd")
+                        if cmd == "status":
+                            alive = bool(renderer.proc and renderer.proc.poll() is None)
+                            resp = {
+                                "ok": True,
+                                "running": alive,
+                                "session": str(directory),
+                                "game": game.slug,
+                                "title": game.title,
+                                "kind": game.kind,
+                                "frame_id": rows[-1]["id"],
+                                "screen": str(directory / rows[-1]["file"]),
+                                "dhash": rows[-1].get("dhash"),
+                                "ticks": elapsed,
+                                "stuck_streak": stuck_streak,
+                                "pad_opened": bool(renderer.pad_opened),
+                                "runtime_errors": _extract_runtime_errors(directory / "game.log"),
+                                "stats": _session_stats(rows),
+                            }
+                        elif cmd == "act":
+                            raw_cmds = req.get("commands") or []
+                            if not raw_cmds:
+                                raise ValueError("Provide at least one command (e.g. a:5:45)")
+                            parsed = [game.validate(Step.parse(c)) for c in raw_cmds]
+                            note = str(req.get("note") or "")
+                            stage = req.get("stage")
+                            burst = max(1, min(12, int(req.get("burst") or 1)))
+                            step_results = []
+                            for idx, step_cmd in enumerate(parsed):
+                                b = burst if idx == len(parsed) - 1 else 1
+                                info = take(
+                                    renderer,
+                                    step_cmd,
+                                    "live",
+                                    stage=stage,
+                                    cue=note if idx == 0 else "",
+                                    burst=b,
+                                )
+                                step_results.append(info)
+                            last = step_results[-1]
+                            resp = {
+                                "ok": True,
+                                "session": str(directory),
+                                "commands": [str(s) for s in parsed],
+                                **last,
+                                "steps": step_results if len(step_results) > 1 else None,
+                                "stats": _session_stats(rows),
+                            }
+                            write_meta(
+                                ready=True,
+                                stopped=False,
+                                pad_opened=bool(renderer.pad_opened),
+                                dhash=last["dhash"],
+                                stats=resp["stats"],
+                            )
+                        elif cmd == "probe":
+                            req_ctrls = req.get("controls")
+                            if req_ctrls:
+                                probe_list = [str(c).lower() for c in req_ctrls]
+                            else:
+                                used = _controls_used(rows)
+                                probe_list = [c for c in PROBE_ORDER if c not in used]
+                                if not probe_list:
+                                    probe_list = list(PROBE_ORDER[:9])
+                            hold = max(1, min(120, int(req.get("hold") or 6)))
+                            rest = max(0, min(180, int(req.get("rest") or 24)))
+                            move_hold = max(1, min(180, int(req.get("move_hold") or 20)))
+                            move_rest = max(0, min(120, int(req.get("move_rest") or 10)))
+                            stop_on_change = bool(req.get("stop_on_change", True))
+                            base_hash = rows[-1]["dhash"]
+                            start_fid = rows[-1]["id"]
+                            sheet_items: list[tuple[str, Path]] = [
+                                (f"#{start_fid:03} before", directory / rows[-1]["file"])
+                            ]
+                            results = []
+                            transitioned_ctrl = None
+                            for ctrl in probe_list:
+                                is_dir = ctrl in AXES or ctrl in ("up", "down", "left", "right")
+                                action = game.validate(
+                                    Step(
+                                        (ctrl,),
+                                        move_hold if is_dir else hold,
+                                        move_rest if is_dir else rest,
+                                    )
+                                )
+                                info = take(renderer, action, "live", cue=f"probe {ctrl}")
+                                dist = hamming(base_hash, info["dhash"])
+                                transitioned = dist > SAME_SCREEN_HAMMING or (
+                                    info["change"] is not None and info["change"] >= 0.04
+                                )
+                                entry = {
+                                    "control": ctrl,
+                                    "input": str(action),
+                                    "frame_id": info["frame_id"],
+                                    "change": info["change"],
+                                    "hamming_from_start": dist,
+                                    "transitioned": transitioned,
+                                    "screen": info["screen"],
+                                }
+                                results.append(entry)
+                                tag = "CHANGED" if transitioned else f"d={dist}"
+                                sheet_items.append(
+                                    (f"#{info['frame_id']:03} {ctrl} ({tag})", Path(info["screen"]))
+                                )
+                                if transitioned and stop_on_change:
+                                    transitioned_ctrl = ctrl
+                                    break
+                            end_fid = rows[-1]["id"]
+                            sheet_path = directory / "clips" / f"probe-{start_fid:03}-{end_fid:03}.png"
+                            make_contact_sheet(
+                                sheet_items,
+                                sheet_path,
+                                title=f"Control probe #{start_fid:03} -> #{end_fid:03}",
+                                columns=min(4, len(sheet_items)),
+                            )
+                            resp = {
+                                "ok": True,
+                                "session": str(directory),
+                                "frame_id": end_fid,
+                                "screen": str(directory / rows[-1]["file"]),
+                                "sheet": str(sheet_path),
+                                "transitioned_control": transitioned_ctrl,
+                                "results": results,
+                                "stats": _session_stats(rows),
+                            }
+                            write_meta(
+                                ready=True,
+                                stopped=False,
+                                pad_opened=bool(renderer.pad_opened),
+                                dhash=rows[-1]["dhash"],
+                                stats=resp["stats"],
+                            )
+                        elif cmd == "stop":
+                            stopping = True
+                            resp = {"ok": True, "stopping": True, "session": str(directory)}
+                        else:
+                            resp = {"ok": False, "error": f"Unknown command {cmd!r}"}
+                    except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
+                        resp = {"ok": False, "error": str(exc) or type(exc).__name__}
+                    with contextlib.suppress(OSError):
+                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+            trace["controller"]["pad_opened"] = bool(renderer.pad_opened)
+        trace["state"] = "complete"
+    except BaseException as exc:
+        trace["state"] = "interrupted"
+        trace["error"] = str(exc)[:500] or type(exc).__name__
+        write_meta(ready=False, stopped=True, error=trace["error"])
+        raise
+    finally:
+        if srv:
+            with contextlib.suppress(OSError):
+                srv.close()
+        if sock_path.exists():
+            with contextlib.suppress(OSError):
+                sock_path.unlink()
+        if renderer_ref and getattr(renderer_ref, "frame_summary", None):
+            trace["runtime"]["frame_summary"] = renderer_ref.frame_summary
+        trace["runtime_errors"] = _extract_runtime_errors(directory / "game.log")
+        write_json(directory / "trace.json", trace)
+        if rows:
+            with contextlib.suppress(Exception):
+                render(directory)
+        write_meta(
+            ready=False,
+            stopped=True,
+            state=trace["state"],
+            frame_summary=trace["runtime"].get("frame_summary"),
+            runtime_errors=trace["runtime_errors"],
+            stats=_session_stats(rows),
+            report=str(directory / "report.html") if (directory / "report.html").is_file() else None,
+        )
+
+
+def start_session(
+    target: str | Path,
+    directory: Path,
+    *,
+    games_root: Path | None = None,
+    slug: str | None = None,
+    build_dir: Path | None = None,
+    brief: str | None = None,
+    controls: str | None = None,
+    boot: int | None = None,
+    build: bool = False,
+    replay_from: Path | None = None,
+    until: int | None = None,
+    save_from: Path | None = None,
+    idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
+) -> dict:
+    """Launch a persistent frozen-between-turns Couchmix live session daemon."""
+    directory = directory.resolve()
+    if (directory / "trace.json").exists():
+        raise ValueError(f"Session directory already contains a recording: {directory}")
+    # Validate target (and optionally run build) synchronously so failures surface cleanly.
+    game = load_game(
+        target,
+        games_root=games_root,
+        slug=slug,
+        build_dir=build_dir,
+        brief=brief,
+        controls=controls,
+        boot=boot,
+        build=build,
+    )
+    directory.mkdir(parents=True, exist_ok=True)
+    sock_path = _socket_path(directory)
+    cfg_path = directory / ".live-config.json"
+    cfg = {
+        "target": str(target),
+        "directory": str(directory),
+        "socket": str(sock_path),
+        "games_root": str(games_root) if games_root else None,
+        "slug": game.slug,
+        "build_dir": str(build_dir) if build_dir else None,
+        "brief": brief,
+        "controls": controls,
+        "boot": boot,
+        "replay_from": str(replay_from.resolve()) if replay_from else None,
+        "until": until,
+        "save_from": str(save_from.resolve()) if save_from else None,
+        "idle_timeout": idle_timeout,
+    }
+    write_json(cfg_path, cfg)
+
+    daemon_log = directory / "daemon.log"
+    with daemon_log.open("wb") as logf:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "playtester.live", "--serve", str(cfg_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=logf,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+    meta_path = directory / "live.json"
+    deadline = time.monotonic() + 120.0
+    while time.monotonic() < deadline:
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text())
+            except ValueError:
+                meta = {}
+            if meta.get("ready"):
+                return {
+                    "ok": True,
+                    "session": str(directory),
+                    "pid": meta["pid"],
+                    "game": meta["game"],
+                    "title": meta["title"],
+                    "kind": meta["kind"],
+                    "frame_id": meta["frame_id"],
+                    "screen": meta["screen"],
+                    "dhash": meta.get("dhash"),
+                    "pad_opened": meta.get("pad_opened", False),
+                    "stats": meta.get("stats", {}),
+                }
+            if meta.get("error"):
+                raise RuntimeError(f"Live session failed to start: {meta['error']}")
+        if proc.poll() is not None:
+            detail = daemon_log.read_text(errors="replace")[-800:].strip()
+            raise RuntimeError(
+                f"Live session daemon exited early (code {proc.returncode}): {detail}"
+            )
+        time.sleep(0.15)
+    with contextlib.suppress(OSError):
+        proc.terminate()
+    raise TimeoutError(f"Timed out waiting for live Couchmix session in {directory}")
+
+
+def act_session(
+    directory: Path,
+    commands: list[str],
+    *,
+    note: str = "",
+    stage: str | None = None,
+    burst: int = 1,
+) -> dict:
+    meta = _read_meta(directory)
+    sock = Path(meta["socket"])
+    if not sock.exists():
+        raise RuntimeError(f"Live session at {directory} is not running")
+    resp = _send_rpc(
+        sock,
+        {
+            "cmd": "act",
+            "commands": list(commands),
+            "note": note,
+            "stage": stage,
+            "burst": burst,
+        },
+    )
+    if not resp.get("ok"):
+        raise RuntimeError(resp.get("error", "Live action failed"))
+    return resp
+
+
+def probe_session(
+    directory: Path,
+    *,
+    controls: list[str] | None = None,
+    hold: int = 6,
+    rest: int = 24,
+    move_hold: int = 20,
+    move_rest: int = 10,
+    stop_on_change: bool = True,
+) -> dict:
+    meta = _read_meta(directory)
+    sock = Path(meta["socket"])
+    if not sock.exists():
+        raise RuntimeError(f"Live session at {directory} is not running")
+    resp = _send_rpc(
+        sock,
+        {
+            "cmd": "probe",
+            "controls": controls,
+            "hold": hold,
+            "rest": rest,
+            "move_hold": move_hold,
+            "move_rest": move_rest,
+            "stop_on_change": stop_on_change,
+        },
+        timeout=240.0,
+    )
+    if not resp.get("ok"):
+        raise RuntimeError(resp.get("error", "Control probe failed"))
+    return resp
+
+
+def status_session(directory: Path) -> dict:
+    meta = _read_meta(directory)
+    sock = Path(meta["socket"])
+    if sock.exists() and _pid_alive(meta.get("pid")):
+        try:
+            return _send_rpc(sock, {"cmd": "status"}, timeout=15.0)
+        except OSError:
+            pass
+    return {
+        "ok": True,
+        "running": False,
+        "session": str(directory.resolve()),
+        "game": meta.get("game"),
+        "title": meta.get("title"),
+        "state": meta.get("state", "stopped"),
+        "frame_id": meta.get("frame_id"),
+        "screen": meta.get("screen"),
+        "frame_summary": meta.get("frame_summary"),
+        "runtime_errors": meta.get("runtime_errors", []),
+        "stats": meta.get("stats", {}),
+        "report": meta.get("report"),
+    }
+
+
+def stop_session(directory: Path) -> dict:
+    meta = _read_meta(directory)
+    sock = Path(meta["socket"])
+    pid = meta.get("pid")
+    if sock.exists():
+        with contextlib.suppress(OSError):
+            _send_rpc(sock, {"cmd": "stop"}, timeout=15.0)
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid) and not sock.exists():
+            break
+        time.sleep(0.15)
+    if _pid_alive(pid):
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+        time.sleep(0.5)
+    return status_session(directory)
+
+
+def sheet_session(
+    directory: Path,
+    *,
+    frames: list[int] | None = None,
+    novel_only: bool = False,
+    out_path: Path | None = None,
+    columns: int = 3,
+) -> dict:
+    """Build a contact sheet PNG from any recorded session (running or stopped)."""
+    directory = directory.resolve()
+    trace = json.loads((directory / "trace.json").read_text())
+    rows = trace.get("frames", [])
+    if not rows:
+        raise ValueError(f"No frames recorded in {directory}")
+    if frames is not None:
+        wanted = set(frames)
+        selected = [r for r in rows if r["id"] in wanted]
+    elif novel_only:
+        selected = []
+        seen_reps: list[str] = []
+        for r in rows:
+            h = r.get("dhash")
+            if not h:
+                with Image.open(directory / r["file"]) as img:
+                    h = dhash(img)
+            if not any(hamming(h, rep) <= SAME_SCREEN_HAMMING for rep in seen_reps):
+                seen_reps.append(h)
+                selected.append(r)
+    else:
+        selected = rows
+    if not selected:
+        raise ValueError("No matching frames selected for contact sheet")
+    items = [
+        (f"#{r['id']:03} {r.get('input') or 'boot'}", directory / r["file"]) for r in selected
+    ]
+    dest = out_path or (directory / "clips" / f"sheet-{selected[0]['id']:03}-{selected[-1]['id']:03}.png")
+    make_contact_sheet(
+        items,
+        dest,
+        title=f"{trace['game']['title']} · {directory.name} ({len(selected)} screens)",
+        columns=columns,
+    )
+    return {
+        "ok": True,
+        "sheet": str(dest.resolve()),
+        "frames": [r["id"] for r in selected],
+        "count": len(selected),
+    }
+
+
+def crop_session(
+    source: Path,
+    box: tuple[int, int, int, int],
+    *,
+    out_path: Path | None = None,
+    scale: int = 2,
+) -> dict:
+    source = source.resolve()
+    if not source.is_file():
+        raise ValueError(f"Image not found: {source}")
+    l, t, r, b = box
+    dest = out_path or source.with_name(f"{source.stem}-crop-{l}_{t}_{r}_{b}.png")
+    crop_image(source, box, dest, scale=scale)
+    return {"ok": True, "crop": str(dest.resolve()), "box": [l, t, r, b], "scale": scale}
+
+
+def main(argv=None):
+    import argparse
+
+    p = argparse.ArgumentParser(prog="playtester.live")
+    p.add_argument("--serve", type=Path, required=True)
+    args = p.parse_args(argv)
+    _serve(args.serve)
+
+
+if __name__ == "__main__":
+    main()

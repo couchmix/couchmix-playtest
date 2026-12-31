@@ -1,0 +1,648 @@
+"""Universal Couchmix runtime.
+
+Launches any Couchmix game (native or web, regardless of engine) exclusively
+through Couchmix's own console stack: manifest validation, bubblewrap + seccomp
+jail, Wayland security context + couchmix-wlproxy, Couchmix's web runtime (for
+web games), labwc headless compositor, grim screenshot capture, and
+couchmix-input's P1 dev_input socket.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from io import BytesIO
+from pathlib import Path
+
+from PIL import Image, ImageStat
+
+from .game import FPS, HEIGHT, WIDTH, Game, Step
+from .proxy import CONSOLE, RUNTIME, Proxy
+
+WEB_RUNTIME_CACHE = Path.home() / ".cache/couchmix/runtimes/web"
+SYSTEM_SITE = "/usr/lib/python3/dist-packages"
+DEFAULT_SETTLE_MAX_S = 20.0
+
+
+def _import_console():
+    """Import Couchmix's console modules (and system python3-seccomp if in a venv)."""
+    if SYSTEM_SITE not in sys.path and Path(SYSTEM_SITE).is_dir():
+        sys.path.append(SYSTEM_SITE)
+    console_str = str(CONSOLE)
+    if console_str not in sys.path:
+        sys.path.insert(0, console_str)
+    from library import github, web_runtime
+    from runner import jail, manifest
+    from supervisor.sessions import Session
+
+    return jail, manifest, Session, github, web_runtime
+
+
+def ensure_web_runtime() -> Path:
+    """Return Couchmix's pinned web runtime, installing and verifying it on demand."""
+    _, _, _, github, web_runtime = _import_console()
+    existing = web_runtime.installed(WEB_RUNTIME_CACHE)
+    if existing:
+        return existing
+    WEB_RUNTIME_CACHE.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="couchmix-webrt-meta-") as meta:
+        client = github.GitHub(Path(meta))
+        return web_runtime.ensure(WEB_RUNTIME_CACHE, client)
+
+
+def _extra_lib_dir() -> Path | None:
+    """Provide libsdl2 for couchmix-web's pads helper when not installed on the host."""
+    lib = RUNTIME / "lib"
+    if (lib / "libSDL2-2.0.so.0").is_file():
+        return lib.resolve()
+    return None
+
+
+def _descendants(root_pid: int, children_fn) -> list[int]:
+    out = []
+    stack = [root_pid]
+    seen = set()
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        out.append(pid)
+        for child in children_fn(pid):
+            if child not in seen:
+                stack.append(child)
+    return out
+
+
+def _signal_tree(root_pid: int, sig: int, children_fn) -> int:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(root_pid, sig)
+    pids = _descendants(root_pid, children_fn)
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, sig)
+    return len(pids)
+
+
+def _source_files(app_root: Path, man_bytes: bytes) -> dict[str, str | bytes]:
+    """Build Couchmix's manifest inventory, resolving internal symlinks safely."""
+    files: dict[str, str | bytes] = {"couchmix.json": man_bytes}
+    for path in app_root.rglob("*"):
+        if path.name in (".git", "__pycache__", ".DS_Store"):
+            continue
+        if path.is_symlink():
+            try:
+                resolved = path.resolve(strict=True)
+            except (OSError, RuntimeError):
+                continue
+            if not resolved.is_relative_to(app_root) or not resolved.is_file():
+                continue
+            rel = path.relative_to(app_root).as_posix()
+            if rel != "couchmix.json":
+                files[rel] = str(resolved)
+        elif path.is_file():
+            rel = path.relative_to(app_root).as_posix()
+            if rel != "couchmix.json":
+                files[rel] = str(path)
+    return files
+
+
+def _extract_archive(archive: Path, dest: Path) -> Path:
+    dest.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive, "r:*") as tar:
+        tar.extractall(dest, filter="data")
+    if (dest / "couchmix.json").is_file():
+        return dest
+    children = [p for p in dest.iterdir() if p.is_dir()]
+    if len(children) == 1 and (children[0] / "couchmix.json").is_file():
+        return children[0]
+    raise RuntimeError(f"Archive {archive} does not contain a root couchmix.json")
+
+
+class CouchmixRuntime:
+    """Runs any Couchmix game in Couchmix's sandboxed Wayland + input stack."""
+
+    def __init__(
+        self,
+        game: Game,
+        directory: Path,
+        work: Path,
+        proxy: Proxy,
+        *,
+        save_seed: Path | None = None,
+        save_export: Path | None = None,
+    ):
+        self.game = game
+        self.directory = directory
+        self.work = work
+        self.proxy = proxy
+        self.save_seed = save_seed
+        self.save_export = save_export
+        self.save_dir: Path | None = None
+        self.shared_save: Path | None = None
+        self.log = directory / "game.log"
+        self.labwc_log = work / "labwc.log"
+        self.labwc: subprocess.Popen | None = None
+        self.proc: subprocess.Popen | None = None
+        self.jail = None
+        self.notify = None
+        self.children_fn = None
+        self.wl_env: dict[str, str] = {}
+        self.web_runtime: Path | None = None
+        self.pad_opened = False
+        self.frozen = False
+        self.ticks = 0
+        self.idle_ticks = 0
+        self.readbacks: list[dict] = []
+        self.burst_frames: list[tuple[float, Image.Image]] = []
+        self.frame_summary: dict | None = None
+
+    def _start_compositor(self):
+        for tool in ("labwc", "grim", "wlr-randr", "bwrap"):
+            if not shutil.which(tool):
+                raise RuntimeError(f"Couchmix universal runtime requires {tool} on PATH")
+        rc = CONSOLE / "setup/labwc/rc.xml"
+        if not rc.is_file():
+            raise RuntimeError(f"Missing Couchmix labwc config at {rc}")
+        rt = self.work / "xdg-runtime"
+        rt.mkdir(mode=0o700)
+        cfg = self.work / "labwc-cfg"
+        cfg.mkdir()
+        shutil.copy(rc, cfg / "rc.xml")
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k
+            in {
+                "PATH",
+                "LANG",
+                "LC_ALL",
+                "LC_CTYPE",
+                "VK_DRIVER_FILES",
+                "DRI_PRIME",
+                "VK_ICD_FILENAMES",
+            }
+        }
+        env.update(
+            HOME=str(self.work / "compositor-home"),
+            XDG_RUNTIME_DIR=str(rt),
+            XDG_CONFIG_HOME=str(cfg),
+            WLR_BACKENDS="headless",
+            WLR_LIBINPUT_NO_DEVICES="1",
+        )
+        Path(env["HOME"]).mkdir()
+        logf = self.labwc_log.open("wb")
+        try:
+            self.labwc = subprocess.Popen(
+                ["labwc", "-C", str(cfg)],
+                cwd=self.work,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=logf,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        finally:
+            logf.close()
+        wsock = rt / "wayland-0"
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if wsock.exists():
+                break
+            if self.labwc.poll() is not None:
+                detail = self.labwc_log.read_text(errors="replace")[-500:]
+                raise RuntimeError(f"labwc exited early: {detail}")
+            time.sleep(0.05)
+        if not wsock.exists():
+            raise TimeoutError("Timed out waiting for headless labwc Wayland socket")
+        self.wl_env = {**env, "WAYLAND_DISPLAY": "wayland-0"}
+        subprocess.run(
+            ["wlr-randr", "--output", "HEADLESS-1", "--custom-mode", f"{WIDTH}x{HEIGHT}@60Hz"],
+            env=self.wl_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def start(self):
+        jail_mod, manifest_mod, Session, _, _ = _import_console()
+        self.children_fn = jail_mod.children
+        self._start_compositor()
+
+        app_root = self.game.app_root
+        if self.game.archive:
+            app_root = _extract_archive(self.game.archive, self.work / "unpacked")
+        app_root = app_root.resolve()
+
+        man_bytes = json.dumps(
+            {"games": {self.game.slug: self.game.manifest_entry}}, ensure_ascii=False
+        ).encode("utf-8")
+        man = manifest_mod.load_tree(
+            app_root,
+            title=self.game.title,
+            source_files=_source_files(app_root, man_bytes),
+        )
+        if man.arch == "web":
+            self.web_runtime = ensure_web_runtime()
+
+        save_dir = self.work / "save"
+        if self.save_seed and (self.save_seed / "save").is_dir():
+            shutil.copytree(self.save_seed / "save", save_dir)
+        else:
+            save_dir.mkdir()
+        self.save_dir = save_dir
+        xdg_cache = self.work / "cache"
+        xdg_cache.mkdir()
+        # Persist only GPU shader caches across runs, mirroring Couchmix consoles.
+        key = hashlib.sha256(f"{self.game.slug}:{app_root}".encode()).hexdigest()[:16]
+        shared_cache = Path.home() / ".cache/couchmix-playtest/shaders" / f"{self.game.slug}-{key}"
+        shared_cache.mkdir(parents=True, exist_ok=True)
+
+        opts: dict = {}
+        if man.multi_profile:
+            shared_save = self.work / "shared"
+            if self.save_seed and (self.save_seed / "shared").is_dir():
+                shutil.copytree(self.save_seed / "shared", shared_save)
+            else:
+                shared_save.mkdir()
+            self.shared_save = shared_save
+            player = {"id": "playtest", "name": "Player 1", "avatar": 0}
+            session = Session(None, {}, [player], "playtest", man.players)
+            opts.update(
+                player_saves={"playtest": str(save_dir)},
+                shared_save_dir=str(shared_save),
+                session=session.snapshot(),
+            )
+
+        self.jail = jail_mod.Jail(
+            str(app_root),
+            str(save_dir),
+            man,
+            fullscreen=True,
+            environ={**os.environ, **self.wl_env},
+            cache_dir=str(xdg_cache),
+            shared_cache_dir=str(shared_cache),
+            data_dir=str(self.work / "data"),
+            web_runtime=str(self.web_runtime) if self.web_runtime else None,
+            allow_software_gpu=False,
+            **opts,
+        )
+        argv, fds = self.jail.build()
+
+        # Mount /app cleanly with the standalone single-game couchmix.json and
+        # resolved internal symlinks so repo trees work identically to packed installs.
+        man_file = self.work / "couchmix.json"
+        man_file.write_bytes(man_bytes)
+        idx = argv.index("/app") - 2
+        app_binds = ["--dir", "/app", "--ro-bind", str(man_file), "/app/couchmix.json"]
+        for item in sorted(app_root.iterdir()):
+            if item.name == "couchmix.json":
+                continue
+            target = item.resolve() if item.is_symlink() else item
+            if item.is_symlink() and not target.is_relative_to(app_root):
+                continue
+            if target.exists():
+                app_binds += ["--ro-bind", str(target), f"/app/{item.name}"]
+        argv[idx : idx + 3] = app_binds
+
+        ro_idx = argv.index("--remount-ro")
+        pad_binds = [
+            "--ro-bind",
+            str(self.proxy.placeholder),
+            "/dev/input/event0",
+            "--ro-bind",
+            str(self.proxy.shim_path),
+            "/run/couchmix/pad/libpad_shim.so",
+            "--ro-bind",
+            str(self.proxy.meta_path),
+            "/run/couchmix/pad/pad.meta",
+            "--bind",
+            str(self.proxy.evdev_sock),
+            "/run/couchmix/pad/evdev.sock",
+        ]
+        extra_lib = _extra_lib_dir()
+        if extra_lib:
+            pad_binds += ["--ro-bind", str(extra_lib), "/run/couchmix/pad/libs"]
+            for k in range(len(argv) - 2):
+                if argv[k] == "--setenv" and argv[k + 1] == "LD_LIBRARY_PATH":
+                    argv[k + 2] += ":/run/couchmix/pad/libs:/run/couchmix/pad/libs/pulseaudio"
+        argv[ro_idx:ro_idx] = pad_binds
+
+        sep = argv.index("--")
+        argv[sep:sep] = [
+            "--setenv",
+            "LD_PRELOAD",
+            "/run/couchmix/pad/libpad_shim.so",
+            "--setenv",
+            "PLAYTEST_PAD_META",
+            "/run/couchmix/pad/pad.meta",
+            "--setenv",
+            "PLAYTEST_PAD_SOCK",
+            "/run/couchmix/pad/evdev.sock",
+            "--setenv",
+            "SDL_JOYSTICK_DEVICE",
+            "/dev/input/event0",
+            "--setenv",
+            "SDL_AUDIODRIVER",
+            "dummy",
+        ]
+
+        logf = self.log.open("wb")
+        try:
+            self.proc = subprocess.Popen(
+                argv,
+                cwd=self.work,
+                stdin=subprocess.DEVNULL,
+                stdout=logf,
+                stderr=subprocess.STDOUT,
+                pass_fds=fds,
+                start_new_session=True,
+            )
+        finally:
+            logf.close()
+            self.jail.close()
+        self.jail.start_network()
+
+        self.notify = self.jail.proxy.take_notification()
+        self._wait_for_map(timeout=60.0)
+        if shutil.which("wlrctl"):
+            subprocess.run(
+                ["wlrctl", "toplevel", "focus", "app_id:couchmix-game"],
+                env=self.wl_env,
+                check=False,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["wlrctl", "pointer", "move", str(WIDTH // 2), str(HEIGHT // 2)],
+                env=self.wl_env,
+                check=False,
+                capture_output=True,
+            )
+        self.pad_opened = self.proxy.wait_for_client(timeout=3.0)
+        self.proxy.check_axes()
+
+    def _wait_for_map(self, timeout: float):
+        deadline = time.monotonic() + timeout
+        buf = b""
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError(
+                    f"Game exited (code {self.proc.returncode}) before rendering a frame. See {self.log}"
+                )
+            remaining = min(0.2, deadline - time.monotonic())
+            if remaining > 0 and select.select([self.notify], [], [], remaining)[0]:
+                chunk = os.read(self.notify.fileno(), 4096)
+                if not chunk:
+                    break
+                buf += chunk
+                if b"M\n" in buf:
+                    return
+        raise TimeoutError(f"Game did not map a Wayland window within {timeout:.0f} s. See {self.log}")
+
+    def _ensure_alive(self):
+        if self.proc and self.proc.poll() is not None:
+            raise RuntimeError(
+                f"Game exited unexpectedly (code {self.proc.returncode}) during play. See {self.log}"
+            )
+
+    def _freeze(self):
+        if self.frozen or not self.proc:
+            return
+        if self.jail and self.jail.proxy:
+            self.jail.proxy.set_frozen(True)
+        _signal_tree(self.proc.pid, signal.SIGSTOP, self.children_fn)
+        self.frozen = True
+
+    def _unfreeze(self):
+        if not self.frozen or not self.proc:
+            return
+        _signal_tree(self.proc.pid, signal.SIGCONT, self.children_fn)
+        if self.jail and self.jail.proxy:
+            self.jail.proxy.set_frozen(False)
+        self.frozen = False
+
+    def _capture(self) -> Image.Image:
+        result = subprocess.run(
+            ["grim", "-t", "png", "-"],
+            env=self.wl_env,
+            check=False,
+            capture_output=True,
+            timeout=10,
+        )
+        if result.returncode != 0:
+            detail = result.stderr.decode("utf-8", "replace").strip() or "grim failed"
+            raise RuntimeError(f"Screen capture failed: {detail}")
+        with Image.open(BytesIO(result.stdout)) as img:
+            rgb = img.convert("RGB")
+            if rgb.size != (WIDTH, HEIGHT):
+                rgb = rgb.resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+            return rgb
+
+    @staticmethod
+    def _is_blank(image: Image.Image) -> bool:
+        stat = ImageStat.Stat(image)
+        return max(stat.mean) < 2.0 and max(stat.stddev) < 2.0
+
+    def _sleep_alive(self, seconds: float):
+        deadline = time.monotonic() + seconds
+        while True:
+            self._ensure_alive()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(0.05, remaining))
+
+    def _wait_evdev_drain(self, deadline: float):
+        """Wait while an attached game still has unread boot/probe evdev events."""
+        while time.monotonic() < deadline:
+            self._ensure_alive()
+            status = self.proxy.evdev_state()
+            clients = int(status.get("clients", 0))
+            if clients > 0:
+                self.pad_opened = True
+            if clients == 0 or int(status.get("unread_bytes", 0)) == 0:
+                return
+            time.sleep(0.2)
+
+    def step(self, action: Step, *, boot: bool = False, burst: int = 1) -> Image.Image:
+        self.readbacks = []
+        self.burst_frames = []
+        self._unfreeze()
+        segments = list(self.game.validate(action).segments())
+        if boot:
+            # Wait until non-blank content appears and any attached game drains
+            # its opening controller probe (clearing static boot splash screens).
+            wait_start = time.monotonic()
+            settle_deadline = wait_start + DEFAULT_SETTLE_MAX_S
+            while time.monotonic() < settle_deadline:
+                self._ensure_alive()
+                if not self._is_blank(self._capture()):
+                    break
+                time.sleep(0.25)
+            self._wait_evdev_drain(settle_deadline)
+            extra_s = max(0.0, time.monotonic() - wait_start)
+            if extra_s >= 0.5:
+                self.idle_ticks += round(extra_s * FPS)
+        total_s = action.ticks / FPS
+        burst = max(1, min(12, int(burst)))
+        capture_at: list[float] = []
+        if burst > 1 and total_s > 0.05:
+            # Capture (burst - 1) intermediate frames evenly across the active action;
+            # the final frozen frame completes the burst.
+            capture_at = [total_s * i / burst for i in range(1, burst)]
+        action_start = time.monotonic()
+        next_cap = 0
+        for keys, frames in segments:
+            seg_start = time.monotonic()
+            state = self.proxy.send(keys)
+            seg_deadline = seg_start + frames / FPS
+            while True:
+                self._ensure_alive()
+                now = time.monotonic()
+                elapsed = now - action_start
+                if next_cap < len(capture_at) and elapsed >= capture_at[next_cap]:
+                    with contextlib.suppress(RuntimeError):
+                        self.burst_frames.append((round(elapsed, 2), self._capture()))
+                    next_cap += 1
+                    continue
+                remaining = seg_deadline - now
+                if remaining <= 0:
+                    break
+                sleep_for = min(0.05, remaining)
+                if next_cap < len(capture_at):
+                    until_cap = max(0.005, capture_at[next_cap] - elapsed)
+                    sleep_for = min(sleep_for, until_cap)
+                time.sleep(sleep_for)
+            evidence = self.proxy.verify(state, frames)
+            evidence["duration_ms"] = round((time.monotonic() - seg_start) * 1000, 1)
+            self.readbacks.append(evidence)
+            if not self.pad_opened and evidence["evdev_clients"] > 0:
+                self.pad_opened = True
+            self.ticks += frames
+        if boot:
+            post_start = time.monotonic()
+            self._wait_evdev_drain(post_start + 5.0)
+            post_s = max(0.0, time.monotonic() - post_start)
+            if post_s >= 0.5:
+                self.idle_ticks += round(post_s * FPS)
+        self._freeze()
+        # Allow labwc one compositor refresh to finish presenting the last committed buffer.
+        time.sleep(0.03)
+        final = self._capture()
+        if burst > 1:
+            self.burst_frames.append((round(time.monotonic() - action_start, 2), final))
+        return final
+
+    def _drain_frame_summary(self):
+        if not self.notify:
+            return
+        buf = b""
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            if not select.select([self.notify], [], [], 0.05)[0]:
+                break
+            chunk = os.read(self.notify.fileno(), 4096)
+            if not chunk:
+                break
+            buf += chunk
+        for line in buf.splitlines():
+            if line.startswith(b"P "):
+                with contextlib.suppress(ValueError):
+                    self.frame_summary = json.loads(line[2:])
+
+    def close(self):
+        try:
+            if self.proc:
+                self._unfreeze()
+                if self.proc.poll() is None:
+                    if shutil.which("wlrctl"):
+                        subprocess.run(
+                            ["wlrctl", "toplevel", "close", "app_id:couchmix-game"],
+                            env=self.wl_env,
+                            check=False,
+                            capture_output=True,
+                            timeout=1.0,
+                        )
+                    try:
+                        self.proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        _signal_tree(self.proc.pid, signal.SIGTERM, self.children_fn)
+                        try:
+                            self.proc.wait(timeout=2.0)
+                        except subprocess.TimeoutExpired:
+                            _signal_tree(self.proc.pid, signal.SIGKILL, self.children_fn)
+                            self.proc.wait(timeout=5.0)
+            if self.jail:
+                self.jail.release()
+                self.jail = None
+            self._drain_frame_summary()
+            if self.save_export:
+                self._export_saves()
+        finally:
+            if self.notify:
+                with contextlib.suppress(OSError):
+                    self.notify.close()
+                self.notify = None
+            if self.jail:
+                self.jail.release()
+                self.jail = None
+            if self.labwc:
+                if self.labwc.poll() is None:
+                    self.labwc.terminate()
+                    try:
+                        self.labwc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        self.labwc.kill()
+                        self.labwc.wait()
+                self.labwc = None
+
+
+    def _export_saves(self):
+        if not self.save_export:
+            return
+        self.save_export.mkdir(parents=True, exist_ok=True)
+        for name, src in (("save", self.save_dir), ("shared", self.shared_save)):
+            if src and src.is_dir():
+                dst = self.save_export / name
+                if dst.exists():
+                    shutil.rmtree(dst)
+                shutil.copytree(src, dst)
+
+
+@contextlib.contextmanager
+def launch(
+    game: Game,
+    directory: Path,
+    *,
+    save_seed: Path | None = None,
+    save_export: Path | None = None,
+):
+    with (
+        tempfile.TemporaryDirectory(prefix="couchmix-playtest-") as tmp,
+        contextlib.ExitStack() as stack,
+    ):
+        work = Path(tmp)
+        proxy = Proxy(directory, work)
+        stack.callback(proxy.close)
+        proxy.start(game.kind)
+        renderer = CouchmixRuntime(
+            game,
+            directory,
+            work,
+            proxy,
+            save_seed=save_seed,
+            save_export=save_export,
+        )
+        stack.callback(renderer.close)
+        renderer.start()
+        yield renderer

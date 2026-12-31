@@ -1,0 +1,392 @@
+"""Universal zero-config Couchmix game discovery and controller commands."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import string
+import subprocess
+import tarfile
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from .controls import CONTROLS, State, control
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILES = ROOT / "profiles"  # Optional rules dir; not required for universal playtesting.
+WIDTH, HEIGHT = 960, 540
+FPS = 60
+DEFAULT_BOOT = 90
+DEFAULT_QUESTION = (
+    "What felt immediately fun or engaging, and what felt confusing or frustrating?"
+)
+DEFAULT_CHECKS = {
+    "start": "Interactive gameplay begins past title, splash, or setup menus.",
+    "control": "Controller inputs produce a clear, visible player response on screen.",
+    "progress": "The player interacts with the game world, performs a meaningful action, or advances beyond the initial play state.",
+}
+# Legacy keyboard labels retained only so historical protocol 1-2 traces remain readable.
+LABELS = {
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+    "esc": "Escape",
+    "space": "Space",
+    "enter": "Enter",
+    "tab": "Tab",
+    "backspace": "Backspace",
+    "shift": "Shift",
+    **{c: c.upper() for c in string.ascii_lowercase + string.digits},
+}
+
+
+@dataclass(frozen=True)
+class Step:
+    keys: tuple[str, ...]
+    frames: int
+    rest: int = 0
+
+    def __post_init__(self):
+        if (
+            len(self.keys) > 5
+            or len(set(self.keys)) != len(self.keys)
+            or any(k not in LABELS and not control(k) for k in self.keys)
+        ):
+            raise ValueError(f"Unknown or repeated controls {self.keys}")
+        if type(self.frames) is not int or not 1 <= self.frames <= 600:
+            raise ValueError("Hold must be 1–600 frames")
+        if type(self.rest) is not int or not 0 <= self.rest <= 600:
+            raise ValueError("Release must be 0–600 frames")
+
+    @classmethod
+    def parse(cls, spec: str) -> Step:
+        # ls-right+a:23:5 = hold both for 23 frames, then release for 5.
+        pieces = spec.lower().split(":")
+        if len(pieces) not in (2, 3):
+            raise ValueError(f"Use controls:hold[:release], got {spec!r}")
+        return cls(
+            () if pieces[0] == "wait" else tuple(pieces[0].split("+")),
+            int(pieces[1]),
+            int(pieces[2]) if len(pieces) == 3 else 0,
+        )
+
+    @property
+    def ticks(self):
+        return self.frames + self.rest
+
+    def segments(self):
+        yield self.keys, self.frames
+        if self.rest:
+            yield (), self.rest
+
+    def __str__(self):
+        return f"{'+'.join(self.keys) or 'wait'}:{self.frames}" + (
+            f":{self.rest}" if self.rest else ""
+        )
+
+
+@dataclass(frozen=True)
+class Game:
+    slug: str
+    title: str
+    repo: Path
+    app_root: Path
+    kind: str  # "native" or "web" (Couchmix's two universal package formats)
+    entry: Path
+    manifest_entry: dict = field(default_factory=dict)
+    keys: tuple[str, ...] = CONTROLS
+    brief: str = ""
+    controls: str = ""
+    boot: int = DEFAULT_BOOT
+    intro: tuple[Step, ...] = ()
+    route: tuple[Step, ...] = ()
+    checks: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_CHECKS))
+    question: str = DEFAULT_QUESTION
+    device: str = "gamepad"
+    multi_profile: bool = False
+    players: int = 1
+    description: str = ""
+    archive: Path | None = None
+
+    @property
+    def engine(self) -> str:
+        return self.kind
+
+    def validate(self, action: Step):
+        if self.device == "gamepad":
+            State.from_controls(action.keys)
+        elif set(action.keys) - set(self.keys):
+            raise ValueError(f"Keys {action.keys} not on {self.slug} controller")
+        return action
+
+    def serializable(self):
+        data = asdict(self)
+        data.update(
+            repo=str(self.repo),
+            app_root=str(self.app_root),
+            entry=str(self.entry),
+            archive=str(self.archive) if self.archive else None,
+            intro=list(map(str, self.intro)),
+            route=list(map(str, self.route)),
+        )
+        return data
+
+
+def default_brief(title: str, description: str = "") -> str:
+    base = (
+        "Start a solo game, figure out how to play from what is on screen, "
+        "try interesting mechanics, and get as far as you can."
+    )
+    blurb = " ".join(description.split())[:280]
+    return f"{base} Game description: {blurb}" if blurb else base
+
+
+def _read_manifest_games(manifest_path: Path) -> dict[str, dict]:
+    raw = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    games = raw.get("games")
+    if not isinstance(games, dict) or not games:
+        raise ValueError(f"{manifest_path} must contain a non-empty 'games' object")
+    out: dict[str, dict] = {}
+    for key, value in games.items():
+        slug = key.lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", slug) or not isinstance(value, dict):
+            raise ValueError(f"Invalid game entry {key!r} in {manifest_path}")
+        out[slug] = value
+    return out
+
+
+def _locate_manifest(start: Path) -> tuple[Path, dict[str, dict]]:
+    """Find couchmix.json at start or an enclosing project/git root."""
+    start = start.resolve()
+    if (start / "couchmix.json").is_file():
+        return start, _read_manifest_games(start / "couchmix.json")
+    home = Path.home().resolve()
+    for parent in start.parents:
+        if (parent / "couchmix.json").is_file():
+            return parent, _read_manifest_games(parent / "couchmix.json")
+        if (parent / ".git").exists() or parent == home:
+            break
+    raise ValueError(f"No couchmix.json found at or above {start}")
+
+
+def _select_slug(start: Path, repo: Path, games: dict[str, dict], slug: str | None) -> str:
+    if slug is not None:
+        key = slug.lower()
+        if key not in games:
+            raise ValueError(
+                f"Game {slug!r} not in {repo / 'couchmix.json'}. Choose from: {', '.join(games)}"
+            )
+        return key
+    if len(games) == 1:
+        return next(iter(games))
+    matches = []
+    for name, item in games.items():
+        folder = (repo / item.get("path", ".")).resolve()
+        if start == folder or folder in start.parents:
+            matches.append(name)
+    if len(matches) == 1:
+        return matches[0]
+    raise ValueError(
+        f"{repo / 'couchmix.json'} defines multiple games ({', '.join(games)}). "
+        "Pass --game <slug> to select one."
+    )
+
+
+def _run_build(base: Path, kind: str):
+    dev_cfg = base / "couchmix-dev.json"
+    cmd = None
+    if dev_cfg.is_file():
+        data = json.loads(dev_cfg.read_text(encoding="utf-8-sig"))
+        cmd = data.get("build")
+    elif kind == "web" and (base / "package.json").is_file():
+        pkg = json.loads((base / "package.json").read_text(encoding="utf-8-sig"))
+        if isinstance(pkg.get("scripts"), dict) and "build" in pkg["scripts"]:
+            cmd = "npm run build"
+    if not cmd:
+        return
+    env = dict(os.environ, COUCHMIX_BUILD_PROFILE="dev", COUCHMIX_ARCH=_host_arch())
+    subprocess.run(cmd, shell=isinstance(cmd, str), cwd=base, env=env, check=True)
+
+
+def _host_arch() -> str:
+    import platform
+
+    machine = platform.machine().lower()
+    if machine in ("aarch64", "arm64"):
+        return "arm64"
+    return "amd64"
+
+
+def _load_archive(
+    archive: Path,
+    *,
+    slug: str | None = None,
+    brief: str | None = None,
+    controls: str | None = None,
+    boot: int | None = None,
+) -> Game:
+    archive = archive.resolve()
+    with tarfile.open(archive, "r:*") as tar:
+        candidates = [
+            m
+            for m in tar.getmembers()
+            if m.isfile() and Path(m.name).name == "couchmix.json" and len(Path(m.name).parts) <= 2
+        ]
+        if not candidates:
+            raise ValueError(f"No root couchmix.json found inside {archive}")
+        member = min(candidates, key=lambda m: len(Path(m.name).parts))
+        data = json.loads(tar.extractfile(member).read().decode("utf-8-sig"))
+    games = data.get("games")
+    if not isinstance(games, dict) or not games:
+        raise ValueError(f"Invalid couchmix.json inside {archive}")
+    chosen = _select_slug(archive.parent, archive.parent, {k.lower(): v for k, v in games.items()}, slug)
+    item = {k.lower(): v for k, v in games.items()}[chosen]
+    standalone = {k: v for k, v in item.items() if k != "path"}
+    kind = "web" if "entry" in standalone else "native"
+    title = standalone.get("title", chosen)
+    desc = standalone.get("description", "")
+    boot_ticks = DEFAULT_BOOT if boot is None else boot
+    Step((), boot_ticks)
+    return Game(
+        slug=chosen,
+        title=title,
+        repo=archive,
+        app_root=archive,
+        kind=kind,
+        entry=archive,
+        manifest_entry=standalone,
+        keys=CONTROLS,
+        brief=brief if brief is not None else default_brief(title, desc),
+        controls=controls or "",
+        boot=boot_ticks,
+        checks=dict(DEFAULT_CHECKS),
+        question=DEFAULT_QUESTION,
+        device="gamepad",
+        multi_profile=bool(standalone.get("multi_profile", False)),
+        players=int(standalone.get("players", 1)),
+        description=desc,
+        archive=archive,
+    )
+
+
+def discover_games(games_root: Path) -> dict[str, Path]:
+    """Find every Couchmix game declared in couchmix.json under games_root."""
+    root = games_root.expanduser().resolve()
+    found: dict[str, Path] = {}
+    if not root.is_dir():
+        return found
+    for child in sorted(root.iterdir()):
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        manifest_file = child / "couchmix.json"
+        if not manifest_file.is_file():
+            continue
+        try:
+            games = _read_manifest_games(manifest_file)
+        except (OSError, ValueError):
+            continue
+        for slug in games:
+            found.setdefault(slug, child)
+    return found
+
+
+def load_game(
+    target: str | Path,
+    *,
+    games_root: Path | None = None,
+    slug: str | None = None,
+    build_dir: Path | None = None,
+    brief: str | None = None,
+    controls: str | None = None,
+    boot: int | None = None,
+    build: bool = False,
+) -> Game:
+    """Resolve any Couchmix game path, archive, or slug with zero game-specific config."""
+    raw = Path(target).expanduser()
+    if raw.is_file() and (raw.name.endswith((".tar.gz", ".tgz", ".tar")) or tarfile.is_tarfile(raw)):
+        return _load_archive(raw, slug=slug, brief=brief, controls=controls, boot=boot)
+
+    if raw.is_dir():
+        start = raw.resolve()
+        repo, games = _locate_manifest(start)
+        chosen = _select_slug(start, repo, games, slug)
+    else:
+        root = (games_root or ROOT.parent).expanduser().resolve()
+        discovered = discover_games(root)
+        key = str(target).lower()
+        if key not in discovered:
+            available = ", ".join(sorted(discovered)) or "(none found)"
+            raise ValueError(
+                f"Unknown Couchmix game {str(target)!r}. Pass a path to any Couchmix game "
+                f"directory or .tar.gz archive, or pick a discovered game under {root}: {available}"
+            )
+        repo = discovered[key]
+        games = _read_manifest_games(repo / "couchmix.json")
+        chosen = key
+
+    item = games[chosen]
+    rel_path = item.get("path", ".")
+    base = (repo / rel_path).resolve()
+    if not base.is_relative_to(repo) or not base.is_dir():
+        raise ValueError(f"Invalid game folder {rel_path!r} in {repo / 'couchmix.json'}")
+
+    if "entry" in item and "exec" in item:
+        raise ValueError(f"{chosen} sets both 'entry' and 'exec' in {repo / 'couchmix.json'}")
+    if "entry" not in item and "exec" not in item:
+        raise ValueError(f"{chosen} must set 'entry' or 'exec' in {repo / 'couchmix.json'}")
+
+    kind = "web" if "entry" in item else "native"
+    if build:
+        _run_build(base, kind)
+
+    if kind == "web":
+        if build_dir is not None:
+            app_root = (build_dir if build_dir.is_absolute() else base / build_dir).resolve()
+        elif (base / "package.json").is_file() and (base / "dist" / item["entry"]).is_file():
+            app_root = (base / "dist").resolve()
+        else:
+            app_root = base
+        entry = (app_root / item["entry"]).resolve()
+        if not entry.is_relative_to(app_root) or not entry.is_file():
+            hint = " Build it first (or pass --build / --dir)." if (base / "package.json").is_file() else ""
+            raise ValueError(f"Missing web entry {entry}.{hint}")
+    else:
+        app_root = (
+            (build_dir if build_dir.is_absolute() else base / build_dir).resolve()
+            if build_dir is not None
+            else base
+        )
+        exe = item["exec"]
+        if not isinstance(exe, list) or not exe or not isinstance(exe[0], str):
+            raise ValueError(f"Invalid 'exec' in {repo / 'couchmix.json'} for {chosen}")
+        entry = (app_root / exe[0]).resolve()
+        if not entry.is_relative_to(app_root) or not entry.is_file():
+            hint = " Build it first (or pass --build)." if (base / "couchmix-dev.json").is_file() else ""
+            raise ValueError(f"Missing native executable {entry}.{hint}")
+
+    standalone = {k: v for k, v in item.items() if k != "path"}
+    title = standalone.get("title", chosen)
+    desc = standalone.get("description", "")
+    boot_ticks = DEFAULT_BOOT if boot is None else boot
+    Step((), boot_ticks)
+    return Game(
+        slug=chosen,
+        title=title,
+        repo=repo,
+        app_root=app_root,
+        kind=kind,
+        entry=entry,
+        manifest_entry=standalone,
+        keys=CONTROLS,
+        brief=brief if brief is not None else default_brief(title, desc),
+        controls=controls or "",
+        boot=boot_ticks,
+        checks=dict(DEFAULT_CHECKS),
+        question=DEFAULT_QUESTION,
+        device="gamepad",
+        multi_profile=bool(standalone.get("multi_profile", False)),
+        players=int(standalone.get("players", 1)),
+        description=desc,
+    )
