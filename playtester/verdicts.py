@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 from pathlib import Path
 
 from . import attempts, state
-from .game import FPS
+from .game import FPS, ROOT
 from .live import live_ticks
 
 VERDICTS = ("upheld", "overstated", "refuted", "unclear")
@@ -32,11 +33,10 @@ def fingerprint(item: dict) -> str:
 
 
 def standing(item: dict, rounds: list[dict]) -> dict | None:
-    """The latest outside verdict on the item as it is now written, if there is one."""
-    mark = fingerprint(item)
+    """The latest outside verdict, if the item still says what it said then."""
     for row in reversed(rounds):
-        if row["item"] == item["id"] and row["fingerprint"] == mark and row["relation"] != "self":
-            return row
+        if row["item"] == item["id"] and row["relation"] != "self":
+            return row if row["fingerprint"] == fingerprint(item) else None
     return None
 
 
@@ -47,7 +47,8 @@ def waiting(directory: Path) -> list[dict]:
     out = []
     for item in items:
         verdict = standing(item, rounds)
-        if verdict is None or verdict["verdict"] == "unclear":
+        # A refuted claim that was simply made again is still refuted.
+        if verdict is None or verdict["verdict"] not in ("upheld", "overstated"):
             out.append(item)
     return out
 
@@ -104,8 +105,8 @@ def packet(directory: Path) -> dict:
         "Submit one verdict per item from the playtest repository:",
         "",
         "```",
-        f"./playtest campaign review {directory} submit ITEM --reviewer NAME \\",
-        "  --relation other-model|fresh-agent --verdict upheld|overstated|refuted|unclear \\",
+        f"{ROOT / 'playtest'} campaign review {shlex.quote(str(directory))} submit ITEM \\",
+        "  --reviewer NAME --relation other-model|fresh-agent --verdict upheld|overstated|refuted|unclear \\",
         '  [--severity minor] --checked "what you opened or replayed" --reason "why"',
         "```",
         "",
@@ -205,7 +206,7 @@ def submit(
         "verdict": verdict,
         "severity": severity if finding and verdict in ("upheld", "overstated") else None,
         "author_severity": item.get("author_severity"),
-        "reviewer": state.required(reviewer, "who is reviewing"),
+        "reviewer": state.required(reviewer, "who is reviewing", 1),
         "relation": relation,
         "checked": state.required(checked, "what you opened or replayed"),
         "reason": state.required(reason, "a reason"),

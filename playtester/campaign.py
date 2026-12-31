@@ -12,7 +12,7 @@ from PIL import Image
 from . import goals as goal_book
 from . import state
 from .game import FPS, load_game
-from .live import PRIMARY_CONTROLS, _controls_used, live_ticks
+from .live import PRIMARY_CONTROLS, REPLAYED, _controls_used, live_ticks
 from .session import source_id, write_json
 from .state import transaction
 from .visuals import SAME_SCREEN_HAMMING, cluster_dhashes, dhash
@@ -220,6 +220,8 @@ def compute_coverage(directory: Path) -> dict:
     directory = directory.resolve()
     campaign, notebook, findings = load_campaign(directory)
     traces = _session_traces(directory)
+    if campaign.get("format", 1) >= state.FORMAT:
+        traces = [(directory / "sessions" / name, trace) for name, trace in state.sessions(directory)]
 
     all_hashes: list[str] = []
     all_controls: set[str] = set()
@@ -245,13 +247,13 @@ def compute_coverage(directory: Path) -> dict:
                 s_hashes.append(h)
                 all_hashes.append(h)
         # Replayed inputs repeat play that another session already counted.
-        played = [row for row in frames if row.get("source") != "branch"]
+        played = [row for row in frames if row.get("source") not in REPLAYED]
         used = _controls_used(played)
         all_controls.update(used)
         steps = max(0, len(played) - 1)
         ticks = live_ticks(frames)
         for before, row in pairwise(frames):
-            if row.get("source") != "branch":
+            if row.get("source") not in REPLAYED:
                 stage = row.get("stage_before") or "untagged"
                 by_stage[stage] = by_stage.get(stage, 0) + row["ticks"] - before["ticks"]
         total_steps += steps
@@ -353,6 +355,7 @@ def _finding_rules(directory: Path, entry: dict):
             "Whether it's fun is for a person to say. Mark the stretch with campaign moment add"
         )
     if entry["session"]:
+        entry["session"] = state.session_name(directory, entry["session"])
         for frame in entry["frames"]:
             state.live_frame(directory, entry["session"], frame)
     entry["seen_in_play"] = bool(entry["session"] and entry["frames"])
@@ -480,6 +483,11 @@ def update_finding(
     evidence_files: list[str] | None = None,
     repro_inputs: list[str] | None = None,
     source_ref: str | None = None,
+    claim: str | None = None,
+    challenge: str | None = None,
+    lines: list[str] | None = None,
+    session: str | None = None,
+    frames: list[int] | None = None,
 ) -> dict:
     directory = directory.resolve()
     campaign, _, findings = load_campaign(directory)
@@ -489,6 +497,13 @@ def update_finding(
     current = campaign.get("format", 1) >= state.FORMAT
     if current and status == "confirmed":
         raise ValueError("Only a second agent's review confirms a finding (campaign review)")
+    if current and severity is not None and target["status"] == "confirmed":
+        raise ValueError(
+            f"{target['reviewed_by']} set this severity. If new evidence changes it, add the "
+            "evidence and ask for another review"
+        )
+    if not current and any(x is not None for x in (claim, challenge, lines)):
+        raise ValueError("Campaigns in the old format have no claims or script lines")
     if category is not None:
         if category not in CATEGORIES:
             raise ValueError(f"Invalid category {category!r}")
@@ -521,15 +536,27 @@ def update_finding(
         target["repro_inputs"] = [str(x).strip() for x in repro_inputs if str(x).strip()]
     if source_ref is not None:
         target["source_ref"] = source_ref.strip()
+    if session is not None:
+        target["session"] = session.strip()
+    if frames is not None:
+        target["frames"] = [int(x) for x in frames]
     if current:
         from .verdicts import standing
 
+        if claim is not None:
+            target["claim"] = claim
+        if challenge is not None:
+            target["challenge"] = challenge.strip()
+        if lines is not None:
+            target["lines"] = [x.upper() for x in lines]
         _finding_rules(directory, target)
-        # A verdict only covers the text and evidence it was given for.
-        if target["status"] == "confirmed" and not standing(
-            target, state.load(directory, "reviews", [])
-        ):
-            target["status"] = "hypothesis"
+        # A verdict only covers the text and evidence it was given for. Undoing an edit restores it.
+        verdict = standing(target, state.load(directory, "reviews", []))
+        if target["status"] != "dropped":
+            good = verdict is not None and verdict["verdict"] in ("upheld", "overstated")
+            target["status"] = "confirmed" if good else "hypothesis"
+            if good:
+                target["severity"] = verdict["severity"]
     target["updated"] = _now()
     campaign["updated"] = _now()
     write_json(directory / "findings.json", findings)

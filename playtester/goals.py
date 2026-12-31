@@ -89,7 +89,7 @@ def close(
     state.need_current(directory)
     rows = state.load(directory, "goals", [])
     goal = state.pick(rows, goal_id, "goal")
-    places = [state.place(p) for p in at or []]
+    places = state.places(directory, at)
     for session, frame in places:
         state.live_frame(directory, session, frame)
     update = {"status": status, "reason": " ".join(reason.split()), "closed": state.now()}
@@ -114,17 +114,18 @@ def close(
         tries = [
             a
             for a in state.load(directory, "attempts", [])
-            if a["challenge"].casefold() == challenge.strip().casefold() and a["outcome"] == "loss"
+            if a["challenge"].casefold() == challenge.strip().casefold() and a["outcome"] == "loss" and not a["assisted"]
         ]
         if len(tries) < BLOCKED_ATTEMPTS or len({a["inputs_sha256"] for a in tries}) < 2:
             raise ValueError(
                 f"Blocked needs {BLOCKED_ATTEMPTS} recorded losses at one --challenge, played in "
-                f"at least two different ways. Recorded losses: {len(tries)}"
+                f"at least two different ways. Fair losses recorded: {len(tries)}"
             )
         if len({a["approach"].casefold() for a in tries}) < 2:
             raise ValueError("Try at least two different approaches before giving up")
         update["attempts"] = [a["id"] for a in tries]
     update["evidence"] = [f"{s}:{f}" for s, f in places]
+    goal.pop("attempts", None)
     goal.update(update)
     state.save(directory, "goals", rows)
     return {"ok": True, "goal": goal}

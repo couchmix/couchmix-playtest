@@ -525,57 +525,60 @@ class CouchmixRuntime:
         action_start = time.monotonic()
         next_cap = 0
         held: list[int] = []
-        for keys, frames in segments:
-            if film and film.tripped.is_set():
-                break
-            seg_start = time.monotonic()
-            state = self.proxy.send(keys)
-            seg_deadline = seg_start + frames / FPS
-            while True:
-                self._ensure_alive()
-                now = time.monotonic()
-                elapsed = now - action_start
-                if next_cap < len(capture_at) and elapsed >= capture_at[next_cap]:
-                    with contextlib.suppress(RuntimeError):
-                        self.burst_frames.append((round(elapsed, 2), self._capture()))
-                    next_cap += 1
-                    continue
-                remaining = seg_deadline - now
-                if remaining <= 0:
+        try:
+            for keys, frames in segments:
+                if held and film and film.tripped.is_set():
                     break
-                sleep_for = min(0.05, remaining)
-                if next_cap < len(capture_at):
-                    until_cap = max(0.005, capture_at[next_cap] - elapsed)
-                    sleep_for = min(sleep_for, until_cap)
-                if film:
-                    if film.tripped.wait(sleep_for):
-                        frames = max(1, min(frames, round((time.monotonic() - seg_start) * FPS)))
+                seg_start = time.monotonic()
+                state = self.proxy.send(keys)
+                seg_deadline = seg_start + frames / FPS
+                while True:
+                    self._ensure_alive()
+                    now = time.monotonic()
+                    elapsed = now - action_start
+                    if next_cap < len(capture_at) and elapsed >= capture_at[next_cap]:
+                        with contextlib.suppress(RuntimeError):
+                            self.burst_frames.append((round(elapsed, 2), self._capture()))
+                        next_cap += 1
+                        continue
+                    remaining = seg_deadline - now
+                    if remaining <= 0:
                         break
-                else:
-                    time.sleep(sleep_for)
-            held.append(frames)
-            evidence = self.proxy.verify(state, frames)
-            evidence["duration_ms"] = round((time.monotonic() - seg_start) * 1000, 1)
-            self.readbacks.append(evidence)
-            if not self.pad_opened and evidence["evdev_clients"] > 0:
-                self.pad_opened = True
-            self.ticks += frames
-        if held:
-            self.last_action = Step(action.keys, held[0], held[1] if len(held) > 1 else 0)
-        if boot:
-            post_start = time.monotonic()
-            self._wait_evdev_drain(post_start + 5.0)
-            post_s = max(0.0, time.monotonic() - post_start)
-            if post_s >= 0.5:
-                self.idle_ticks += round(post_s * FPS)
-        if film:
-            film.pause()
-        self._freeze()
+                    sleep_for = min(0.05, remaining)
+                    if next_cap < len(capture_at):
+                        until_cap = max(0.005, capture_at[next_cap] - elapsed)
+                        sleep_for = min(sleep_for, until_cap)
+                    if film:
+                        if film.tripped.wait(sleep_for):
+                            frames = max(1, min(frames, round((time.monotonic() - seg_start) * FPS)))
+                            break
+                    else:
+                        time.sleep(sleep_for)
+                held.append(frames)
+                evidence = self.proxy.verify(state, frames)
+                evidence["duration_ms"] = round((time.monotonic() - seg_start) * 1000, 1)
+                self.readbacks.append(evidence)
+                if not self.pad_opened and evidence["evdev_clients"] > 0:
+                    self.pad_opened = True
+                self.ticks += frames
+            if held:
+                self.last_action = Step(action.keys, held[0], held[1] if len(held) > 1 else 0)
+            if boot:
+                post_start = time.monotonic()
+                self._wait_evdev_drain(post_start + 5.0)
+                post_s = max(0.0, time.monotonic() - post_start)
+                if post_s >= 0.5:
+                    self.idle_ticks += round(post_s * FPS)
+        finally:
+            # An error mid-move must not leave the game running while the agent thinks.
+            if film:
+                film.pause()
+            self._freeze()
         # Allow labwc one compositor refresh to finish presenting the last committed buffer.
         time.sleep(0.03)
         final = self._capture()
         if film:
-            film.end(final)
+            film.end(final, tick + self.last_action.ticks)
         self.last_image = final
         if burst > 1:
             self.burst_frames.append((round(time.monotonic() - action_start, 2), final))

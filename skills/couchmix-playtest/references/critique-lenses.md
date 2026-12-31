@@ -32,7 +32,7 @@ Audit both what appeared on screen during play AND (in Phase 3, if local repo is
   - Do button prompts match real Couchmix P1 controller bindings (e.g., showing keyboard keys when on gamepad, or displaying a prominent prompt for a secondary button while hiding how to confirm/start)?
   - Are mission transitions clear — when you complete a step, do you immediately know what changed and where to go next?
 
-## 3. Play, Feel, Balance & Fun (`balance`, `feel`, `fun`, `crash`)
+## 3. Play, Feel, Balance (`balance`, `feel`, `crash`)
 
 - **Game feel & controls**:
   - Do inputs feel responsive and predictable? Check deadzones, analog sensitivity (test `@50` vs full tilt via `sweep`), stuck inputs, or confusingly overloaded buttons.

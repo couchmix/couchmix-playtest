@@ -44,7 +44,7 @@ def add(
         "guess": guess,
         "why": state.required(why, "why this stretch is worth a person's time"),
         "question": state.required(question, "one question to ask about it"),
-        "session": folder.relative_to(directory / "sessions").as_posix(),
+        "session": state.session_name(directory, session),
         "start": start,
         "end": end,
         "seconds": round((last - first) / FPS, 1),
@@ -69,7 +69,7 @@ def answer(directory: Path, moment_id: str, verdict: str, *, by: str, comment: s
         raise ValueError(f"Answer must be one of {', '.join(ANSWERS)}")
     rows = state.load(directory, "moments", [])
     row = state.pick(rows, moment_id, "moment")
-    by = state.required(by, "who answered")
+    by = state.required(by, "who answered", 1)
     row["answers"] = [a for a in row["answers"] if a["by"].casefold() != by.casefold()]
     row["answers"].append({"by": by, "verdict": verdict, "comment": comment.strip(), "at": state.now()})
     state.save(directory, "moments", rows)

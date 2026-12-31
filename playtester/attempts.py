@@ -33,7 +33,7 @@ def _assisted(directory: Path, rows, trace: dict, start: int, from_start: bool) 
     if parent.is_relative_to(directory / "sessions"):
         name = parent.relative_to(directory / "sessions").as_posix()
         for row in rows:
-            if row["session"] == name and row["start"] < branch["until"] <= row["end"]:
+            if row["session"] == name and row["start"] < branch["until"] < row["end"]:
                 return True
     return not from_start
 
@@ -68,7 +68,7 @@ def add(
     if not 0 <= start < end < len(frames):
         raise ValueError(f"Use 0 <= start < end <= {len(frames) - 1} for session {session}")
     state.live_frame(directory, session, end)
-    name = state.session_dir(directory, session).relative_to(directory / "sessions").as_posix()
+    name = state.session_name(directory, session)
     clash = next((r for r in rows if r["session"] == name and start < r["end"] and r["start"] < end), None)
     if clash:
         raise ValueError(f"Overlaps {clash['id']} (frames {clash['start']}–{clash['end']})")
@@ -82,7 +82,7 @@ def add(
     inputs = " ".join(r["input"] for r in moves)
     row = {
         "id": state.next_id(rows, "A"),
-        "challenge": state.required(challenge, "the challenge's name as the game shows it"),
+        "challenge": state.required(challenge, "the challenge's name as the game shows it", 1),
         "outcome": outcome,
         "session": name,
         "start": start,

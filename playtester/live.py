@@ -44,6 +44,8 @@ from .visuals import (
 )
 
 DEFAULT_IDLE_TIMEOUT = 1200.0
+# Inputs repeated from another recording, by a branch or by an experiment.
+REPLAYED = ("branch", "replay")
 PRIMARY_CONTROLS = (
     "a",
     "b",
@@ -117,7 +119,7 @@ def live_ticks(frames: list[dict], stages: set[str] | None = None) -> int:
     """Game time the agent actually played, leaving out boot and replayed inputs."""
     total = 0
     for before, row in pairwise(frames):
-        if row.get("source") == "branch":
+        if row.get("source") in REPLAYED:
             continue
         if stages is not None and (row.get("stage_before") or "untagged") not in stages:
             continue
@@ -321,7 +323,9 @@ def _serve(config_path: Path):
         }
         write_json(meta_path, payload)
 
-    def take(renderer, action: Step, source: str, *, stage=None, cue="", burst: int = 1) -> dict:
+    def take(
+        renderer, action: Step, source: str, *, stage=None, cue="", burst=1, watching=False
+    ) -> dict:
         nonlocal prev_thumb, prev_hash, elapsed, stuck_streak
         row_id = len(rows)
         filename = f"screens/{row_id:03}.jpg"
@@ -335,7 +339,7 @@ def _serve(config_path: Path):
                 burst=burst,
                 step_id=row_id,
                 tick=elapsed,
-                watching=source == "live",
+                watching=watching,
             )
             # A watch can end an action early. Record what was held, so replays match.
             action = renderer.last_action or action
@@ -386,7 +390,7 @@ def _serve(config_path: Path):
         if strip_rel:
             row["strip"] = strip_rel
             row["burst_files"] = burst_rel
-        trip = renderer.film.trip if renderer.film and source == "live" else None
+        trip = renderer.film.trip if renderer.film and watching else None
         if trip:
             row["watch_event"] = trip
         rows.append(row)
@@ -527,6 +531,7 @@ def _serve(config_path: Path):
                                     stage=stage,
                                     cue=note if idx == 0 else "",
                                     burst=b,
+                                    watching=True,
                                 )
                                 step_results.append(info)
                                 if info["watch_event"]:
@@ -977,6 +982,11 @@ def strip_session(
     inputs = " ".join(r["input"] or "" for r in rows[start + 1 : end + 1])
     title = f"{directory.name} #{start:03}-#{end:03} {inputs}"
     film_strip(directory, rows[start]["ticks"], rows[end]["ticks"], out, count=count, title=title)
+    # Campaigns check that motion was judged from real film, whatever the file is called.
+    log = directory / "strips.json"
+    made = json.loads(log.read_text()) if log.is_file() else {}
+    made[hashlib.sha256(out.read_bytes()).hexdigest()] = [start, end]
+    write_json(log, made)
     return {"ok": True, "strip": str(out.resolve()), "from": start, "to": end}
 
 

@@ -17,6 +17,7 @@ from playtester.campaign import (
     update_notebook,
 )
 from playtester.campaign_report import render_campaign
+from playtester.live import strip_session
 from playtester.mcp_server import handle_message
 
 needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg required")
@@ -135,7 +136,7 @@ def test_blocked_needs_real_and_different_losses(camp):
     record(camp, "b", play(3, "ls-left"))
     for start in (0, 3):
         lose(camp, "a", start, start + 3)
-    with pytest.raises(ValueError, match="Recorded losses: 2"):
+    with pytest.raises(ValueError, match="Fair losses recorded: 2"):
         goals.close(camp, "G03", "blocked", reason="the rapids", challenge="rapids")
     lose(camp, "a", 6, 9, approach="wait first")
     with pytest.raises(ValueError, match="two different ways"):
@@ -238,6 +239,70 @@ def test_reviewer_sets_severity_and_edits_need_a_new_review(camp):
     assert "Thrown out in review" in (camp / "summary.md").read_text()
 
 
+def test_the_player_cannot_undo_a_verdict(camp):
+    record(camp, "a", play())
+    goals.close(camp, "G01", "reached", at=["a:4"])
+    submit(camp, "G01", "upheld")
+    finding(camp, severity="blocker")
+    submit(camp, "F01", "overstated", severity="polish")
+    with pytest.raises(ValueError, match="Neon set this severity"):
+        update_finding(camp, "F01", severity="blocker")
+
+    # An edit sends it back. Undoing the edit brings the verdict back, not the player's severity.
+    update_finding(camp, "F01", summary="Worse than it was.")
+    assert [i["id"] for i in verdicts.waiting(camp)] == ["F01"]
+    row = update_finding(camp, "F01", summary="It hovers.")["finding"]
+    assert (row["status"], row["severity"]) == ("confirmed", "polish") and not verdicts.waiting(camp)
+
+    # Making a refuted claim again leaves it refuted, for findings and goals alike.
+    submit(camp, "F01", "refuted")
+    update_finding(camp, "F01", status="hypothesis")
+    goals.close(camp, "G05", "not-applicable", reason="One raft")
+    submit(camp, "G05", "refuted")
+    goals.close(camp, "G05", "not-applicable", reason="One raft")
+    assert [i["id"] for i in verdicts.waiting(camp)] == ["F01", "G05"]
+
+
+def test_an_unclear_finding_can_be_refiled(camp):
+    record(camp, "a", play())
+    finding(camp, category="feel")
+    row = update_finding(camp, "F01", category="balance", claim="structure", frames=[5])["finding"]
+    assert (row["category"], row["claim"], row["frames"]) == ("balance", "structure", [5])
+
+
+def test_reading_cannot_be_skipped_while_blind_or_before_extracting(camp):
+    with pytest.raises(ValueError, match="stays closed"):
+        story.stop(camp, "skip it")
+    record(camp, "a", play())
+    goals.close(camp, "G01", "reached", at=["a:4"])
+    update_notebook(camp, phase="critique")
+    with pytest.raises(ValueError, match="extract first"):
+        story.stop(camp, "skip it")
+
+
+def test_text_for_players_is_kept_and_text_for_tools_is_not(tmp_path):
+    kept = [
+        "Right-click at full charge to blast nearby enemies.",
+        "Controller lost. Press R to use the keyboard.",
+        "FREE PHOTO! $19.95",
+        "FIVE DIFFERENT AIRBAGS = FIVE BONUS NUTS",
+        "Wait here; the tide is turning.",
+    ]
+    for name in ("game", "source"):
+        (tmp_path / name).mkdir()
+    text = "\n".join(f'\tsay("{line}")' for line in kept)
+    text += '\n\t_run_error("Couldn\'t save your current run.")\n\tpush_error("The save folder is gone.")\n'
+    (tmp_path / "game/main.gd").write_text(text + '\tvar a = "C1273 48 98 27 38 91"\n')
+    (tmp_path / "source/raft.json").write_text('{"prompt": "An isolated 3D model on pure white."}')
+    presets = '[preset.0]\nexclude_filter="tests/*,source/*"\n'
+    (tmp_path / "export_presets.cfg").write_text(presets)
+    rows = story.scan(tmp_path)["rows"]
+    assert [r["text"] for r in rows] == [*kept, "Couldn't save your current run."]
+    flagged = [r["text"] for r in rows if any(f.search(r["text"]) for f in story.FLAGS.values())]
+    assert flagged == kept[:2]
+    assert not story.FLAGS["keyboard or mouse prompt"].search("Press A to jump. Space is big.")
+
+
 def test_script_is_closed_while_blind_then_read_in_order(camp):
     with pytest.raises(ValueError, match="stays closed"):
         story.extract(camp)
@@ -271,8 +336,14 @@ def test_script_is_closed_while_blind_then_read_in_order(camp):
 
 def test_looking_at_motion_takes_a_strip(camp):
     record(camp, "a", play())
-    with pytest.raises(ValueError, match="film strip"):
-        craft.look(camp, "motion", "Smooth enough", at=["a:3"])
+    Image.new("RGB", (9, 9)).save(camp / "evidence/strip.png")
+    with pytest.raises(ValueError, match="live strip"):
+        craft.look(camp, "motion", "Smooth enough", at=["a:3"], images=["evidence/strip.png"])
+    with pytest.raises(ValueError, match="has frames"):
+        craft.look(camp, "hud", "Fine by me", at=["a:999"])
+    (camp / "evidence/notes.txt").write_text("strip")
+    with pytest.raises(ValueError, match="isn't a picture"):
+        craft.look(camp, "hud", "Fine by me", at=["a:3"], images=["evidence/notes.txt"])
     with pytest.raises(ValueError, match="Every game"):
         craft.look(camp, "menus", "None here", absent=True)
     with pytest.raises(ValueError, match="--at"):
@@ -294,15 +365,37 @@ def test_moments_are_clips_that_people_answer(camp, tmp_path, capsys):
     assert 'src="moments/M01.mp4"' in page and "media-src 'self' file:" in page
     assert "Nobody has judged this yet" in page
     answers = {"campaign": state.load(camp, "campaign", {})["created"], "by": "Sam"}
+    answers["by"] = "Jo"
     answers["answers"] = [{"id": "M01", "verdict": "dull", "comment": "Seen it"}]
     file = tmp_path / "answers.json"
     file.write_text(json.dumps(answers))
     assert cli.main(["campaign", "moment", str(camp), "import", str(file)]) == 0
     render_campaign(camp)
-    assert "Sam: dull. “Seen it”" in (camp / "summary.md").read_text()
+    assert "Jo: dull. “Seen it”" in (camp / "summary.md").read_text()
     file.write_text(json.dumps({**answers, "campaign": "other"}))
     with pytest.raises(ValueError, match="different campaign"):
         moments.load_answers(camp, file)
+
+
+def test_sessions_have_one_name_and_experiments_are_not_play(camp):
+    record(camp, "a", play(10))
+    goals.close(camp, "G01", "reached", at=["sessions/a:8"])
+    assert state.load(camp, "goals", [])[0]["evidence"] == ["a:8"]
+    with pytest.raises(ValueError, match="later moment"):
+        goals.close(camp, "G02", "reached", at=["a:2"])
+    assert finding(camp, session="sessions/a")["session"] == "a"
+    sweep = record(camp, "sweep/option-01", play(4))
+    trace = json.loads((sweep / "trace.json").read_text())
+    (sweep / "trace.json").write_text(json.dumps({**trace, "mode": "replay"}))
+    assert compute_coverage(camp)["total_play_seconds"] == 10
+    assert briefing.next_step(camp)["last_session"]["session"].endswith("/a")
+
+
+def test_a_branch_at_the_end_of_one_try_starts_the_next_fairly(camp):
+    record(camp, "a", play(8))
+    attempts.add(camp, "1-1", "win", "a", 0, 5, approach="run")
+    record(camp, "b", play(9), replayed=5, branch="a")
+    assert not lose(camp, "b", 5, 9, challenge="1-2", from_start=True)["assisted"]
 
 
 def test_replayed_play_is_not_counted_twice(camp):
@@ -316,6 +409,8 @@ def test_replayed_play_is_not_counted_twice(camp):
 def test_next_tells_a_newcomer_how_to_go_on(camp):
     assert "Start a session" in briefing.next_step(camp)["next"]
     folder = record(camp, "a", play())
+    assert "continue_with" not in briefing.next_step(camp)["last_session"]
+    (folder / "save-snapshot/save").mkdir(parents=True)
     step = briefing.next_step(camp)
     assert step["last_session"]["continue_with"].endswith(str(folder))
     assert step["last_session"]["frame"] == 12
@@ -336,9 +431,9 @@ def test_a_whole_campaign_can_finish(camp):
         extra = goals.add(camp, text)["goal"]["id"]
         goals.close(camp, extra, "reached", at=["a:17"])
     update_notebook(camp, phase="critique")
-    (camp / "evidence/strip-1.png").write_bytes((a / "screens/001.jpg").read_bytes())
+    strip_session(a, 0, 3, out_path=camp / "evidence/drift.png")
     for surface in craft.SURFACES:
-        craft.look(camp, surface, "Looked closely", at=["a:3"], images=["evidence/strip-1.png"])
+        craft.look(camp, surface, "Looked closely", at=["a:3"], images=["evidence/drift.png"])
     story.extract(camp)
     story.stop(camp, "enough for a test")
     moments.add(camp, "Splash", "unsure", "a", 1, 3, why="Big wave", question="Fun?")

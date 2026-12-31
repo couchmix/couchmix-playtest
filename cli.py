@@ -326,6 +326,11 @@ def parser():
     cfu.add_argument("--evidence", nargs="+")
     cfu.add_argument("--repro", nargs="+")
     cfu.add_argument("--source")
+    cfu.add_argument("--claim", choices=["", *CLAIMS])
+    cfu.add_argument("--challenge")
+    cfu.add_argument("--lines", nargs="+")
+    cfu.add_argument("--session")
+    cfu.add_argument("--frames", type=int, nargs="+")
 
     cfl = cf_subs.add_parser("list", help="List findings in a campaign")
     cfl.add_argument("--category", choices=CATEGORIES)
@@ -786,6 +791,11 @@ def run_campaign_cmd(args):
                 evidence_files=args.evidence,
                 repro_inputs=args.repro,
                 source_ref=args.source,
+                claim=args.claim,
+                challenge=args.challenge,
+                lines=args.lines,
+                session=args.session,
+                frames=args.frames,
             )
             print(json.dumps(res, indent=2, ensure_ascii=False))
         elif fcmd == "list":

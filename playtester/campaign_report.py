@@ -79,7 +79,7 @@ apply();
 
 
 def _href(rel: str) -> str:
-    return quote(rel, safe="/:#")
+    return quote(rel, safe="/:")
 
 
 def render_summary_md(directory: Path, campaign: dict, notebook: dict, coverage: dict, findings: list[dict]) -> str:

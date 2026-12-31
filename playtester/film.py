@@ -81,10 +81,13 @@ class Filmer:
         self.trip: dict | None = None
         self.error: str | None = None
         self.count = 0
-        self._rolling = threading.Event()
-        self._idle = threading.Event()
-        self._idle.set()
+        # Guards everything below. Pictures are taken outside it.
+        self._changed = threading.Condition()
+        self._rolling = False
+        self._busy = False
         self._closed = False
+        # Each action has its own number, so a picture that arrives late can't count for the next.
+        self._take = 0
         self._baseline: dict[str, Image.Image] = {}
         self._streak: dict[str, int] = {}
         self._started = 0.0
@@ -95,28 +98,34 @@ class Filmer:
         self._thread.start()
 
     def begin(self, tick: int, step: int, before: Image.Image | None, watching: bool):
-        self.trip = None
-        self.tripped.clear()
-        self._streak = {}
-        self._baseline = (
-            {name: before.crop(w.box) for name, w in self.watches.items()}
-            if watching and before is not None
-            else {}
-        )
-        self._tick, self._step = tick, step
-        self._started = time.monotonic()
-        self._idle.clear()
-        self._rolling.set()
-
-    def end(self, after: Image.Image | None = None):
-        """Stop filming, wait for the picture in flight, and check the frozen screen too."""
-        self._rolling.clear()
-        self._idle.wait(2.0)
-        if after is not None and self.trip is None:
-            self._compare(after, self._elapsed(), final=True)
+        with self._changed:
+            self._take += 1
+            self.trip = None
+            self.tripped.clear()
+            self._streak = {}
+            self._baseline = (
+                {name: before.crop(w.box) for name, w in self.watches.items()}
+                if watching and before is not None
+                else {}
+            )
+            self._tick, self._step = tick, step
+            self._started = time.monotonic()
+            self._rolling = True
+            self._changed.notify_all()
 
     def pause(self):
-        self._rolling.clear()
+        with self._changed:
+            self._rolling = False
+            self._changed.notify_all()
+
+    def end(self, after: Image.Image | None = None, tick: int | None = None):
+        """Stop filming, wait for the picture in flight, and check the frozen screen too."""
+        self.pause()
+        with self._changed:
+            self._changed.wait_for(lambda: not self._busy, timeout=2.0)
+            self._take += 1
+            if after is not None and self.trip is None:
+                self._compare(after, self._elapsed() if tick is None else tick, final=True)
 
     def _elapsed(self) -> int:
         return self._tick + round((time.monotonic() - self._started) * FPS)
@@ -137,36 +146,41 @@ class Filmer:
                 return
 
     def _loop(self):
-        while not self._closed:
-            if not self._rolling.wait(0.25):
-                continue
-            began = time.monotonic()
-            tick, step = self._elapsed(), self._step
+        while True:
+            with self._changed:
+                self._changed.wait_for(lambda: self._rolling or self._closed)
+                if self._closed:
+                    return
+                self._busy = True
+                began, take = time.monotonic(), self._take
+                tick, step = self._elapsed(), self._step
             try:
                 image = self.capture()
-                if self.trip is None:
-                    self._compare(image, tick)
-                small = image.resize(FILM_SIZE, Image.Resampling.BILINEAR)
-                small.save(self.folder / f"{self.count:06}.jpg", quality=84)
-                self._index.write(json.dumps({"n": self.count, "tick": tick, "step": step}) + "\n")
-                self._index.flush()
-                self.count += 1
-            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-                # Losing film must not end a session. The recording says it happened.
+                image.resize(FILM_SIZE).save(self.folder / f"{self.count:06}.jpg", quality=84)
+                with self._changed:
+                    if take == self._take:
+                        if self.trip is None:
+                            self._compare(image, tick)
+                        row = {"n": self.count, "tick": tick, "step": step}
+                        self._index.write(json.dumps(row) + "\n")
+                        self._index.flush()
+                        self.count += 1
+            except Exception as exc:  # noqa: BLE001
+                # Losing film must not end a session or this thread. The recording says it happened.
                 self.error = str(exc)[:300] or type(exc).__name__
-            if not self._rolling.is_set():
-                self._idle.set()
-                continue
-            rest = self.interval - (time.monotonic() - began)
-            deadline = time.monotonic() + max(0.0, rest)
-            while self._rolling.is_set() and time.monotonic() < deadline:
-                time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
-            if not self._rolling.is_set():
-                self._idle.set()
+            with self._changed:
+                self._busy = False
+                self._changed.notify_all()
+                self._changed.wait_for(
+                    lambda take=take: self._closed or not self._rolling or take != self._take,
+                    timeout=max(0.0, self.interval - (time.monotonic() - began)),
+                )
 
     def close(self):
-        self._rolling.clear()
-        self._closed = True
+        with self._changed:
+            self._rolling = False
+            self._closed = True
+            self._changed.notify_all()
         self._thread.join(timeout=3.0)
         self._index.close()
 
@@ -200,7 +214,8 @@ def _encode(folder: Path, rows: list[dict], start: int, end: int, out: Path):
     lines = ["ffconcat version 1.0"]
     for row, following in zip(inside, [*inside[1:], {"tick": end}], strict=True):
         picture = (folder / f"{row['n']:06}.jpg").resolve()
-        lines += [f"file '{picture}'", f"duration {max(1, following['tick'] - row['tick']) / FPS:.4f}"]
+        quoted = str(picture).replace("'", "'\\''")
+        lines += [f"file '{quoted}'", f"duration {max(1, following['tick'] - row['tick']) / FPS:.4f}"]
     with tempfile.TemporaryDirectory(prefix="couchmix-film-") as tmp:
         listing = Path(tmp) / "list.txt"
         listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -249,6 +264,8 @@ def cut(directory: Path, start: int, end: int, out: Path) -> Path:
         raise ValueError("A clip needs to end after it starts")
     film = directory / "film.mp4"
     if film.is_file():
+        # A cut that begins inside the last picture would come out empty.
+        start = max(0, min(start, end - FPS // FILM_FPS))
         _ffmpeg(["-ss", f"{start / FPS:.4f}", "-i", str(film), "-t", f"{(end - start) / FPS:.4f}"], out)
         return out
     rows = read_index(directory)
@@ -280,11 +297,12 @@ def strip(
                 if picture.is_file():
                     items.append((tick, picture))
         else:
-            rows = read_index(directory)
+            near_by = FPS
+            rows = [r for r in read_index(directory) if start - near_by <= r["tick"] <= end]
             for tick in times:
                 near = min(rows, key=lambda r: abs(r["tick"] - tick), default=None)
                 if near:
-                    items.append((near["tick"], directory / "film" / f"{near['n']:06}.jpg"))
+                    items.append((max(start, near["tick"]), directory / "film" / f"{near['n']:06}.jpg"))
         if not items:
             raise ValueError(f"No film between ticks {start} and {end} of {directory.name}")
         return make_contact_sheet(

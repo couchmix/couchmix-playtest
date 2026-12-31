@@ -104,3 +104,90 @@ def test_partial_index_line_is_skipped(tmp_path):
     (tmp_path / "film").mkdir()
     (tmp_path / "film/index.jsonl").write_text(json.dumps({"n": 0, "tick": 0, "step": 1}) + '\n{"n": 1')
     assert len(read_index(tmp_path)) == 1
+
+
+def test_a_failing_camera_is_recorded_and_does_not_hang(tmp_path):
+    def broken():
+        raise ValueError("truncated ppm")
+
+    film = Filmer(tmp_path, broken, fps=40)
+    try:
+        for step in (1, 2):
+            film.begin(step * 60, step, None, watching=False)
+            time.sleep(0.05)
+            began = time.monotonic()
+            film.end()
+            assert time.monotonic() - began < 0.5
+        assert film.error == "truncated ppm" and film._thread.is_alive()
+    finally:
+        film.close()
+
+
+def test_stopping_right_after_starting_does_not_stall(tmp_path):
+    film = Filmer(tmp_path, screen, fps=40)
+    try:
+        began = time.monotonic()
+        for step in range(60):
+            film.begin(step, step, None, watching=False)
+            film.end()
+        assert time.monotonic() - began < 3
+    finally:
+        film.close()
+
+
+def test_a_late_picture_does_not_count_for_the_next_action(tmp_path):
+    slow = {"wait": 2.3, "image": screen(1)}
+
+    def capture():
+        image, pause = slow["image"], slow["wait"]
+        slow.update(wait=0, image=screen(3))
+        time.sleep(pause)
+        return image
+
+    film = Filmer(tmp_path, capture, fps=40)
+    try:
+        film.watches["hp"] = Watch.parse("hp=20,20,100,40")
+        film.begin(0, 1, screen(3), watching=True)
+        time.sleep(0.05)
+        film.end()
+        film.begin(60, 2, screen(3), watching=True)
+        assert not film.tripped.wait(0.6)
+        film.end(screen(3), 70)
+        assert {r["step"] for r in read_index(tmp_path)} == {2}
+    finally:
+        film.close()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg required")
+def test_awkward_folders_and_the_last_picture(tmp_path):
+    folder = tmp_path / "it's a game"
+    film = Filmer(folder, screen, fps=30)
+    film.begin(0, 1, None, watching=False)
+    time.sleep(0.2)
+    film.end()
+    film.close()
+    finish(folder, 120)
+    assert cut(folder, 117, 120, tmp_path / "tail.mp4").stat().st_size > 1000
+
+
+def test_an_error_mid_move_leaves_the_game_frozen(tmp_path):
+    from playtester.game import Step
+    from playtester.runtime import CouchmixRuntime
+
+    class Broken:
+        def send(self, _keys):
+            raise RuntimeError("controller went away")
+
+    game = type("Game", (), {"validate": staticmethod(lambda action: action)})
+    runtime = object.__new__(CouchmixRuntime)
+    runtime.game, runtime.proxy, runtime.last_image = game, Broken(), None
+    runtime.film = Filmer(tmp_path, screen, fps=40)
+    calls = []
+    runtime._unfreeze = lambda: calls.append("run")
+    runtime._freeze = lambda: calls.append("freeze")
+    try:
+        with pytest.raises(RuntimeError, match="went away"):
+            runtime.step(Step(("a",), 5), step_id=1, watching=True)
+        assert calls == ["run", "freeze"] and not runtime.film._rolling
+    finally:
+        runtime.film.close()

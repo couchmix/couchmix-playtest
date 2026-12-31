@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 
 from . import state
@@ -15,6 +17,18 @@ SURFACES = {
     "endings": "What appears on winning, losing, finishing or scoring.",
     "words": "Dialogue, objectives and signs where they appear: cut off, mistimed, or wrong for the moment.",
 }
+
+
+PICTURES = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def _is_strip(directory: Path, file: str) -> bool:
+    """Was this file made by live strip, from one of this campaign's sessions?"""
+    mark = hashlib.sha256((directory / file).read_bytes()).hexdigest()
+    return any(
+        mark in json.loads(log.read_text(encoding="utf-8"))
+        for log in (directory / "sessions").rglob("strips.json")
+    )
 
 
 @state.transaction
@@ -32,22 +46,25 @@ def look(
     if surface not in SURFACES:
         raise ValueError(f"Surface must be one of {', '.join(SURFACES)}")
     note = state.required(note, "what you saw")
-    places = [state.place(p) for p in at or []]
-    for session, frame in places:
-        state.read_trace(directory, session)["frames"][frame]
+    places = state.places(directory, at)
     files = []
     for name in images or []:
         path = Path(name)
         path = (path if path.is_absolute() else directory / path).resolve()
         if not path.is_file() or not path.is_relative_to(directory):
             raise ValueError(f"No such picture in this campaign: {name}")
+        if path.suffix.lower() not in PICTURES:
+            raise ValueError(f"{name} isn't a picture")
         files.append(path.relative_to(directory).as_posix())
     if absent and surface in ("menus", "world", "motion"):
         raise ValueError(f"Every game has {surface}")
     if not absent and not places:
         raise ValueError("Cite the frames you looked at with --at session:frame")
-    if surface == "motion" and not any("strip" in Path(f).name for f in files):
-        raise ValueError("Judge motion from a film strip: live strip SESSION --from A --to B")
+    if surface == "motion" and not any(_is_strip(directory, f) for f in files):
+        raise ValueError(
+            "Judge motion from film. Make a strip with live strip SESSION --from A --to B "
+            "--out CAMPAIGN/evidence/NAME.png and pass that file with --image"
+        )
     rows = state.load(directory, "looks", [])
     row = {
         "id": state.next_id(rows, "K"),

@@ -6,6 +6,7 @@ to the game. Text painted into pictures, or built from pieces at run time, is ou
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import subprocess
@@ -21,19 +22,20 @@ OTHER = {".lua": "--", ".tscn": ";", ".tres": ";", ".godot": ";", ".rpy": "#"}
 # One line of these files is one line of script.
 PLAIN = {".ink", ".yarn", ".dialogue", ".po", ".csv", ".tsv", ".fountain"}
 SKIP_DIRS = {"node_modules", "build", "test", "tests", "spec", "docs", "doc", "tools", "scripts"}
-SKIP_DIRS |= {"vendor", "third_party", "addons", "target", "coverage", "examples", "bench"}
+SKIP_DIRS |= {"prompts", "vendor", "third_party", "addons", "target", "coverage", "examples", "bench"}
 MAX_FILE = 4 << 20
 CHUNK = 60
 
 # The words just before a literal that is written for developers.
 DEVELOPER = re.compile(
-    r"(console\.\w+|\bprint\w*|push_error|push_warning|\w*Error|\bassert\w*|\blog\w*(\.\w+)?"
+    r"(console\.\w+|\bprint\w*|push_error|push_warning|\b(?:new|raise|throw) \w*Error|\bassert\w*|\blog\w*(\.\w+)?"
     r"|\bpanic!?|\bdescribe|\bit|\btest|\bimport|\brequire|\bfrom|querySelector\w*|\bload)"
     r"\s*\(?\s*[fr]?$",
     re.IGNORECASE,
 )
 MACHINE = re.compile(
-    r"://|[{}<>\\|=;]|^[./#@]|\w/\w+/|\.\w{2,4}$|^\W+$|\bpx\b|\brgba?\(|^\w+\(|_\w+_|\w\.\w+\("
+    r"://|[{}<>\\|]|\S=|=\S|;(?! )|^[./#@]|\w/\w+/|\.[a-z]\w{1,3}$|^\W+$|\bpx\b|\brgba?\(|^\w+\(|_\w+_|\w\.\w+\("
+    r"|\bvoid main\b|\bprecision \w+p\b|\b(?:varying|uniform|attribute) \w*(?:vec|float|mat|sampler)"
 )
 # SVG paths, hashes and other long codes.
 DRAWING = re.compile(r"[MmLl]\s?(?:-?\d|N )|(?=\w*\d)\w{20,}$|#?[0-9a-fA-F]{6,}$")
@@ -105,6 +107,8 @@ def kind_of(value: str) -> str | None:
     words = [w for w in WORD.findall(bare) if w != "N"]
     if not words or len(bare) > 2000:
         return None
+    if max(map(len, words)) < 3 and len(re.findall(r"\d+", bare)) >= 3:
+        return None  # Coordinates.
     if any(re.search(r"[a-z][A-Z]", w) for w in words) and len(words) < 3:
         return None
     first = next((c for c in bare if c.isalpha()), "")
@@ -153,7 +157,7 @@ def _wanted(name: str, skip_built: bool) -> bool:
     if skip_built and "dist" in folders:
         return False
     lower = path.name.lower()
-    if re.search(r"(^|[._-])(test|spec|config|lock)([._-]|$)", lower) or lower in (
+    if re.search(r"(^|[._-])(test|spec|config|lock|verify|export_presets)([._-]|$)", lower) or lower in (
         "package.json",
         "couchmix.json",
         "couchmix-dev.json",
@@ -186,6 +190,18 @@ def _repo_files(repo: Path) -> list[str]:
     return found
 
 
+def _unshipped(root: Path, names: list[str]) -> list[str]:
+    """Godot projects list what they leave out of the build, such as art and sound sources."""
+    patterns = []
+    for name in names:
+        if PurePosixPath(name).name == "export_presets.cfg" and (root / name).is_file():
+            text = (root / name).read_text(encoding="utf-8", errors="replace")
+            folder = PurePosixPath(name).parent
+            for value in re.findall(r'^exclude_filter="([^"]*)"', text, re.MULTILINE):
+                patterns += [str(folder / p.strip()) for p in value.split(",") if p.strip()]
+    return patterns
+
+
 def scan(source: Path) -> dict:
     """Scan a repository or a cart archive. Returns rows in file order, each phrase once per file."""
     rows, files = [], 0
@@ -210,11 +226,13 @@ def scan(source: Path) -> dict:
     else:
         root = source.resolve()
         names = _repo_files(root)
+        unshipped = _unshipped(root, names)
         has_source = any(_wanted(n, skip_built=True) for n in names)
         for name in sorted(set(names), key=_natural):
             path = root / name
             if (
                 _wanted(name, skip_built=has_source)
+                and not any(fnmatch.fnmatch(name, pattern) for pattern in unshipped)
                 and path.is_file()
                 and path.resolve().is_relative_to(root)
                 and path.stat().st_size <= MAX_FILE
@@ -223,10 +241,13 @@ def scan(source: Path) -> dict:
     return {"files": files, "rows": rows}
 
 
-KEYBOARD = r"\bWASD\b|\[[A-Z]\]|\bpress (?:[A-Z]\b(?<![ABXY])|space|enter|escape|tab|shift)"
+KEYBOARD = (
+    r"\bWASD\b|\[[A-Z]\]|\b[Pp](?:ress|RESS) (?:[A-Z]\b(?<![ABXY])|(?i:space|enter|escape|tab|shift)\b)"
+    r"|(?i:\b(?:left|right)[- ]click|\bspacebar\b)"
+)
 FLAGS = {
     "placeholder": re.compile(r"\bTODO\b|\bFIXME\b|lorem ipsum|\bplaceholder\b|\bTBD\b|\bundefined\b", re.IGNORECASE),
-    "keyboard or mouse prompt": re.compile(KEYBOARD + r"|(?:left|right)[- ]click|\bspacebar\b"),
+    "keyboard or mouse prompt": re.compile(KEYBOARD),
 }
 
 
@@ -329,7 +350,7 @@ def saw(directory: Path, line_id: str, session: str, frame: int) -> dict:
     script = state.load(directory, "script", {"rows": []})
     row = state.pick(script["rows"], line_id, "script line")
     state.live_frame(directory, session, frame)
-    place = f"{session}:{frame}"
+    place = f"{state.session_name(directory, session)}:{frame}"
     if place not in row["seen"]:
         row["seen"].append(place)
     state.save(directory, "script", script)
@@ -339,7 +360,11 @@ def saw(directory: Path, line_id: str, session: str, frame: int) -> dict:
 @state.transaction
 def stop(directory: Path, reason: str) -> dict:
     """End the reading before the last line. The report says how much was left and why."""
-    script = state.load(directory, "script", {"rows": [], "notes": []})
+    state.need_current(directory)
+    _check_phase(directory)
+    script = state.load(directory, "script", None)
+    if script is None:
+        raise ValueError("Run campaign story extract first")
     script["stopped"] = state.required(reason, "why the rest won't be read")
     state.save(directory, "script", script)
     return {"ok": True, **status(directory)}

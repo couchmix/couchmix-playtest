@@ -52,7 +52,7 @@ Format: `<controls>:<hold_ticks>[:<release_ticks>]` at **60 ticks = 1 second**.
 ./playtest campaign finding <camp> add --title ... --category ... --severity ... --summary ... \
   [--impact ...] [--fix ...] [--session <name> --frames 5 6] [--evidence <file>...] [--repro <inputs>...] \
   [--source path:line] [--lines T0012] [--claim difficulty|structure --challenge "..."]
-./playtest campaign finding <camp> update F01 [--status dropped] [--summary "..."]
+./playtest campaign finding <camp> update F01 [--status dropped] [--summary "..."] [any flag from add]
 ./playtest campaign finding <camp> list
 
 ./playtest campaign moment <camp> add "<title>" --guess delight|tedium|unsure --session <name> \
@@ -109,7 +109,7 @@ Severities: `blocker`, `major`, `minor`, `polish`.
 ./playtest live crop <session>/screens/005.jpg 100 350 560 520 --scale 2 --out <camp>/evidence/hud-crop.png
 
 # Controlled 1-variable confirmation experiment (from any stopped session)
-./playtest sweep <session> --move 7 --commands "rb:6:24" "x:6:24" "wait:30" --out <camp>/sessions/sweep-stand
+./playtest sweep <session> --move 7 --commands "rb:6:24" "x:6:24" "wait:30" --out <camp>/experiments/stand
 ```
 
 ## Optional MCP Server

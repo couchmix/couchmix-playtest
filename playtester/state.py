@@ -89,9 +89,9 @@ def pick(rows: list[dict], item: str, what: str) -> dict:
     return found
 
 
-def required(value: str | None, what: str) -> str:
+def required(value: str | None, what: str, minimum: int = 3) -> str:
     text = " ".join((value or "").split())
-    if len(text) < 3:
+    if len(text) < minimum:
         raise ValueError(f"Give {what}")
     return text
 
@@ -102,6 +102,11 @@ def session_dir(directory: Path, session: str) -> Path:
     if not folder.is_relative_to(directory / "sessions") or not (folder / "trace.json").is_file():
         raise ValueError(f"No recorded session {session!r} in this campaign")
     return folder
+
+
+def session_name(directory: Path, session: str) -> str:
+    """One spelling per session, so places can be compared and linked."""
+    return session_dir(directory, session).relative_to(directory / "sessions").as_posix()
 
 
 def read_trace(directory: Path, session: str) -> dict:
@@ -116,7 +121,9 @@ def sessions(directory: Path) -> list[tuple[str, dict]]:
             trace = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        # Sweeps and other experiments live here too. They aren't play.
+        # Sweeps and other experiments aren't play, wherever they were saved.
+        if trace.get("mode") != "live":
+            continue
         found.append((path.parent.relative_to(root).as_posix(), trace))
     return found
 
@@ -130,6 +137,18 @@ def live_frame(directory: Path, session: str, frame: int) -> dict:
     if row.get("source") != "live":
         raise ValueError(f"Frame {frame} of {session} was replayed or is the boot screen. Cite live play")
     return row
+
+
+def places(directory: Path, items) -> list[tuple[str, int]]:
+    """Read session:frame places and check that the frames exist."""
+    out = []
+    for item in items or ():
+        session, frame = place(item)
+        count = len(read_trace(directory, session)["frames"])
+        if frame >= count:
+            raise ValueError(f"Session {session} has frames 0–{count - 1}, not {frame}")
+        out.append((session_name(directory, session), frame))
+    return out
 
 
 def place(text: str) -> tuple[str, int]:

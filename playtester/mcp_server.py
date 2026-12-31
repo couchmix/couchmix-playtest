@@ -133,6 +133,11 @@ TOOLS = [
                 "evidence_files": {"type": "array", "items": {"type": "string"}},
                 "repro_inputs": {"type": "array", "items": {"type": "string"}},
                 "source_ref": {"type": "string"},
+                "claim": {"type": "string", "enum": ["", "difficulty", "structure"]},
+                "challenge": {"type": "string"},
+                "lines": {"type": "array", "items": {"type": "string"}},
+                "session": {"type": "string"},
+                "frames": {"type": "array", "items": {"type": "integer"}},
             },
             "required": ["campaign", "finding_id"],
         },
@@ -374,6 +379,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             evidence_files=args.get("evidence_files"),
             repro_inputs=args.get("repro_inputs"),
             source_ref=args.get("source_ref"),
+            **{k: args.get(k) for k in ("claim", "challenge", "lines", "session", "frames")},
         )
     if name == "campaign_finding_list":
         return {
@@ -487,7 +493,8 @@ def handle_message(msg: dict) -> dict | None:
                     "isError": False,
                 },
             }
-        except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
+        except Exception as exc:  # noqa: BLE001
+            # One bad call must not take the server down.
             return {
                 "jsonrpc": "2.0",
                 "id": msg_id,

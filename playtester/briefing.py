@@ -59,7 +59,7 @@ def next_step(directory: Path) -> dict:
             "screen": str(folder / frame["file"]) if frame else None,
             "last_note": next((r["cue"] for r in reversed(trace["frames"]) if r.get("cue")), ""),
         }
-        if not running:
+        if not running and (folder / "save-snapshot/save").is_dir():
             session["continue_with"] = f"live start ... --save-from {folder}"
     if session and session["running"] and left["play"]:
         advice = f"Carry on in {session['session']}. Open {session['screen']}, then act"
