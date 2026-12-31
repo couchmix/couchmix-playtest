@@ -26,6 +26,7 @@ from pathlib import Path
 
 from PIL import Image, ImageStat
 
+from .film import Filmer
 from .game import FPS, HEIGHT, WIDTH, Game, Step
 from .proxy import CONSOLE, RUNTIME, Proxy
 
@@ -165,6 +166,10 @@ class CouchmixRuntime:
         self.idle_ticks = 0
         self.readbacks: list[dict] = []
         self.burst_frames: list[tuple[float, Image.Image]] = []
+        self.film: Filmer | None = None
+        # What was really held, which is shorter than the request when a watch fires.
+        self.last_action: Step | None = None
+        self.last_image: Image.Image | None = None
         self.frame_summary: dict | None = None
 
     def _start_compositor(self):
@@ -433,7 +438,7 @@ class CouchmixRuntime:
 
     def _capture(self) -> Image.Image:
         result = subprocess.run(
-            ["grim", "-t", "png", "-"],
+            ["grim", "-t", "ppm", "-"],
             env=self.wl_env,
             check=False,
             capture_output=True,
@@ -474,8 +479,23 @@ class CouchmixRuntime:
                 return
             time.sleep(0.2)
 
-    def step(self, action: Step, *, boot: bool = False, burst: int = 1) -> Image.Image:
+    def start_film(self, directory: Path):
+        self.film = Filmer(directory, self._capture)
+
+    def step(
+        self,
+        action: Step,
+        *,
+        boot: bool = False,
+        burst: int = 1,
+        step_id: int = 0,
+        tick: int = 0,
+        watching: bool = False,
+    ) -> Image.Image:
+        """Hold the requested input, then freeze. A watch can end the action early."""
         self.readbacks = []
+        self.last_action = action
+        film = None if boot else self.film
         self.burst_frames = []
         self._unfreeze()
         segments = list(self.game.validate(action).segments())
@@ -500,9 +520,14 @@ class CouchmixRuntime:
             # Capture (burst - 1) intermediate frames evenly across the active action;
             # the final frozen frame completes the burst.
             capture_at = [total_s * i / burst for i in range(1, burst)]
+        if film:
+            film.begin(tick, step_id, self.last_image, watching)
         action_start = time.monotonic()
         next_cap = 0
+        held: list[int] = []
         for keys, frames in segments:
+            if film and film.tripped.is_set():
+                break
             seg_start = time.monotonic()
             state = self.proxy.send(keys)
             seg_deadline = seg_start + frames / FPS
@@ -522,23 +547,36 @@ class CouchmixRuntime:
                 if next_cap < len(capture_at):
                     until_cap = max(0.005, capture_at[next_cap] - elapsed)
                     sleep_for = min(sleep_for, until_cap)
-                time.sleep(sleep_for)
+                if film:
+                    if film.tripped.wait(sleep_for):
+                        frames = max(1, min(frames, round((time.monotonic() - seg_start) * FPS)))
+                        break
+                else:
+                    time.sleep(sleep_for)
+            held.append(frames)
             evidence = self.proxy.verify(state, frames)
             evidence["duration_ms"] = round((time.monotonic() - seg_start) * 1000, 1)
             self.readbacks.append(evidence)
             if not self.pad_opened and evidence["evdev_clients"] > 0:
                 self.pad_opened = True
             self.ticks += frames
+        if held:
+            self.last_action = Step(action.keys, held[0], held[1] if len(held) > 1 else 0)
         if boot:
             post_start = time.monotonic()
             self._wait_evdev_drain(post_start + 5.0)
             post_s = max(0.0, time.monotonic() - post_start)
             if post_s >= 0.5:
                 self.idle_ticks += round(post_s * FPS)
+        if film:
+            film.pause()
         self._freeze()
         # Allow labwc one compositor refresh to finish presenting the last committed buffer.
         time.sleep(0.03)
         final = self._capture()
+        if film:
+            film.end(final)
+        self.last_image = final
         if burst > 1:
             self.burst_frames.append((round(time.monotonic() - action_start, 2), final))
         return final
@@ -562,6 +600,8 @@ class CouchmixRuntime:
 
     def close(self):
         try:
+            if self.film:
+                self.film.close()
             if self.proc:
                 self._unfreeze()
                 if self.proc.poll() is None:

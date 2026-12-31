@@ -20,11 +20,13 @@ import sys
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 
 from PIL import Image
 
 from .controls import AXES, BUTTONS, PAD_PROTOCOL
+from .film import FILM_FPS, Watch, finish
 from .game import FPS, HEIGHT, WIDTH, Step, load_game
 from .report import render
 from .runtime import launch
@@ -110,6 +112,18 @@ def _controls_used(frames: list[dict]) -> set[str]:
     return used
 
 
+def live_ticks(frames: list[dict], stages: set[str] | None = None) -> int:
+    """Game time the agent actually played, leaving out boot and replayed inputs."""
+    total = 0
+    for before, row in pairwise(frames):
+        if row.get("source") == "branch":
+            continue
+        if stages is not None and (row.get("stage_before") or "untagged") not in stages:
+            continue
+        total += row["ticks"] - before["ticks"]
+    return total
+
+
 def _session_stats(frames: list[dict]) -> dict:
     hashes = [row.get("dhash", "") for row in frames if row.get("dhash")]
     unique = len(cluster_dhashes(hashes))
@@ -118,6 +132,7 @@ def _session_stats(frames: list[dict]) -> dict:
     untried = [c for c in PRIMARY_CONTROLS if c not in used]
     return {
         "total_steps": max(0, len(frames) - 1),
+        "live_seconds": round(live_ticks(frames) / FPS, 1),
         "total_frames": len(frames),
         "unique_screens": unique,
         "controls_tried": tried,
@@ -314,7 +329,15 @@ def _serve(config_path: Path):
         if source == "boot":
             image = renderer.step(action, boot=True)
         else:
-            image = renderer.step(action, burst=burst)
+            image = renderer.step(
+                action,
+                burst=burst,
+                step_id=row_id,
+                tick=elapsed,
+                watching=source == "live",
+            )
+            # A watch can end an action early. Record what was held, so replays match.
+            action = renderer.last_action or action
         extra = getattr(renderer, "idle_ticks", 0) - extra
         seconds = time.monotonic() - before
         if source != "boot":
@@ -362,6 +385,9 @@ def _serve(config_path: Path):
         if strip_rel:
             row["strip"] = strip_rel
             row["burst_files"] = burst_rel
+        trip = renderer.film.trip if renderer.film and source == "live" else None
+        if trip:
+            row["watch_event"] = trip
         rows.append(row)
         seen_hashes.append((row_id, h))
         prev_thumb = thumb
@@ -387,6 +413,7 @@ def _serve(config_path: Path):
             "unread_bytes": unread,
             "new_errors": new_errors,
             "loading_ticks": extra,
+            "watch_event": trip,
         }
 
     renderer_ref = None
@@ -408,6 +435,7 @@ def _serve(config_path: Path):
                 trace["controller"]["pad_opened"] = bool(getattr(renderer, "pad_opened", False))
             boot_info = take(renderer, Step((), game.boot), "boot")
             last_info = boot_info
+            renderer.start_film(directory)
             for action in branch_actions:
                 last_info = take(renderer, action, "branch")
             trace["controller"]["pad_opened"] = bool(getattr(renderer, "pad_opened", False))
@@ -490,11 +518,14 @@ def _serve(config_path: Path):
                                     burst=b,
                                 )
                                 step_results.append(info)
+                                if info["watch_event"]:
+                                    break
                             last = step_results[-1]
                             resp = {
                                 "ok": True,
                                 "session": str(directory),
                                 "commands": [str(s) for s in parsed],
+                                "dropped_commands": [str(s) for s in parsed[len(step_results) :]],
                                 **last,
                                 "steps": step_results if len(step_results) > 1 else None,
                                 "stats": _session_stats(rows),
@@ -583,6 +614,19 @@ def _serve(config_path: Path):
                                 dhash=rows[-1]["dhash"],
                                 stats=resp["stats"],
                             )
+                        elif cmd == "watch":
+                            watches = renderer.film.watches
+                            if req.get("clear"):
+                                watches.clear()
+                            for item in [Watch.parse(s) for s in req.get("specs") or []]:
+                                watches[item.name] = item
+                            trace["watches"] = [w.serializable() for w in watches.values()]
+                            write_json(directory / "trace.json", trace)
+                            resp = {
+                                "ok": True,
+                                "session": str(directory),
+                                "watches": trace["watches"],
+                            }
                         elif cmd == "stop":
                             stopping = True
                             resp = {"ok": True, "stopping": True, "session": str(directory)}
@@ -610,6 +654,17 @@ def _serve(config_path: Path):
             trace["runtime"]["frame_summary"] = renderer_ref.frame_summary
         trace["runtime_errors"] = _extract_runtime_errors(directory / "game.log")
         write_json(directory / "trace.json", trace)
+        if renderer_ref and renderer_ref.film:
+            trace["film"] = {"fps": FILM_FPS, "pictures": renderer_ref.film.count}
+            if renderer_ref.film.error:
+                trace["film"]["error"] = renderer_ref.film.error
+            try:
+                made = finish(directory, elapsed)
+                trace["film"]["file"] = made.name if made else None
+            except (RuntimeError, ValueError, OSError) as exc:
+                # The separate pictures stay in place, so clips still work.
+                trace["film"]["error"] = str(exc)[:300]
+            write_json(directory / "trace.json", trace)
         if rows:
             with contextlib.suppress(Exception):
                 render(directory)
@@ -779,6 +834,20 @@ def probe_session(
     return resp
 
 
+def watch_session(directory: Path, specs: list[str] | None = None, *, clear: bool = False) -> dict:
+    """Mark screen boxes (usually health or lives) whose change should end an action early."""
+    for spec in specs or ():
+        Watch.parse(spec)
+    meta = _read_meta(directory)
+    sock = Path(meta["socket"])
+    if not sock.exists():
+        raise RuntimeError(f"Live session at {directory} is not running")
+    resp = _send_rpc(sock, {"cmd": "watch", "specs": list(specs or ()), "clear": clear})
+    if not resp.get("ok"):
+        raise RuntimeError(resp.get("error", "Could not set watches"))
+    return resp
+
+
 def status_session(directory: Path) -> dict:
     meta = _read_meta(directory)
     sock = Path(meta["socket"])
@@ -810,12 +879,14 @@ def stop_session(directory: Path) -> dict:
     if sock.exists():
         with contextlib.suppress(OSError):
             _send_rpc(sock, {"cmd": "stop"}, timeout=15.0)
-    deadline = time.monotonic() + 15.0
+    # Encoding the film of a long session takes a while. Killing it would lose the film.
+    deadline = time.monotonic() + 180.0
     while time.monotonic() < deadline:
-        if not _pid_alive(pid) and not sock.exists():
+        # An exited daemon still looks alive to the process that started it, so go by its last word.
+        if _read_meta(directory).get("stopped") or not _pid_alive(pid):
             break
         time.sleep(0.15)
-    if _pid_alive(pid):
+    if _pid_alive(pid) and not _read_meta(directory).get("stopped"):
         with contextlib.suppress(OSError):
             os.kill(pid, signal.SIGTERM)
         time.sleep(0.5)

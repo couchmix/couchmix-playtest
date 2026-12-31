@@ -1,0 +1,257 @@
+"""Continuous session film and HUD watches, captured on a thread beside the controller.
+
+Film time is game time: it only advances while the game runs, and every picture is indexed by
+tick, so second N of film.mp4 is tick N * 60 of the recording.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from itertools import pairwise
+from pathlib import Path
+
+from PIL import Image, ImageChops
+
+from .game import FPS, HEIGHT, WIDTH
+
+FILM_FPS = 12
+FILM_SIZE = (640, 360)
+# A pixel counts as changed when any channel moves this far.
+PIXEL_DELTA = 48
+DEFAULT_WATCH_THRESHOLD = 0.12
+# Two pictures in a row, so a one-frame flash doesn't end a move.
+WATCH_SAMPLES = 2
+
+
+@dataclass(frozen=True)
+class Watch:
+    name: str
+    box: tuple[int, int, int, int]
+    threshold: float = DEFAULT_WATCH_THRESHOLD
+
+    @classmethod
+    def parse(cls, spec: str) -> Watch:
+        """Read name=left,top,right,bottom[@threshold]."""
+        name, sep, rest = spec.partition("=")
+        coords, _, limit = rest.partition("@")
+        try:
+            box = tuple(int(v) for v in coords.split(","))
+            threshold = float(limit) if limit else DEFAULT_WATCH_THRESHOLD
+        except ValueError as exc:
+            raise ValueError(f"Use name=left,top,right,bottom[@threshold], got {spec!r}") from exc
+        if not sep or not name.strip() or len(box) != 4:
+            raise ValueError(f"Use name=left,top,right,bottom[@threshold], got {spec!r}")
+        left, top, right, bottom = box
+        if not (0 <= left < right <= WIDTH and 0 <= top < bottom <= HEIGHT):
+            raise ValueError(f"Watch box {box} must lie inside {WIDTH}x{HEIGHT}")
+        if not 0 < threshold <= 1:
+            raise ValueError("Watch threshold is a fraction of the box between 0 and 1")
+        return cls(name.strip(), box, threshold)
+
+    def serializable(self) -> dict:
+        return {"name": self.name, "box": list(self.box), "threshold": self.threshold}
+
+
+def changed_fraction(before: Image.Image, after: Image.Image) -> float:
+    """Share of pixels whose strongest channel moved by more than PIXEL_DELTA."""
+    r, g, b = ImageChops.difference(before.convert("RGB"), after.convert("RGB")).split()
+    strongest = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    histogram = strongest.histogram()
+    return sum(histogram[PIXEL_DELTA + 1 :]) / max(1, sum(histogram))
+
+
+class Filmer:
+    """Take pictures while the game runs. `capture` must be safe to call from another thread."""
+
+    def __init__(self, directory: Path, capture, fps: int = FILM_FPS):
+        self.folder = directory / "film"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.capture = capture
+        self.interval = 1 / fps
+        self.watches: dict[str, Watch] = {}
+        self.tripped = threading.Event()
+        self.trip: dict | None = None
+        self.error: str | None = None
+        self.count = 0
+        self._rolling = threading.Event()
+        self._idle = threading.Event()
+        self._idle.set()
+        self._closed = False
+        self._baseline: dict[str, Image.Image] = {}
+        self._streak: dict[str, int] = {}
+        self._started = 0.0
+        self._tick = 0
+        self._step = 0
+        self._index = (self.folder / "index.jsonl").open("a", encoding="utf-8")
+        self._thread = threading.Thread(target=self._loop, name="film", daemon=True)
+        self._thread.start()
+
+    def begin(self, tick: int, step: int, before: Image.Image | None, watching: bool):
+        self.trip = None
+        self.tripped.clear()
+        self._streak = {}
+        self._baseline = (
+            {name: before.crop(w.box) for name, w in self.watches.items()}
+            if watching and before is not None
+            else {}
+        )
+        self._tick, self._step = tick, step
+        self._started = time.monotonic()
+        self._idle.clear()
+        self._rolling.set()
+
+    def end(self, after: Image.Image | None = None):
+        """Stop filming, wait for the picture in flight, and check the frozen screen too."""
+        self._rolling.clear()
+        self._idle.wait(2.0)
+        if after is not None and self.trip is None:
+            self._compare(after, self._elapsed(), final=True)
+
+    def pause(self):
+        self._rolling.clear()
+
+    def _elapsed(self) -> int:
+        return self._tick + round((time.monotonic() - self._started) * FPS)
+
+    def _compare(self, image: Image.Image, tick: int, *, final: bool = False):
+        for name, before in self._baseline.items():
+            watch = self.watches.get(name)
+            if watch is None:
+                continue
+            part = changed_fraction(before, image.crop(watch.box))
+            if part < watch.threshold:
+                self._streak[name] = 0
+                continue
+            self._streak[name] = self._streak.get(name, 0) + 1
+            if final or self._streak[name] >= WATCH_SAMPLES:
+                self.trip = {"name": name, "tick": tick, "changed": round(part, 3)}
+                self.tripped.set()
+                return
+
+    def _loop(self):
+        while not self._closed:
+            if not self._rolling.wait(0.25):
+                continue
+            began = time.monotonic()
+            tick, step = self._elapsed(), self._step
+            try:
+                image = self.capture()
+                if self.trip is None:
+                    self._compare(image, tick)
+                small = image.resize(FILM_SIZE, Image.Resampling.BILINEAR)
+                small.save(self.folder / f"{self.count:06}.jpg", quality=80)
+                self._index.write(json.dumps({"n": self.count, "tick": tick, "step": step}) + "\n")
+                self._index.flush()
+                self.count += 1
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                # Losing film must not end a session. The recording says it happened.
+                self.error = str(exc)[:300] or type(exc).__name__
+            if not self._rolling.is_set():
+                self._idle.set()
+                continue
+            rest = self.interval - (time.monotonic() - began)
+            deadline = time.monotonic() + max(0.0, rest)
+            while self._rolling.is_set() and time.monotonic() < deadline:
+                time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
+            if not self._rolling.is_set():
+                self._idle.set()
+
+    def close(self):
+        self._rolling.clear()
+        self._closed = True
+        self._thread.join(timeout=3.0)
+        self._index.close()
+
+
+def read_index(directory: Path) -> list[dict]:
+    path = directory / "film/index.jsonl"
+    if not path.is_file():
+        return []
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        # A killed session can leave a partial last line.
+        with contextlib.suppress(ValueError):
+            rows.append(json.loads(line))
+    return rows
+
+
+def _encode(folder: Path, rows: list[dict], start: int, end: int, out: Path):
+    """Write pictures as constant-rate video, holding each one until the next was taken."""
+    if not shutil.which("ffmpeg"):
+        raise RuntimeError("ffmpeg is needed to make clips")
+    inside = [dict(r) for r in rows if start <= r["tick"] < end]
+    earlier = [r for r in rows if r["tick"] < start]
+    if earlier:
+        inside.insert(0, {**earlier[-1], "tick": start})
+    if not inside:
+        raise ValueError(f"No film between ticks {start} and {end}")
+    # A picture in flight at a freeze can carry a tick just past the next step's first one.
+    inside[0] = {**inside[0], "tick": start}
+    for before, row in pairwise(inside):
+        row["tick"] = min(max(row["tick"], before["tick"] + 1), end - 1)
+    lines = ["ffconcat version 1.0"]
+    for row, following in zip(inside, [*inside[1:], {"tick": end}], strict=True):
+        picture = (folder / f"{row['n']:06}.jpg").resolve()
+        lines += [f"file '{picture}'", f"duration {max(1, following['tick'] - row['tick']) / FPS:.4f}"]
+    with tempfile.TemporaryDirectory(prefix="couchmix-film-") as tmp:
+        listing = Path(tmp) / "list.txt"
+        listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        _ffmpeg(
+            [
+                *("-f", "concat", "-safe", "0", "-i", str(listing)),
+                # Hold the last picture until the end, however long ago it was taken.
+                *("-vf", "fps=12,tpad=stop_mode=clone:stop=-1"),
+                *("-t", f"{(end - start) / FPS:.4f}"),
+            ],
+            out,
+        )
+
+
+def _ffmpeg(source: list[str], out: Path):
+    out.parent.mkdir(parents=True, exist_ok=True)
+    temp = out.with_name(f".{out.stem}.writing.mp4")
+    options = "-r 12 -c:v libx264 -preset veryfast -crf 25 -pix_fmt yuv420p -movflags +faststart"
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *source, *options.split(), str(temp)],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    if result.returncode != 0 or not temp.is_file():
+        temp.unlink(missing_ok=True)
+        raise RuntimeError(f"ffmpeg failed: {result.stderr.strip()[-300:]}")
+    temp.replace(out)
+
+
+def finish(directory: Path, ticks: int) -> Path | None:
+    """Turn a stopped session's pictures into film.mp4 and remove the pictures."""
+    rows = read_index(directory)
+    if not rows or ticks <= 0:
+        return None
+    out = directory / "film.mp4"
+    _encode(directory / "film", rows, 0, ticks, out)
+    for picture in (directory / "film").glob("*.jpg"):
+        picture.unlink()
+    return out
+
+
+def cut(directory: Path, start: int, end: int, out: Path) -> Path:
+    """Export the film between two ticks of a running or stopped session."""
+    if end <= start:
+        raise ValueError("A clip needs to end after it starts")
+    film = directory / "film.mp4"
+    if film.is_file():
+        _ffmpeg(["-ss", f"{start / FPS:.4f}", "-i", str(film), "-t", f"{(end - start) / FPS:.4f}"], out)
+        return out
+    rows = read_index(directory)
+    if not rows:
+        raise ValueError(f"{directory.name} was not filmed")
+    _encode(directory / "film", rows, start, end, out)
+    return out
