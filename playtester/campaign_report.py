@@ -7,6 +7,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
+from . import campaign_page, state
 from .campaign import (
     CATEGORIES,
     SEVERITIES,
@@ -182,7 +183,7 @@ def render_summary_md(directory: Path, campaign: dict, notebook: dict, coverage:
     return "\n".join(lines)
 
 
-def _render_finding_card(directory: Path, f: dict) -> str:
+def _render_finding_card(directory: Path, f: dict, note: str = "") -> str:
     sev = f["severity"]
     cat = f["category"]
     status = f["status"]
@@ -217,6 +218,8 @@ def _render_finding_card(directory: Path, f: dict) -> str:
         )
     if f.get("source_ref"):
         meta.append(f"<div><b>Source:</b> <code>{escape(f['source_ref'])}</code></div>")
+    if note.strip():
+        meta.append(f"<div>{escape(note.strip())}</div>")
     if f.get("session"):
         rep_rel = f"sessions/{f['session']}/report.html"
         if (directory / rep_rel).is_file():
@@ -242,6 +245,37 @@ def _render_finding_card(directory: Path, f: dict) -> str:
     )
 
 
+def _sessions_table(directory: Path, coverage: dict) -> str:
+    session_rows = []
+    for s in coverage["sessions"]:
+        rep_rel = f"{s['path']}/report.html"
+        link = (
+            f'<a href="{_href(rep_rel)}">Open trace</a>'
+            if (directory / rep_rel).is_file()
+            else '<span class="muted">No report</span>'
+        )
+        fps = f"{s['active_fps']} fps" if s["active_fps"] is not None else "—"
+        branch = (
+            f"from {Path(s['branched_from']['session']).name} #{s['branched_from']['until']}"
+            if s.get("branched_from")
+            else "fresh"
+        )
+        session_rows.append(
+            f"<tr><td><b>{escape(s['name'])}</b><br><small>{escape(branch)}</small></td>"
+            f"<td>{escape(str(s['mode']))}</td><td>{escape(str(s['state']))}</td>"
+            f"<td>{s['steps']} ({s['play_seconds']}s)</td><td>{s['unique_screens']}</td>"
+            f"<td>{escape(fps)}</td><td>{s['runtime_errors']}</td><td>{link}</td></tr>"
+        )
+    return (
+        '<div class="scroll"><table><thead><tr><th>Session</th><th>Mode</th><th>State</th>'
+        "<th>Steps</th><th>Unique screens</th><th>FPS</th><th>Errors</th><th>Viewer</th></tr></thead>"
+        f'<tbody>{"".join(session_rows)}</tbody></table></div>'
+        if session_rows
+        else '<p class="muted">No playtest sessions recorded yet.</p>'
+    )
+
+
+@state.transaction
 def render_campaign(directory: Path) -> dict:
     """Build summary.md, coverage.json, per-session report.html, and campaign index.html."""
     directory = directory.resolve()
@@ -257,6 +291,30 @@ def render_campaign(directory: Path) -> dict:
                     render(sdir)
 
     coverage = compute_coverage(directory)
+    if state.is_current(directory):
+        facts = campaign_page.gather(directory, coverage)
+        summary_path = directory / "summary.md"
+        summary_path.write_text(campaign_page.markdown(directory, facts), encoding="utf-8")
+        body, script = campaign_page.html_body(directory, facts, _render_finding_card)
+        table = _sessions_table(directory, coverage)
+        index_path = directory / "index.html"
+        index_path.write_text(
+            PAGE.substitute(
+                title=escape(campaign["game"]["title"]),
+                style=CAMPAIGN_STYLE + campaign_page.STYLE,
+                body=f'{body}<section id="sessions"><h2>Sessions</h2>{table}</section>',
+                script=script,
+            ),
+            encoding="utf-8",
+        )
+        return {
+            "ok": True,
+            "campaign": str(directory),
+            "summary_md": str(summary_path),
+            "index_html": str(index_path),
+            "headline": facts["headline"],
+            "coverage": coverage,
+        }
     summary_md = render_summary_md(directory, campaign, notebook, coverage, findings)
     summary_path = directory / "summary.md"
     summary_path.write_text(summary_md, encoding="utf-8")
@@ -331,33 +389,7 @@ def render_campaign(directory: Path) -> dict:
         items = "".join(f"<li><code>{escape(e)}</code></li>" for e in coverage["runtime_errors"])
         err_html = f'<h2>Runtime Errors</h2><div class="notice"><ul>{items}</ul></div>'
 
-    session_rows = []
-    for s in coverage["sessions"]:
-        rep_rel = f"{s['path']}/report.html"
-        link = (
-            f'<a href="{_href(rep_rel)}">Open trace</a>'
-            if (directory / rep_rel).is_file()
-            else '<span class="muted">No report</span>'
-        )
-        fps = f"{s['active_fps']} fps" if s["active_fps"] is not None else "—"
-        branch = (
-            f"from {Path(s['branched_from']['session']).name} #{s['branched_from']['until']}"
-            if s.get("branched_from")
-            else "fresh"
-        )
-        session_rows.append(
-            f"<tr><td><b>{escape(s['name'])}</b><br><small>{escape(branch)}</small></td>"
-            f"<td>{escape(str(s['mode']))}</td><td>{escape(str(s['state']))}</td>"
-            f"<td>{s['steps']} ({s['play_seconds']}s)</td><td>{s['unique_screens']}</td>"
-            f"<td>{escape(fps)}</td><td>{s['runtime_errors']}</td><td>{link}</td></tr>"
-        )
-    sessions_html = (
-        '<div class="scroll"><table><thead><tr><th>Session</th><th>Mode</th><th>State</th>'
-        "<th>Steps</th><th>Unique screens</th><th>FPS</th><th>Errors</th><th>Viewer</th></tr></thead>"
-        f'<tbody>{"".join(session_rows)}</tbody></table></div>'
-        if session_rows
-        else '<p class="muted">No playtest sessions recorded yet.</p>'
-    )
+    sessions_html = _sessions_table(directory, coverage)
 
     body = (
         f'<header><span class="tag">Couchmix Playtest Campaign · {escape(campaign.get("phase", ""))}</span>'

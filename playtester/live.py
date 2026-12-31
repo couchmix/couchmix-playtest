@@ -27,6 +27,7 @@ from PIL import Image
 
 from .controls import AXES, BUTTONS, PAD_PROTOCOL
 from .film import FILM_FPS, Watch, finish
+from .film import strip as film_strip
 from .game import FPS, HEIGHT, WIDTH, Step, load_game
 from .report import render
 from .runtime import launch
@@ -438,6 +439,15 @@ def _serve(config_path: Path):
             renderer.start_film(directory)
             for action in branch_actions:
                 last_info = take(renderer, action, "branch")
+            if branch_actions:
+                # The game runs in real time, so a long replay can end up somewhere else.
+                source = base_trace["frames"][len(branch_actions)]
+                distance = hamming(source["dhash"], last_info["dhash"]) if source.get("dhash") else 0
+                if distance > SAME_SCREEN_HAMMING:
+                    trace["branch_drift"] = {
+                        "distance": distance,
+                        "expected": str(replay_from / source["file"]),
+                    }
             trace["controller"]["pad_opened"] = bool(getattr(renderer, "pad_opened", False))
             write_json(directory / "trace.json", trace)
 
@@ -452,6 +462,7 @@ def _serve(config_path: Path):
                 ready=True,
                 stopped=False,
                 pad_opened=bool(renderer.pad_opened),
+                branch_drift=trace.get("branch_drift"),
                 dhash=last_info["dhash"],
                 stats=_session_stats(rows),
             )
@@ -742,6 +753,11 @@ def start_session(
 
     meta_path = directory / "live.json"
     deadline = time.monotonic() + 120.0
+    if replay_from:
+        # A replay takes as long as the play it repeats, plus a capture per step.
+        rows = json.loads((replay_from / "trace.json").read_text())["frames"]
+        last = rows[min(until, len(rows) - 1) if until is not None else -1]
+        deadline += 1.5 * last["ticks"] / FPS + 0.5 * last["id"]
     while time.monotonic() < deadline:
         if meta_path.is_file():
             try:
@@ -760,6 +776,7 @@ def start_session(
                     "screen": meta["screen"],
                     "dhash": meta.get("dhash"),
                     "pad_opened": meta.get("pad_opened", False),
+                    "branch_drift": meta.get("branch_drift"),
                     "stats": meta.get("stats", {}),
                 }
             if meta.get("error"):
@@ -941,6 +958,26 @@ def sheet_session(
         "frames": [r["id"] for r in selected],
         "count": len(selected),
     }
+
+
+def strip_session(
+    directory: Path,
+    start: int,
+    end: int,
+    *,
+    count: int = 9,
+    out_path: Path | None = None,
+) -> dict:
+    """Lay out film from frame `start` to frame `end`, so motion can be judged from one picture."""
+    directory = directory.resolve()
+    rows = json.loads((directory / "trace.json").read_text())["frames"]
+    if not 0 <= start < end < len(rows):
+        raise ValueError(f"Use 0 <= from < to <= {len(rows) - 1}")
+    out = out_path or directory / "clips" / f"strip-{start:03}-{end:03}.png"
+    inputs = " ".join(r["input"] or "" for r in rows[start + 1 : end + 1])
+    title = f"{directory.name} #{start:03}-#{end:03} {inputs}"
+    film_strip(directory, rows[start]["ticks"], rows[end]["ticks"], out, count=count, title=title)
+    return {"ok": True, "strip": str(out.resolve()), "from": start, "to": end}
 
 
 def crop_session(

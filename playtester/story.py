@@ -1,0 +1,357 @@
+"""Find a game's player-facing text and keep track of what was read and what was seen in play.
+
+Works from string literals and text files, so it needs no knowledge of the engine. It never writes
+to the game. Text painted into pictures, or built from pieces at run time, is out of reach here.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import tarfile
+from pathlib import Path, PurePosixPath
+
+from . import state
+
+C_LIKE = {".ts", ".tsx", ".js", ".mjs", ".jsx", ".cs", ".c", ".h", ".cpp", ".hpp", ".cc", ".rs"}
+C_LIKE |= {".java", ".kt", ".go", ".swift", ".json", ".json5", ".hx", ".zig", ".html", ".vue"}
+HASH = {".gd", ".py", ".rb", ".yaml", ".yml", ".toml", ".cfg"}
+OTHER = {".lua": "--", ".tscn": ";", ".tres": ";", ".godot": ";", ".rpy": "#"}
+# One line of these files is one line of script.
+PLAIN = {".ink", ".yarn", ".dialogue", ".po", ".csv", ".tsv", ".fountain"}
+SKIP_DIRS = {"node_modules", "build", "test", "tests", "spec", "docs", "doc", "tools", "scripts"}
+SKIP_DIRS |= {"vendor", "third_party", "addons", "target", "coverage", "examples", "bench"}
+MAX_FILE = 4 << 20
+CHUNK = 60
+
+# The words just before a literal that is written for developers.
+DEVELOPER = re.compile(
+    r"(console\.\w+|\bprint\w*|push_error|push_warning|\w*Error|\bassert\w*|\blog\w*(\.\w+)?"
+    r"|\bpanic!?|\bdescribe|\bit|\btest|\bimport|\brequire|\bfrom|querySelector\w*|\bload)"
+    r"\s*\(?\s*[fr]?$",
+    re.IGNORECASE,
+)
+MACHINE = re.compile(
+    r"://|[{}<>\\|=;]|^[./#@]|\w/\w+/|\.\w{2,4}$|^\W+$|\bpx\b|\brgba?\(|^\w+\(|_\w+_|\w\.\w+\("
+)
+# SVG paths, hashes and other long codes.
+DRAWING = re.compile(r"[MmLl]\s?(?:-?\d|N )|(?=\w*\d)\w{20,}$|#?[0-9a-fA-F]{6,}$")
+WORD = re.compile(r"[^\W\d_]+(?:['’\-][^\W\d_]+)*")
+
+
+def literals(text: str, suffix: str):
+    """Yield (line, words before it, value) for each string literal, skipping comments."""
+    comment = OTHER.get(suffix) or ("#" if suffix in HASH else "//")
+    blocks = suffix in C_LIKE
+    i, line, start_of_line, size = 0, 1, 0, len(text)
+    while i < size:
+        c = text[i]
+        if c == "\n":
+            line += 1
+            start_of_line = i + 1
+            i += 1
+        elif text.startswith(comment, i):
+            # A URL inside markup isn't a comment. Strings are consumed below.
+            if comment == "//" and i and text[i - 1] == ":":
+                i += 2
+                continue
+            end = text.find("\n", i)
+            i = size if end < 0 else end
+        elif blocks and text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = size if end < 0 else end + 2
+            line += text.count("\n", i, end)
+            i = end
+        elif c in "\"'`":
+            if c == "'" and i and text[i - 1].isalnum():
+                i += 1  # An apostrophe in markup or a Rust lifetime.
+                continue
+            mark = c * 3 if text.startswith(c * 3, i) and suffix in HASH | {".cs"} else c
+            j = i + len(mark)
+            multiline = len(mark) == 3 or c == "`"
+            while j < size and not text.startswith(mark, j):
+                if text[j] == "\\":
+                    j += 1
+                elif text[j] == "\n" and not multiline and suffix not in (".tscn", ".tres"):
+                    break
+                j += 1
+            value = text[i + len(mark) : j]
+            if j < size and text.startswith(mark, j):
+                yield line, text[max(start_of_line, i - 60) : i], value, text[j + len(mark) : j + 20]
+                line += value.count("\n")
+                start = value.rfind("\n")
+                if start >= 0:
+                    start_of_line = i + len(mark) + start + 1
+                i = j + len(mark)
+            else:
+                i += 1
+        else:
+            i += 1
+
+
+def _clean(value: str) -> str:
+    value = re.sub(r"\\u\{?([0-9a-fA-F]{4,6})\}?", lambda m: chr(int(m[1], 16)), value)
+    value = re.sub(r"\\[nrt]|\s+", " ", value)
+    return re.sub(r"\\(['\"`])", r"\1", value).strip()
+
+
+def kind_of(value: str) -> str | None:
+    """`line` for sentences and phrases, `label` for short names, None for machine text."""
+    # Placeholders are part of a sentence, not a reason to skip it.
+    bare = re.sub(r"\$?\{[^{}]*\}|%[-\d.]*[sdif]|</?[a-z]+[^<>]*>", " N ", value)
+    if not bare or MACHINE.search(bare) or DRAWING.match(bare):
+        return None
+    words = [w for w in WORD.findall(bare) if w != "N"]
+    if not words or len(bare) > 2000:
+        return None
+    if any(re.search(r"[a-z][A-Z]", w) for w in words) and len(words) < 3:
+        return None
+    first = next((c for c in bare if c.isalpha()), "")
+    ends = bare.rstrip("\"'”’)")[-1:] in ".!?…"
+    if len(words) >= 3 and (first.isupper() or ends or len(words) >= 5):
+        return "line"
+    if len(words) >= 2 and ends:
+        return "line"
+    if len(words) <= 3 and first.isupper():
+        return "label"
+    if len(words) == 1 and ends and first.isupper() and len(words[0]) > 1:
+        return "line"
+    return None
+
+
+def scan_text(name: str, text: str) -> list[dict]:
+    suffix = PurePosixPath(name).suffix.lower()
+    rows = []
+    if suffix in PLAIN:
+        for number, raw in enumerate(text.splitlines(), 1):
+            value = raw.strip()
+            if suffix == ".po":
+                match = re.match(r'(?:msgid|msgstr(?:\[\d+\])?)?\s*"(.*)"$', value)
+                value = match[1] if match else ""
+            value = _clean(value)
+            if value and WORD.search(value) and not value.startswith(("//", "===", "---", "#")):
+                rows.append({"path": name, "line": number, "kind": "line", "text": value[:1000]})
+        return rows
+    for number, before, raw, after in literals(text, suffix):
+        if suffix in (".json", ".json5") and after.lstrip().startswith(":"):
+            continue
+        if DEVELOPER.search(before):
+            continue
+        value = _clean(raw)
+        kind = kind_of(value)
+        if kind:
+            rows.append({"path": name, "line": number, "kind": kind, "text": value[:1000]})
+    return rows
+
+
+def _wanted(name: str, skip_built: bool) -> bool:
+    path = PurePosixPath(name)
+    folders = {p.lower() for p in path.parts[:-1]}
+    if folders & SKIP_DIRS or any(p.startswith(".") for p in path.parts):
+        return False
+    if skip_built and "dist" in folders:
+        return False
+    lower = path.name.lower()
+    if re.search(r"(^|[._-])(test|spec|config|lock)([._-]|$)", lower) or lower in (
+        "package.json",
+        "couchmix.json",
+        "couchmix-dev.json",
+        "tsconfig.json",
+        "package-lock.json",
+    ):
+        return False
+    suffix = path.suffix.lower()
+    return suffix in C_LIKE | HASH | PLAIN | set(OTHER)
+
+
+def _natural(name: str):
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", name)]
+
+
+def _repo_files(repo: Path) -> list[str]:
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(repo), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+        )
+        return [n for n in out.decode("utf-8", "replace").split("\0") if n]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    found = []
+    for parent, folders, files in os.walk(repo):
+        folders[:] = [f for f in folders if f.lower() not in SKIP_DIRS and not f.startswith(".")]
+        found += [(Path(parent) / f).relative_to(repo).as_posix() for f in files]
+    return found
+
+
+def scan(source: Path) -> dict:
+    """Scan a repository or a cart archive. Returns rows in file order, each phrase once per file."""
+    rows, files = [], 0
+
+    def add(name: str, data: bytes):
+        nonlocal files
+        text = data.decode("utf-8", "replace")
+        found = scan_text(name, text)
+        seen = set()
+        for row in found:
+            if row["text"] not in seen:
+                seen.add(row["text"])
+                rows.append(row)
+        files += bool(found)
+
+    if source.is_file():
+        with tarfile.open(source, "r:*") as tar:
+            members = [m for m in tar.getmembers() if m.isfile() and m.size <= MAX_FILE]
+            for member in sorted(members, key=lambda m: _natural(m.name)):
+                if _wanted(member.name, skip_built=False):
+                    add(member.name, tar.extractfile(member).read())
+    else:
+        root = source.resolve()
+        names = _repo_files(root)
+        has_source = any(_wanted(n, skip_built=True) for n in names)
+        for name in sorted(set(names), key=_natural):
+            path = root / name
+            if (
+                _wanted(name, skip_built=has_source)
+                and path.is_file()
+                and path.resolve().is_relative_to(root)
+                and path.stat().st_size <= MAX_FILE
+            ):
+                add(name, path.read_bytes())
+    return {"files": files, "rows": rows}
+
+
+KEYBOARD = r"\bWASD\b|\[[A-Z]\]|\bpress (?:[A-Z]\b(?<![ABXY])|space|enter|escape|tab|shift)"
+FLAGS = {
+    "placeholder": re.compile(r"\bTODO\b|\bFIXME\b|lorem ipsum|\bplaceholder\b|\bTBD\b|\bundefined\b", re.IGNORECASE),
+    "keyboard or mouse prompt": re.compile(KEYBOARD + r"|(?:left|right)[- ]click|\bspacebar\b"),
+}
+
+
+def _check_phase(directory: Path):
+    phase = state.load(directory, "campaign", {}).get("phase")
+    if phase in ("cold-start", "deep-explore"):
+        raise ValueError(
+            "The script stays closed while play is blind. Move to the critique phase first "
+            "(campaign note --phase critique)"
+        )
+
+
+@state.transaction
+def extract(directory: Path) -> dict:
+    """Write the numbered script. Lines keep their ids, read marks and sightings on a rerun."""
+    state.need_current(directory)
+    _check_phase(directory)
+    game = state.load(directory, "campaign", {})["game"]
+    source = Path(game["archive"] or game["repo"])
+    found = scan(source)
+    old = {(r["path"], r["text"]): r for r in state.load(directory, "script", {}).get("rows", [])}
+    number = max((int(r["id"][1:]) for r in old.values()), default=0)
+    rows = []
+    for row in found["rows"]:
+        before = old.get((row["path"], row["text"]))
+        if before:
+            row = {**before, "line": row["line"], "kind": row["kind"]}
+        else:
+            number += 1
+            row = {"id": f"T{number:04}", **row, "read": False, "seen": []}
+        row["flags"] = [name for name, rule in FLAGS.items() if rule.search(row["text"])]
+        rows.append(row)
+    script = {
+        "source": str(source),
+        "extracted": state.now(),
+        "rows": rows,
+        "notes": state.load(directory, "script", {}).get("notes", []),
+    }
+    state.save(directory, "script", script)
+    _write_script(directory, script)
+    return {"ok": True, "script": str(directory / "script.md"), **status(directory)}
+
+
+def _write_script(directory: Path, script: dict):
+    lines = ["# Script", "", f"Player-facing text found in `{script['source']}`.", ""]
+    path = None
+    for row in script["rows"]:
+        if row["path"] != path:
+            path = row["path"]
+            lines += ["", f"## {path}", ""]
+        flags = f" **[{', '.join(row['flags'])}]**" if row["flags"] else ""
+        mark = "" if row["kind"] == "line" else " _(label)_"
+        lines.append(f"- {row['id']} :{row['line']} {row['text']}{mark}{flags}")
+    (directory / "script.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def status(directory: Path) -> dict:
+    script = state.load(directory, "script", None)
+    if script is None:
+        return {"extracted": False}
+    lines = [r for r in script["rows"] if r["kind"] == "line"]
+    return {
+        "extracted": True,
+        "lines": len(lines),
+        "labels": len(script["rows"]) - len(lines),
+        "read": sum(r["read"] for r in lines),
+        "seen_in_play": sum(bool(r["seen"]) for r in lines),
+        "flagged": [{k: r[k] for k in ("id", "text", "flags")} for r in script["rows"] if r["flags"]][:40],
+        "stopped": script.get("stopped"),
+    }
+
+
+@state.transaction
+def read(directory: Path, *, note: str = "", path: str | None = None) -> dict:
+    """Hand out the next unread lines in file order. Asks what the previous batch showed."""
+    script = state.load(directory, "script", None)
+    if script is None:
+        raise ValueError("Run campaign story extract first")
+    if script.get("pending"):
+        text = state.required(note, "a --note on the last batch: what read wrong, or that nothing did")
+        script["notes"].append({"lines": script["pending"], "note": text, "at": state.now()})
+        wanted = set(script["pending"])
+        for row in script["rows"]:
+            row["read"] = row["read"] or row["id"] in wanted
+    todo = [r for r in script["rows"] if r["kind"] == "line" and not r["read"]]
+    batch = [r for r in todo if path is None or r["path"].startswith(path)][:CHUNK]
+    script["pending"] = [r["id"] for r in batch]
+    state.save(directory, "script", script)
+    return {
+        "ok": True,
+        "lines": [f"{r['id']} {r['path']}:{r['line']} {r['text']}" for r in batch],
+        "left": len(todo) - len(batch),
+        "done": not todo,
+    }
+
+
+@state.transaction
+def saw(directory: Path, line_id: str, session: str, frame: int) -> dict:
+    """Mark a line as seen on screen in play."""
+    script = state.load(directory, "script", {"rows": []})
+    row = state.pick(script["rows"], line_id, "script line")
+    state.live_frame(directory, session, frame)
+    place = f"{session}:{frame}"
+    if place not in row["seen"]:
+        row["seen"].append(place)
+    state.save(directory, "script", script)
+    return {"ok": True, "line": row}
+
+
+@state.transaction
+def stop(directory: Path, reason: str) -> dict:
+    """End the reading before the last line. The report says how much was left and why."""
+    script = state.load(directory, "script", {"rows": [], "notes": []})
+    script["stopped"] = state.required(reason, "why the rest won't be read")
+    state.save(directory, "script", script)
+    return {"ok": True, **status(directory)}
+
+
+def missing(directory: Path) -> list[str]:
+    script = state.load(directory, "script", None)
+    if script is None:
+        return ["Extract the game's text (campaign story extract)"]
+    if script.get("stopped"):
+        return []
+    left = sum(1 for r in script["rows"] if r["kind"] == "line" and not r["read"])
+    if left:
+        return [f"Read the last {left} lines of the script, or say why not (campaign story stop)"]
+    return []

@@ -20,9 +20,10 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 from .game import FPS, HEIGHT, WIDTH
+from .visuals import make_contact_sheet
 
 FILM_FPS = 12
-FILM_SIZE = (640, 360)
+FILM_SIZE = (WIDTH, HEIGHT)
 # A pixel counts as changed when any channel moves this far.
 PIXEL_DELTA = 48
 DEFAULT_WATCH_THRESHOLD = 0.12
@@ -146,7 +147,7 @@ class Filmer:
                 if self.trip is None:
                     self._compare(image, tick)
                 small = image.resize(FILM_SIZE, Image.Resampling.BILINEAR)
-                small.save(self.folder / f"{self.count:06}.jpg", quality=80)
+                small.save(self.folder / f"{self.count:06}.jpg", quality=84)
                 self._index.write(json.dumps({"n": self.count, "tick": tick, "step": step}) + "\n")
                 self._index.flush()
                 self.count += 1
@@ -217,7 +218,7 @@ def _encode(folder: Path, rows: list[dict], start: int, end: int, out: Path):
 def _ffmpeg(source: list[str], out: Path):
     out.parent.mkdir(parents=True, exist_ok=True)
     temp = out.with_name(f".{out.stem}.writing.mp4")
-    options = "-r 12 -c:v libx264 -preset veryfast -crf 25 -pix_fmt yuv420p -movflags +faststart"
+    options = "-r 12 -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -movflags +faststart"
     result = subprocess.run(
         ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *source, *options.split(), str(temp)],
         capture_output=True,
@@ -255,3 +256,41 @@ def cut(directory: Path, start: int, end: int, out: Path) -> Path:
         raise ValueError(f"{directory.name} was not filmed")
     _encode(directory / "film", rows, start, end, out)
     return out
+
+
+def strip(
+    directory: Path, start: int, end: int, out: Path, *, count: int = 9, title: str = ""
+) -> Path:
+    """Lay evenly spaced film pictures between two ticks out on one PNG, readable by an agent."""
+    if end <= start:
+        raise ValueError("A strip needs to end after it starts")
+    count = max(2, min(24, count))
+    times = [start + round((end - start) * i / (count - 1)) for i in range(count)]
+    film = directory / "film.mp4"
+    items = []
+    with tempfile.TemporaryDirectory(prefix="couchmix-strip-") as tmp:
+        if film.is_file():
+            for i, tick in enumerate(times):
+                picture = Path(tmp) / f"{i:02}.png"
+                # The last picture of the film starts one interval before its end.
+                at = max(0.0, tick / FPS - (1 / FILM_FPS if tick == end else 0))
+                command = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", f"{at:.4f}"]
+                command += ["-i", str(film), "-frames:v", "1", str(picture)]
+                subprocess.run(command, check=False, capture_output=True)
+                if picture.is_file():
+                    items.append((tick, picture))
+        else:
+            rows = read_index(directory)
+            for tick in times:
+                near = min(rows, key=lambda r: abs(r["tick"] - tick), default=None)
+                if near:
+                    items.append((near["tick"], directory / "film" / f"{near['n']:06}.jpg"))
+        if not items:
+            raise ValueError(f"No film between ticks {start} and {end} of {directory.name}")
+        return make_contact_sheet(
+            [(f"+{(tick - start) / FPS:.2f}s", path) for tick, path in items],
+            out,
+            title=title or f"{directory.name} {start / FPS:.1f}–{end / FPS:.1f}s",
+            columns=3,
+            tile_width=560,
+        )

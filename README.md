@@ -13,37 +13,26 @@ Point it at **any** Couchmix game directory, repository, or `.tar.gz` release ar
 
 ## Quick start
 
-### 1. Frontier agent playtest campaign (recommended — Specular / Ephyra style)
+### 1. Playtest campaign (recommended)
 
-Ask Claude, Codex, or Gemini to run a playtest campaign using the installed `couchmix-playtest` skill (`skills/couchmix-playtest/SKILL.md`), or drive a persistent live session directly from the CLI (or via `./playtest mcp`):
+Ask Claude, Codex or Gemini to playtest a game with the `couchmix-playtest` skill. The agent plays through the real Couchmix runtime with the game frozen while it thinks. A campaign can only be called done when:
 
-```sh
-cd ~/Code/couchmix-playtest
+- its goals are closed: real play, a finished level, a finished first chapter, a failure, several characters, a save, and at least two goals specific to the game
+- every surface was looked at on purpose, including motion from film strips
+- the game's text was read in order
+- a second agent checked the findings and goal claims, and set each severity
+- there are clips for you to judge, because the agent can't tell you what's fun
 
-# Initialize a campaign workspace for ANY Couchmix game directory, archive, or slug
+Otherwise the report opens with what's missing. How it works: [docs/persistent-campaigns.md](docs/persistent-campaigns.md).
+
+```bash
 ./playtest campaign init hullrot --out runs/campaigns/hullrot-pass
-
-# Launch a persistent live game session (stays frozen between turns!)
 ./playtest live start hullrot --campaign runs/campaigns/hullrot-pass --name cold-start
-
-# Act with optional motion-burst strip capture, or systematically probe controls
-./playtest live act runs/campaigns/hullrot-pass/sessions/cold-start "a:5:45" --note "Confirm New Run"
-./playtest live act runs/campaigns/hullrot-pass/sessions/cold-start "ls-right:48" --burst 5
-./playtest live probe runs/campaigns/hullrot-pass/sessions/cold-start
-
-# Branch from frame N of an earlier session to test alternate choices or balance
-./playtest live start hullrot --campaign runs/campaigns/hullrot-pass --name alt-branch \
-  --replay-from runs/campaigns/hullrot-pass/sessions/cold-start --until 6
-
-# Stop cleanly (captures wlproxy active FPS + save snapshot + report.html)
-./playtest live stop runs/campaigns/hullrot-pass/sessions/cold-start
-
-# Inspect cross-session coverage, log confirmed findings, and render summary.md + index.html
-./playtest campaign coverage runs/campaigns/hullrot-pass
-./playtest campaign finding runs/campaigns/hullrot-pass add \
-  --title "..." --category graphics --severity major --summary "..." --session cold-start --frames 5
-./playtest campaign report runs/campaigns/hullrot-pass
+./playtest campaign next runs/campaigns/hullrot-pass      # where it stands, what to do next
+./playtest campaign report runs/campaigns/hullrot-pass    # summary.md and index.html
 ```
+
+All commands: [skills/couchmix-playtest/references/live-tools.md](skills/couchmix-playtest/references/live-tools.md). Clips need `ffmpeg` on the path.
 
 ### 2. Local automated quick probe (Inkling-2-Mini via Lemonade)
 
@@ -69,8 +58,8 @@ Open the printed `summary.md`, `report.html`, or `index.html` directly. All view
 
 | Command / Mode | What it does |
 | --- | --- |
-| `playtest campaign init\|note\|coverage\|finding\|report` | Persistent multi-phase QA/art/dialogue/mission/balance campaign state: working notebook, cross-session dHash & control coverage, severity-ranked findings ledger, `summary.md`, and filterable offline `index.html`. |
-| `playtest live start\|act\|probe\|status\|stop\|sheet\|crop` | Persistent interactive Couchmix game daemon frozen between turns: supports `--burst N` motion strips, systematic control probing, `--replay-from ... --until N` state branching, `--save-from` save carry-over, novel contact sheets, and zoomed crops. |
+| `playtest campaign ...` | Goals, tries, findings, second-agent review, script reading and clips for one long playtest. Writes `summary.md` and `index.html`. |
+| `playtest live start\|act\|probe\|watch\|strip\|status\|stop\|sheet\|crop` | Persistent interactive Couchmix game daemon frozen between turns: supports `--burst N` motion strips, systematic control probing, `--replay-from ... --until N` state branching, `--save-from` save carry-over, novel contact sheets, and zoomed crops. |
 | `playtest mcp` | Zero-dependency stdio JSON-RPC 2.0 MCP server exposing `campaign_*` and `live_*` tools to any MCP client. |
 | `playtest list` | Scans `--games-root` (default `~/Code`) for `couchmix.json` manifests and reports each game’s slug, package kind (`native`/`web`), players, and entry point. |
 | `playtest run TARGET ... --mode discover` | Default. Cold-start AI playtest from the opening screen using only the `couchmix.json` title/description, standard Couchmix P1 gamepad layout, and screenshots. |

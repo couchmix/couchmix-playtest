@@ -1,6 +1,6 @@
 # Critique Lenses for Game Playtesting
 
-Use these three lenses in Phase 3 after collecting live playthroughs, novel contact sheets, zoomed crops, and `--burst` motion strips. Distinguish **observed in live play** from **found in read-only asset/code audit** and **reproduced defect** from **taste judgment**.
+Use these lenses while you look, read and write findings. Distinguish **observed in live play** from **found in read-only asset/code audit** and **reproduced defect** from **taste judgment**.
 
 ## 1. Graphics, Animation & UI (`graphics`, `ui`)
 
@@ -10,7 +10,7 @@ Inspect at three scales (matching `couchmix-slop-check`):
   - Are any labels truncated, overlapping, clipped by screen edges, low-contrast against busy backgrounds, or too tiny for couch distance?
   - Look where meshes/sprites meet: ground contact shadows, feet sinking or floating, walls/props clipping through actors, z-fighting, UV stretches, obvious placeholder geometry or harsh lighting seams.
   - Check visual coherence: do HUD panels, fonts, icons, lighting, and world sprites belong to the same world, or do mismatched AI/stock elements stick out?
-- **Motion strips (`--burst 5` or `6`)**:
+- **Motion strips (`live strip`)**:
   - Do attacks, jumps, dashes, and shots show clear anticipation, contact, and recovery?
   - Do hitboxes match visible silhouettes? (Check a clear hit vs a near miss!)
   - Does the camera jitter, snap awkwardly, hide the player behind foreground geometry, or lag behind movement?
@@ -42,5 +42,4 @@ Audit both what appeared on screen during play AND (in Phase 3, if local repo is
   - **Difficulty curve**: Are early encounters fair and readable, or do off-screen hits, unclear hazards, or sudden damage spikes kill without warning?
   - **Choice value**: Are weapons, characters, routes, or upgrades meaningfully differentiated, or is one strictly dominant / another completely useless?
   - **Economy & pacing**: Does score, health, ammo, currency, or progression feel rewarding, or tedious/broken?
-- **Fun & highlights (`severity: preserve`)**:
-  - Always note 1–3 concrete moments, mechanics, visuals, or lines that genuinely sparked curiosity, delight, or satisfying mastery so developers know what to protect while fixing issues.
+- **Fun**: not yours to certify. Pick stretches with `campaign moment add`, both the best and the ones that drag, and leave the verdict to a person.

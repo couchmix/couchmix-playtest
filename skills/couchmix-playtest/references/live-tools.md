@@ -16,44 +16,58 @@ Format: `<controls>:<hold_ticks>[:<release_ticks>]` at **60 ticks = 1 second**.
 - **Menu taps**: `a:5:45` (tap 83ms, wait 750ms for transition).
 - **Sustained movement**: `ls-right:48` or `ls-up:60` (rest 0 keeps momentum into next command).
 
-## Campaign Commands
+## Campaign commands
 
 ```bash
-# 1. Initialize campaign for any Couchmix game slug, directory, or .tar.gz cart
-./playtest campaign init <target> [--out <dir>] [--goal "..."] [--build] [--game <slug>]
-
-# 2. Update persistent notebook (working memory)
-./playtest campaign note <camp> \
-  --phase <cold-start|deep-explore|critique|confirm|done> \
-  --control "rb=equip weapon" \
-  --explored "Main Menu -> Crew -> Landfall" \
-  --lead "Check whether standing still beats wave 1" \
-  --close-lead L01 tested --lead-note "Wave 1 enemies reach player in 6s" \
-  --note "Pause menu dims world cleanly"
-
-# 3. Inspect quantitative coverage across all sessions
+./playtest campaign init <game> [--out <dir>] [--goal "..."] [--build] [--game <slug>]
+./playtest campaign next <camp>                     # where things stand, what to do next
+./playtest campaign gate <camp>                     # what still stops it from being done
+./playtest campaign end-early <camp> --reason "..."
+./playtest campaign report <camp>                   # summary.md and index.html
 ./playtest campaign coverage <camp>
 
-# 4. Add / update / list structured findings
-./playtest campaign finding <camp> add \
-  --title "Weapon stand prompt 'RB Haymaker' easy to miss" \
-  --category ui --severity major --status confirmed \
-  --summary "..." --impact "..." --fix "..." --verify "..." \
-  --session cold-start --frames 5 6 \
-  --evidence evidence/crop-stand.png \
-  --repro "a:5:45" "rb:6:24" \
-  --source "src/ui/prompts.ts:88"
+./playtest campaign note <camp> [--phase deep-explore|critique|confirm|done] [--control "rb=swap weapon"] \
+  [--explored "..."] [--lead "..."] [--close-lead L01 tested --lead-note "..."] [--note "..."]
 
-./playtest campaign finding <camp> update F01 --status dropped --summary "..."
-./playtest campaign finding <camp> list [--category graphics] [--severity major]
+./playtest campaign goal <camp> list
+./playtest campaign goal <camp> add "Beat Smokestack"
+./playtest campaign goal <camp> close G02 reached --at session:frame [--at session:frame]
+./playtest campaign goal <camp> close G05 not-applicable --reason "..."
+./playtest campaign goal <camp> close G03 blocked --challenge "1-4" --reason "..."
+./playtest campaign goal <camp> reopen G02
 
-# 5. Render summary.md + interactive offline index.html
-./playtest campaign report <camp>
+./playtest campaign attempt <camp> add "<challenge>" --outcome win|loss|score|abandoned \
+  --session <name> --from <frame> --to <frame> --approach "..." [--variant character=Barb] \
+  [--cause "..."] [--hits N] [--score N] [--from-start]
+./playtest campaign attempt <camp> list             # win rates and what is or isn't assessed
+./playtest campaign attempt <camp> remove A03 --reason "..."
+
+./playtest campaign look <camp> menus|hud|world|motion|overlays|endings|words --note "..." \
+  --at session:frame [--image evidence/x.png] [--absent]
+
+./playtest campaign story <camp> extract|status|read [--note "..."] [--path src/levels]
+./playtest campaign story <camp> saw T0012 --session <name> --frame <n>
+./playtest campaign story <camp> stop --reason "..."
+
+./playtest campaign finding <camp> add --title ... --category ... --severity ... --summary ... \
+  [--impact ...] [--fix ...] [--session <name> --frames 5 6] [--evidence <file>...] [--repro <inputs>...] \
+  [--source path:line] [--lines T0012] [--claim difficulty|structure --challenge "..."]
+./playtest campaign finding <camp> update F01 [--status dropped] [--summary "..."]
+./playtest campaign finding <camp> list
+
+./playtest campaign moment <camp> add "<title>" --guess delight|tedium|unsure --session <name> \
+  --from <frame> --to <frame> --why "..." --question "..."      # up to 45 seconds
+./playtest campaign moment <camp> import answers.json
+
+./playtest campaign review <camp> packet
+./playtest campaign review <camp> submit F01 --reviewer <name> --relation other-model|fresh-agent|self \
+  --verdict upheld|overstated|refuted|unclear [--severity minor] --checked "..." --reason "..."
 ```
 
-Categories: `graphics`, `ui`, `dialogue`, `mission`, `balance`, `feel`, `fun`, `crash`.
-Severities: `blocker`, `major`, `minor`, `polish`, `preserve`.
-Statuses: `hypothesis`, `confirmed`, `dropped`.
+Categories: `graphics`, `ui`, `dialogue`, `mission`, `balance`, `feel`, `crash`.
+Severities: `blocker`, `major`, `minor`, `polish`.
+
+`--session` takes the name under `<camp>/sessions/`. In attempts, moments and strips, `--from` is the frame before the first move and `--to` is the frame that shows the result.
 
 ## Live Session Commands
 
@@ -77,6 +91,14 @@ Statuses: `hypothesis`, `confirmed`, `dropped`.
 ./playtest live probe <session>
 ./playtest live probe <session> --controls a b x y rb lb rt lt --all
 
+# End an action early when a box on screen changes (960x540 coordinates), such as health.
+# The reply then has watch_event and dropped_commands. Boxes stay set until --clear.
+./playtest live watch <session> hp=40,15,110,40 [timer=430,10,530,40@0.3]
+./playtest live watch <session> --clear
+
+# See motion: film from frame A to frame B on one PNG (running or stopped sessions)
+./playtest live strip <session> --from 40 --to 46 [--count 12] [--out <camp>/evidence/x-strip.png]
+
 # Check status or stop cleanly (captures wlproxy FPS, exports save-snapshot, renders report.html)
 ./playtest live status <session>
 ./playtest live stop <session>
@@ -92,4 +114,4 @@ Statuses: `hypothesis`, `confirmed`, `dropped`.
 
 ## Optional MCP Server
 
-Any MCP-capable client can launch `./playtest mcp` (stdio JSON-RPC 2.0) to call `campaign_*` and `live_*` tools directly instead of shelling out to the CLI.
+Any MCP-capable client can launch `./playtest mcp` (stdio JSON-RPC 2.0) to call `campaign_*` and `live_*` tools directly instead of shelling out to the CLI. `campaign_command` takes the arguments of any campaign command above, such as `["next", "/path/to/camp"]`.

@@ -99,7 +99,7 @@ th{font-weight:650}.scroll{overflow:auto}code{font-size:13px}details{margin:17px
 """
 PAGE = Template("""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>$title · Couchmix playtest</title><style>$style</style><main>$body</main>$script</html>""")
 PLAYER = """
 <script>

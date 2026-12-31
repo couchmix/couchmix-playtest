@@ -27,7 +27,7 @@ SLICE_BYTES = 1 << 20
 
 
 def write_json(path: Path, data):
-    temp = path.with_suffix(path.suffix + ".writing")
+    temp = path.with_suffix(f"{path.suffix}.{os.getpid()}.writing")
     temp.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
     temp.replace(path)
 

@@ -4,19 +4,27 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 
 from PIL import Image
 
+from . import goals as goal_book
+from . import state
 from .game import FPS, load_game
-from .live import PRIMARY_CONTROLS, _controls_used
+from .live import PRIMARY_CONTROLS, _controls_used, live_ticks
 from .session import source_id, write_json
+from .state import transaction
 from .visuals import SAME_SCREEN_HAMMING, cluster_dhashes, dhash
 
 PHASES = ("cold-start", "deep-explore", "critique", "confirm", "done")
+# Set by campaign end-early, never by hand.
+STOPPED = "stopped-early"
+BLIND_STEPS = 10
 CATEGORIES = ("graphics", "ui", "dialogue", "mission", "balance", "feel", "fun", "crash")
 SEVERITIES = ("blocker", "major", "minor", "polish", "preserve")
 STATUSES = ("hypothesis", "confirmed", "dropped")
+CLAIMS = ("difficulty", "structure")
 SEVERITY_RANK = {name: i for i, name in enumerate(SEVERITIES)}
 
 
@@ -56,7 +64,7 @@ def init_campaign(
     (directory / "evidence").mkdir(exist_ok=True)
 
     campaign = {
-        "format": 1,
+        "format": state.FORMAT,
         "created": _now(),
         "updated": _now(),
         "phase": "cold-start",
@@ -79,6 +87,7 @@ def init_campaign(
     write_json(directory / "campaign.json", campaign)
     write_json(directory / "notebook.json", notebook)
     write_json(directory / "findings.json", [])
+    write_json(directory / "goals.json", goal_book.seed())
     return {
         "ok": True,
         "campaign": str(directory),
@@ -104,6 +113,32 @@ def load_campaign(directory: Path) -> tuple[dict, dict, list[dict]]:
     return campaign, notebook, findings
 
 
+def _check_phase(directory: Path, campaign: dict, phase: str):
+    if campaign.get("format", 1) < state.FORMAT:
+        return
+    if phase in ("critique", "confirm"):
+        rows = state.load(directory, "goals", [])
+        live = sum(
+            1 for _, t in state.sessions(directory) for r in t["frames"] if r.get("source") == "live"
+        )
+        if rows[0]["status"] != "reached" or live < BLIND_STEPS:
+            raise ValueError(
+                f"Play first. Critique opens once {rows[0]['id']} is reached and at least "
+                f"{BLIND_STEPS} live moves are recorded ({live} so far)"
+            )
+    if phase == "done":
+        from .briefing import gate
+
+        left = gate(directory)["missing"]
+        if left:
+            raise ValueError(
+                "Not done yet:\n- "
+                + "\n- ".join(left)
+                + "\nTo stop anyway, use campaign end-early --reason"
+            )
+
+
+@transaction
 def update_notebook(
     directory: Path,
     *,
@@ -120,7 +155,9 @@ def update_notebook(
     if phase is not None:
         if phase not in PHASES:
             raise ValueError(f"Invalid phase {phase!r}. Choose from: {', '.join(PHASES)}")
+        _check_phase(directory, campaign, phase)
         campaign["phase"] = phase
+        campaign.pop("stopped", None)
     if discovered_controls:
         for k, v in discovered_controls.items():
             notebook["discovered_controls"][k.strip().lower()] = v.strip()
@@ -177,6 +214,7 @@ def _session_traces(directory: Path) -> list[tuple[Path, dict]]:
     return found
 
 
+@transaction
 def compute_coverage(directory: Path) -> dict:
     """Aggregate visual novelty, control coverage, play time, FPS, and findings across all sessions."""
     directory = directory.resolve()
@@ -191,6 +229,7 @@ def compute_coverage(directory: Path) -> dict:
     completed = 0
     fps_samples: list[float] = []
     session_rows = []
+    by_stage: dict[str, int] = {}
 
     for sdir, trace in traces:
         frames = trace.get("frames", [])
@@ -205,10 +244,16 @@ def compute_coverage(directory: Path) -> dict:
             if h:
                 s_hashes.append(h)
                 all_hashes.append(h)
-        used = _controls_used(frames)
+        # Replayed inputs repeat play that another session already counted.
+        played = [row for row in frames if row.get("source") != "branch"]
+        used = _controls_used(played)
         all_controls.update(used)
-        steps = max(0, len(frames) - 1)
-        ticks = frames[-1]["ticks"] if frames else 0
+        steps = max(0, len(played) - 1)
+        ticks = live_ticks(frames)
+        for before, row in pairwise(frames):
+            if row.get("source") != "branch":
+                stage = row.get("stage_before") or "untagged"
+                by_stage[stage] = by_stage.get(stage, 0) + row["ticks"] - before["ticks"]
         total_steps += steps
         total_ticks += ticks
         if trace.get("state") == "complete":
@@ -237,6 +282,8 @@ def compute_coverage(directory: Path) -> dict:
                 "active_fps": fps,
                 "runtime_errors": len(errs),
                 "branched_from": trace.get("branched_from"),
+                "branch_drift": trace.get("branch_drift"),
+                "save_from": trace.get("save_from"),
             }
         )
 
@@ -262,6 +309,9 @@ def compute_coverage(directory: Path) -> dict:
         "sessions_complete": completed,
         "total_steps": total_steps,
         "total_play_seconds": round(total_ticks / FPS, 1),
+        "seconds_by_stage": {
+            k: round(v / FPS, 1) for k, v in sorted(by_stage.items(), key=lambda x: -x[1])
+        },
         "unique_screens": unique_campaign,
         "controls_tried": tried,
         "controls_untried": untried,
@@ -296,6 +346,43 @@ def _normalize_evidence(directory: Path, paths: list[str] | None) -> list[str]:
     return out
 
 
+def _finding_rules(directory: Path, entry: dict):
+    """What format 2 asks of a finding before a second agent sees it."""
+    if entry["category"] == "fun" or entry["severity"] == "preserve":
+        raise ValueError(
+            "Whether it's fun is for a person to say. Mark the stretch with campaign moment add"
+        )
+    if entry["session"]:
+        for frame in entry["frames"]:
+            state.live_frame(directory, entry["session"], frame)
+    entry["seen_in_play"] = bool(entry["session"] and entry["frames"])
+    known = {r["id"] for r in state.load(directory, "script", {}).get("rows", [])}
+    unknown = [x for x in entry["lines"] if x not in known]
+    if unknown:
+        raise ValueError(f"Not in the script: {', '.join(unknown)}")
+    if not (entry["seen_in_play"] or entry["lines"] or entry["source_ref"]):
+        raise ValueError("Cite live play (--session and --frames), script lines or a source line")
+    if entry["category"] != "balance":
+        if entry["claim"] or entry["challenge"]:
+            raise ValueError("--claim and --challenge belong to balance findings")
+        return
+    if entry["claim"] not in CLAIMS:
+        raise ValueError(
+            "Say what kind of balance claim this is: --claim difficulty (how hard something is) "
+            "or --claim structure (a dominant tactic, useless pickup, broken economy)"
+        )
+    if entry["claim"] == "difficulty":
+        from .attempts import assess
+
+        parts = assess(directory, entry["challenge"]) if entry["challenge"] else []
+        if not parts or not parts[0]["assessed"]:
+            have = parts[0]["verdict"] if parts else "no tries recorded"
+            raise ValueError(
+                f"Record more fair tries at that --challenge before judging its difficulty: {have}"
+            )
+
+
+@transaction
 def add_finding(
     directory: Path,
     *,
@@ -312,6 +399,9 @@ def add_finding(
     evidence_files: list[str] | None = None,
     repro_inputs: list[str] | None = None,
     source_ref: str = "",
+    claim: str = "",
+    challenge: str = "",
+    lines: list[str] | None = None,
 ) -> dict:
     """Record a structured, evidence-linked finding in findings.json."""
     directory = directory.resolve()
@@ -358,6 +448,15 @@ def add_finding(
         "created": _now(),
         "updated": _now(),
     }
+    if campaign.get("format", 1) >= state.FORMAT:
+        entry.update(
+            status="hypothesis",
+            author_severity=severity,
+            claim=claim,
+            challenge=challenge.strip(),
+            lines=[x.upper() for x in lines or []],
+        )
+        _finding_rules(directory, entry)
     findings.append(entry)
     campaign["updated"] = _now()
     write_json(directory / "findings.json", findings)
@@ -365,6 +464,7 @@ def add_finding(
     return {"ok": True, "finding": entry}
 
 
+@transaction
 def update_finding(
     directory: Path,
     finding_id: str,
@@ -386,6 +486,9 @@ def update_finding(
     target = next((f for f in findings if f["id"].upper() == finding_id.upper()), None)
     if not target:
         raise ValueError(f"Unknown finding {finding_id!r}")
+    current = campaign.get("format", 1) >= state.FORMAT
+    if current and status == "confirmed":
+        raise ValueError("Only a second agent's review confirms a finding (campaign review)")
     if category is not None:
         if category not in CATEGORIES:
             raise ValueError(f"Invalid category {category!r}")
@@ -394,6 +497,8 @@ def update_finding(
         if severity not in SEVERITIES:
             raise ValueError(f"Invalid severity {severity!r}")
         target["severity"] = severity
+        if current:
+            target["author_severity"] = severity
     if status is not None:
         if status not in STATUSES:
             raise ValueError(f"Invalid status {status!r}")
@@ -416,6 +521,15 @@ def update_finding(
         target["repro_inputs"] = [str(x).strip() for x in repro_inputs if str(x).strip()]
     if source_ref is not None:
         target["source_ref"] = source_ref.strip()
+    if current:
+        from .verdicts import standing
+
+        _finding_rules(directory, target)
+        # A verdict only covers the text and evidence it was given for.
+        if target["status"] == "confirmed" and not standing(
+            target, state.load(directory, "reviews", [])
+        ):
+            target["status"] = "hypothesis"
     target["updated"] = _now()
     campaign["updated"] = _now()
     write_json(directory / "findings.json", findings)

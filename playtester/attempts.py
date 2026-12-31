@@ -1,0 +1,173 @@
+"""Recorded tries at a challenge. The only basis for saying how hard something is."""
+
+from __future__ import annotations
+
+import hashlib
+import statistics
+from pathlib import Path
+
+from . import state
+from .game import FPS
+
+OUTCOMES = ("win", "loss", "score", "abandoned")
+MIN_STEPS = 2
+MIN_TICKS = 2 * FPS
+ENOUGH = 3
+CAVEAT = (
+    "The game was frozen while the agent chose each move. That hides how hard fast reactions are, "
+    "and some losses are the agent's own clumsiness. Compare results with each other, "
+    "not with what a person would score."
+)
+
+
+def _branch_point(trace: dict) -> int:
+    return sum(1 for r in trace["frames"] if r.get("source") in ("boot", "branch")) - 1
+
+
+def _assisted(directory: Path, rows, trace: dict, start: int, from_start: bool) -> bool:
+    """Did a replay carry the player past the beginning of this challenge?"""
+    branch = trace.get("branched_from")
+    if not branch or start > _branch_point(trace):
+        return False
+    parent = Path(branch["session"]).resolve()
+    if parent.is_relative_to(directory / "sessions"):
+        name = parent.relative_to(directory / "sessions").as_posix()
+        for row in rows:
+            if row["session"] == name and row["start"] < branch["until"] <= row["end"]:
+                return True
+    return not from_start
+
+
+@state.transaction
+def add(
+    directory: Path,
+    challenge: str,
+    outcome: str,
+    session: str,
+    start: int,
+    end: int,
+    *,
+    approach: str = "",
+    variant: dict[str, str] | None = None,
+    cause: str = "",
+    hits: int | None = None,
+    score: float | None = None,
+    from_start: bool = False,
+) -> dict:
+    """Record one try, from the frame before its first move to the frame showing how it ended."""
+    state.need_current(directory)
+    if outcome not in OUTCOMES:
+        raise ValueError(f"Outcome must be one of {', '.join(OUTCOMES)}")
+    if outcome == "score" and score is None:
+        raise ValueError("Give the --score this run ended with")
+    if outcome == "loss":
+        state.required(cause, "what caused the loss with --cause")
+    rows = state.load(directory, "attempts", [])
+    trace = state.read_trace(directory, session)
+    frames = trace["frames"]
+    if not 0 <= start < end < len(frames):
+        raise ValueError(f"Use 0 <= start < end <= {len(frames) - 1} for session {session}")
+    state.live_frame(directory, session, end)
+    name = state.session_dir(directory, session).relative_to(directory / "sessions").as_posix()
+    clash = next((r for r in rows if r["session"] == name and start < r["end"] and r["start"] < end), None)
+    if clash:
+        raise ValueError(f"Overlaps {clash['id']} (frames {clash['start']}–{clash['end']})")
+    moves = [r for r in frames[start + 1 : end + 1] if r.get("source") == "live"]
+    ticks = moves[-1]["ticks"] - frames[moves[0]["id"] - 1]["ticks"]
+    if len(moves) < MIN_STEPS or ticks < MIN_TICKS:
+        raise ValueError(
+            f"Too short to be a real try: {len(moves)} moves in {ticks / FPS:.1f}s. "
+            f"Needs {MIN_STEPS} moves and {MIN_TICKS / FPS:.0f}s"
+        )
+    inputs = " ".join(r["input"] for r in moves)
+    row = {
+        "id": state.next_id(rows, "A"),
+        "challenge": state.required(challenge, "the challenge's name as the game shows it"),
+        "outcome": outcome,
+        "session": name,
+        "start": start,
+        "end": end,
+        "seconds": round(ticks / FPS, 1),
+        "moves": len(moves),
+        "approach": state.required(approach, "the approach in a few words"),
+        "variant": {k.strip().lower(): v.strip() for k, v in (variant or {}).items()},
+        "cause": " ".join(cause.split()),
+        "hits": hits,
+        "score": score,
+        "assisted": _assisted(directory, rows, trace, start, from_start),
+        "watch_events": [r["watch_event"] for r in moves if r.get("watch_event")],
+        "inputs_sha256": hashlib.sha256(inputs.encode()).hexdigest(),
+        "created": state.now(),
+    }
+    rows.append(row)
+    state.save(directory, "attempts", rows)
+    return {"ok": True, "attempt": row, "assessment": assess(directory, row["challenge"])}
+
+
+@state.transaction
+def remove(directory: Path, attempt_id: str, reason: str) -> dict:
+    """Take back a wrongly recorded attempt. The notebook keeps what was removed and why."""
+    rows = state.load(directory, "attempts", [])
+    row = state.pick(rows, attempt_id, "attempt")
+    for goal in state.load(directory, "goals", []):
+        if row["id"] in goal.get("attempts", []):
+            raise ValueError(f"{goal['id']} was closed using {row['id']}. Reopen it first")
+    notebook = state.load(directory, "notebook", {})
+    text = f"Removed {row['id']} ({row['challenge']}, {row['outcome']}): "
+    text += state.required(reason, "a reason")
+    notebook.setdefault("notes", []).append({"at": state.now(), "text": text})
+    rows.remove(row)
+    state.save(directory, "attempts", rows)
+    state.save(directory, "notebook", notebook)
+    return {"ok": True, "removed": row["id"]}
+
+
+def _summary(rows: list[dict]) -> dict:
+    wins = [r for r in rows if r["outcome"] == "win"]
+    decided = [r for r in rows if r["outcome"] in ("win", "loss")]
+    scores = [r["score"] for r in rows if r["score"] is not None]
+    hits = [r["hits"] for r in rows if r["hits"] is not None]
+    causes: dict[str, int] = {}
+    for r in rows:
+        if r["outcome"] == "loss":
+            causes[r["cause"]] = causes.get(r["cause"], 0) + 1
+    return {
+        "finished": len(rows),
+        "wins": len(wins),
+        "losses": len(decided) - len(wins),
+        "median_win_seconds": statistics.median(r["seconds"] for r in wins) if wins else None,
+        "median_hits": statistics.median(hits) if hits else None,
+        "median_score": statistics.median(scores) if scores else None,
+        "causes": dict(sorted(causes.items(), key=lambda x: -x[1])),
+        "assessed": len(rows) >= ENOUGH,
+        "verdict": "Assessed" if len(rows) >= ENOUGH else f"Not assessed ({len(rows)} of {ENOUGH} tries)",
+    }
+
+
+def assess(directory: Path, challenge: str | None = None) -> list[dict]:
+    """Per challenge, and per variant within it. Assisted and abandoned tries are only counted."""
+    rows = state.load(Path(directory), "attempts", [])
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        if challenge is None or row["challenge"].casefold() == challenge.strip().casefold():
+            groups.setdefault(row["challenge"].casefold(), []).append(row)
+    out = []
+    for group in groups.values():
+        fair = [r for r in group if not r["assisted"] and r["outcome"] != "abandoned"]
+        variants: dict[str, list[dict]] = {}
+        for r in fair:
+            if r["variant"]:
+                label = ", ".join(f"{k} {v}" for k, v in sorted(r["variant"].items()))
+                variants.setdefault(label, []).append(r)
+        parts = {k: _summary(v) for k, v in variants.items()}
+        out.append(
+            {
+                "challenge": group[0]["challenge"],
+                **_summary(fair),
+                "assisted": sum(r["assisted"] for r in group),
+                "abandoned": sum(r["outcome"] == "abandoned" for r in group),
+                "variants": parts,
+                "comparable": sorted(k for k, v in parts.items() if v["assessed"]),
+            }
+        )
+    return out

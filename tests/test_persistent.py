@@ -1,0 +1,380 @@
+"""Rules that keep a campaign going and its report honest, on recorded sessions made up here."""
+
+import json
+import multiprocessing
+import shutil
+
+import pytest
+from PIL import Image
+
+import cli
+from playtester import attempts, briefing, craft, goals, moments, state, story, verdicts
+from playtester.campaign import (
+    add_finding,
+    compute_coverage,
+    init_campaign,
+    update_finding,
+    update_notebook,
+)
+from playtester.campaign_report import render_campaign
+from playtester.mcp_server import handle_message
+
+needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg required")
+
+
+@pytest.fixture
+def game(tmp_path):
+    repo = tmp_path / "raft"
+    (repo / "src").mkdir(parents=True)
+    entry = {"title": "Raft", "description": "Float.", "entry": "index.html"}
+    (repo / "couchmix.json").write_text(json.dumps({"games": {"raft": entry}}))
+    (repo / "index.html").write_text("<!doctype html><canvas></canvas>")
+    (repo / "src/talk.ts").write_text(
+        "// 'A comment is not dialogue.'\n"
+        "import { a } from './A Module That Reads Like Words'\n"
+        "say('Otto', 'The river took my hat, and I would like it back.')\n"
+        'say("Press [E] to climb aboard the raft.")\n'
+        "console.warn('The renderer could not start today.')\n"
+        "const path = 'M60 17L65 10V16L62 19H30Z', cls = 'hot deep'\n"
+        "const boat = `Row ${count} more strokes to shore.`\n"
+        "const item = { name: 'Haymaker', id: 'hay_maker' }\n"
+    )
+    return repo
+
+
+@pytest.fixture
+def camp(tmp_path, game):
+    folder = tmp_path / "camp"
+    init_campaign(game, folder)
+    return folder
+
+
+def record(camp, name, moves, *, replayed=0, branch=None, film=False, save_from=None):
+    """Write a session of (input, ticks, stage) moves."""
+    folder = camp / "sessions" / name
+    (folder / "screens").mkdir(parents=True)
+    rows, ticks = [], 0
+    for i, (text, length, stage) in enumerate([(None, 0, None), *moves]):
+        ticks += length
+        file = f"screens/{i:03}.jpg"
+        Image.new("RGB", (96, 54), (i * 20 % 255, 80, 120)).save(folder / file)
+        source = "boot" if i == 0 else "branch" if i <= replayed else "live"
+        rows.append({"id": i, "file": file, "source": source, "input": text, "ticks": ticks})
+        rows[-1].update(stage_before=stage, change=0.1, dhash=f"{i * 7919:032x}")
+    trace = {"game": {"slug": "raft", "title": "Raft"}, "mode": "live", "state": "complete"}
+    trace.update(created=f"2026-01-01T00:00:{len(list((camp / 'sessions').iterdir())):02}", frames=rows)
+    if branch:
+        trace["branched_from"] = {"session": str(camp / "sessions" / branch), "until": replayed}
+    if save_from:
+        trace["save_from"] = str(camp / "sessions" / save_from)
+    (folder / "trace.json").write_text(json.dumps(trace))
+    if film:
+        (folder / "film").mkdir()
+        with (folder / "film/index.jsonl").open("w") as index:
+            for n, tick in enumerate(range(0, ticks, 5)):
+                Image.new("RGB", (960, 540), (n * 3 % 255, 90, 90)).save(folder / f"film/{n:06}.jpg")
+                index.write(json.dumps({"n": n, "tick": tick, "step": 1}) + "\n")
+    return folder
+
+
+def play(n=12, key="ls-right", ticks=60, stage="play"):
+    return [(f"{key}:{ticks}", ticks, stage)] * n
+
+
+def lose(camp, name, start=0, end=3, approach="rush in", challenge="Rapids", **more):
+    return attempts.add(
+        camp, challenge, "loss", name, start, end, approach=approach, cause="a rock", **more
+    )["attempt"]
+
+
+def test_done_is_refused_and_ending_early_leads_the_report(camp):
+    with pytest.raises(ValueError, match="Play first"):
+        update_notebook(camp, phase="critique")
+    with pytest.raises(ValueError, match="G01 is open"):
+        update_notebook(camp, phase="done")
+    briefing.end_early(camp, "the raft sank")
+    summary = render_campaign(camp)
+    text = (camp / "summary.md").read_text()
+    assert "Stopped early. the raft sank." in summary["headline"]
+    assert text.index("Stopped early") < text.index("How far it got")
+    assert "Still missing: G01" in text
+    # Taking it up again clears the notice.
+    update_notebook(camp, phase="deep-explore")
+    assert "stopped" not in state.load(camp, "campaign", {})
+
+
+def test_goals_need_live_evidence_in_order(camp):
+    record(camp, "one", play())
+    record(camp, "two", play(4), replayed=3, branch="one")
+    with pytest.raises(ValueError, match="--at"):
+        goals.close(camp, "G01", "reached")
+    with pytest.raises(ValueError, match="replayed"):
+        goals.close(camp, "G01", "reached", at=["two:2"])
+    with pytest.raises(ValueError, match="No recorded session"):
+        goals.close(camp, "G01", "reached", at=["../one:2"])
+    with pytest.raises(ValueError, match="Close G01 first"):
+        goals.close(camp, "G02", "reached", at=["one:5"])
+    with pytest.raises(ValueError, match="end-early"):
+        goals.close(camp, "G01", "not-applicable", reason="can't be bothered")
+    goals.close(camp, "G01", "reached", at=["one:4"])
+    with pytest.raises(ValueError, match="later moment"):
+        goals.close(camp, "G02", "reached", at=["one:4"])
+    goals.close(camp, "G02", "reached", at=["one:9"])
+    with pytest.raises(ValueError, match="failure first"):
+        goals.close(camp, "G04", "reached", at=["one:9"])
+    with pytest.raises(ValueError, match="two different"):
+        goals.close(camp, "G05", "reached", at=["one:9"])
+    with pytest.raises(ValueError, match="save-from"):
+        goals.close(camp, "G06", "reached", at=["one:9"])
+    record(camp, "three", play(3), save_from="one")
+    goals.close(camp, "G06", "reached", at=["three:1"])
+
+
+def test_blocked_needs_real_and_different_losses(camp):
+    record(camp, "a", play(9))
+    record(camp, "b", play(3, "ls-left"))
+    for start in (0, 3):
+        lose(camp, "a", start, start + 3)
+    with pytest.raises(ValueError, match="Recorded losses: 2"):
+        goals.close(camp, "G03", "blocked", reason="the rapids", challenge="rapids")
+    lose(camp, "a", 6, 9, approach="wait first")
+    with pytest.raises(ValueError, match="two different ways"):
+        goals.close(camp, "G03", "blocked", reason="the rapids", challenge="rapids")
+    lose(camp, "b", approach="hug the bank")
+    closed = goals.close(camp, "G03", "blocked", reason="the rapids", challenge="rapids")["goal"]
+    assert closed["attempts"] == ["A01", "A02", "A03", "A04"]
+    with pytest.raises(ValueError, match="Reopen it first"):
+        attempts.remove(camp, "A02", "miscounted")
+
+
+def test_attempts_reject_slices_and_count_time_themselves(camp):
+    record(camp, "a", play(8))
+    with pytest.raises(ValueError, match="Too short"):
+        lose(camp, "a", 0, 1)
+    first = lose(camp, "a", 0, 4, variant={"Character": "Otto"}, hits=2)
+    assert first["seconds"] == 4 and first["variant"] == {"character": "Otto"}
+    with pytest.raises(ValueError, match="Overlaps A01"):
+        lose(camp, "a", 3, 6)
+    lose(camp, "a", 4, 6)
+    part = attempts.assess(camp, "rapids")[0]
+    assert part["verdict"] == "Not assessed (2 of 3 tries)" and part["causes"] == {"a rock": 2}
+
+
+def test_a_replay_into_the_middle_is_assisted(camp):
+    record(camp, "a", play(8))
+    lose(camp, "a", 2, 8)
+    record(camp, "mid", play(9), replayed=5, branch="a")
+    record(camp, "entry", play(6), replayed=2, branch="a")
+    # Saying it began at the start doesn't help when the recording shows otherwise.
+    assert lose(camp, "mid", 5, 9, from_start=True)["assisted"]
+    assert not lose(camp, "entry", 2, 6, from_start=True)["assisted"]
+    record(camp, "unsaid", play(6), replayed=2, branch="a")
+    assert lose(camp, "unsaid", 2, 6)["assisted"]
+    part = attempts.assess(camp)[0]
+    assert part["finished"] == 2 and part["assisted"] == 2
+
+
+def finding(camp, **more):
+    data = {"title": "Hat floats", "category": "graphics", "severity": "major", "summary": "It hovers."}
+    return add_finding(camp, **{**data, "session": "a", "frames": [3], **more})["finding"]
+
+
+def test_findings_start_unconfirmed_and_balance_needs_tries(camp):
+    record(camp, "a", play(9))
+    with pytest.raises(ValueError, match="for a person"):
+        finding(camp, category="fun")
+    with pytest.raises(ValueError, match="for a person"):
+        finding(camp, severity="preserve")
+    with pytest.raises(ValueError, match="Cite live play"):
+        finding(camp, session="", frames=None)
+    with pytest.raises(ValueError, match="--claim"):
+        finding(camp, category="balance")
+    with pytest.raises(ValueError, match="no tries recorded"):
+        finding(camp, category="balance", claim="difficulty", challenge="Rapids")
+    finding(camp, category="balance", claim="structure")
+    for start in (0, 3, 6):
+        lose(camp, "a", start, start + 3)
+    finding(camp, category="balance", claim="difficulty", challenge="Rapids")
+    row = finding(camp, status="confirmed")
+    assert row["status"] == "hypothesis"
+    with pytest.raises(ValueError, match="second agent"):
+        update_finding(camp, row["id"], status="confirmed")
+
+
+def submit(camp, item, verdict, relation="other-model", **more):
+    return verdicts.submit(
+        camp, item, verdict, reviewer="Neon", relation=relation, checked="frame 3", reason="I looked", **more
+    )
+
+
+def test_reviewer_sets_severity_and_edits_need_a_new_review(camp):
+    record(camp, "a", play())
+    goals.close(camp, "G01", "reached", at=["a:4"])
+    finding(camp)
+    made = verdicts.packet(camp)
+    assert made["items"] == ["F01", "G01"]
+    text = (camp / "reviews/packet-01.md").read_text()
+    assert "Hat floats" in text and "../sessions/a/screens/003.jpg" in text
+    assert "called this major" not in text and "author_severity" not in text
+
+    own = submit(camp, "F01", "upheld", "self", severity="major")
+    assert own["item"]["status"] == "hypothesis" and "F01" in own["waiting"]
+    with pytest.raises(ValueError, match="--severity"):
+        submit(camp, "F01", "upheld")
+    submit(camp, "F01", "overstated", severity="minor")
+    row = state.load(camp, "findings", [])[0]
+    assert (row["status"], row["severity"], row["author_severity"]) == ("confirmed", "minor", "major")
+
+    update_finding(camp, "F01", player_impact="Looks odd.")
+    assert state.load(camp, "findings", [])[0]["status"] == "confirmed"
+    update_finding(camp, "F01", summary="It hovers and spins.")
+    assert state.load(camp, "findings", [])[0]["status"] == "hypothesis"
+    submit(camp, "F01", "unclear")
+    assert [i["id"] for i in verdicts.waiting(camp)] == ["F01", "G01"]
+    submit(camp, "F01", "refuted")
+    refused = submit(camp, "G01", "refuted")
+    assert refused["item"]["status"] == "open" and refused["waiting"] == []
+    render_campaign(camp)
+    assert "Thrown out in review" in (camp / "summary.md").read_text()
+
+
+def test_script_is_closed_while_blind_then_read_in_order(camp):
+    with pytest.raises(ValueError, match="stays closed"):
+        story.extract(camp)
+    record(camp, "a", play())
+    goals.close(camp, "G01", "reached", at=["a:4"])
+    update_notebook(camp, phase="critique")
+    result = story.extract(camp)
+    rows = state.load(camp, "script", {})["rows"]
+    lines = [r["text"] for r in rows if r["kind"] == "line"]
+    assert lines == [
+        "The river took my hat, and I would like it back.",
+        "Press [E] to climb aboard the raft.",
+        "Row ${count} more strokes to shore.",
+    ]
+    assert [r["text"] for r in rows if r["kind"] == "label"] == ["Otto", "Haymaker"]
+    assert result["flagged"][0]["flags"] == ["keyboard or mouse prompt"]
+    assert rows[1]["path"] == "src/talk.ts" and rows[1]["line"] == 3
+
+    assert len(story.read(camp)["lines"]) == 3
+    assert story.missing(camp)
+    with pytest.raises(ValueError, match="--note"):
+        story.read(camp)
+    assert story.read(camp, note="Line 2 names a keyboard key.")["done"]
+    assert not story.missing(camp)
+    story.saw(camp, rows[1]["id"], "a", 5)
+    again = story.extract(camp)
+    assert (again["read"], again["seen_in_play"]) == (3, 1)
+    text_only = finding(camp, session="", frames=None, lines=["t0003"])
+    assert text_only["lines"] == ["T0003"] and not text_only["seen_in_play"]
+
+
+def test_looking_at_motion_takes_a_strip(camp):
+    record(camp, "a", play())
+    with pytest.raises(ValueError, match="film strip"):
+        craft.look(camp, "motion", "Smooth enough", at=["a:3"])
+    with pytest.raises(ValueError, match="Every game"):
+        craft.look(camp, "menus", "None here", absent=True)
+    with pytest.raises(ValueError, match="--at"):
+        craft.look(camp, "hud", "Fine")
+    left = craft.look(camp, "hud", "Hearts readable on the sky", at=["a:3"])["remaining"]
+    assert "hud" not in left and "endings" in left
+
+
+@needs_ffmpeg
+def test_moments_are_clips_that_people_answer(camp, tmp_path, capsys):
+    record(camp, "a", play(5), film=True)
+    record(camp, "long", play(3, ticks=1200))
+    with pytest.raises(ValueError, match="under 45s"):
+        moments.add(camp, "Drift", "tedium", "long", 0, 3, why="It drags", question="Too long?")
+    row = moments.add(camp, "Splash", "delight", "a", 1, 3, why="Big wave", question="Fun?")["moment"]
+    assert (camp / row["clip"]).stat().st_size > 1000 and row["seconds"] == 2
+    render_campaign(camp)
+    page = (camp / "index.html").read_text()
+    assert 'src="moments/M01.mp4"' in page and "media-src 'self' file:" in page
+    assert "Nobody has judged this yet" in page
+    answers = {"campaign": state.load(camp, "campaign", {})["created"], "by": "Sam"}
+    answers["answers"] = [{"id": "M01", "verdict": "dull", "comment": "Seen it"}]
+    file = tmp_path / "answers.json"
+    file.write_text(json.dumps(answers))
+    assert cli.main(["campaign", "moment", str(camp), "import", str(file)]) == 0
+    render_campaign(camp)
+    assert "Sam: dull. “Seen it”" in (camp / "summary.md").read_text()
+    file.write_text(json.dumps({**answers, "campaign": "other"}))
+    with pytest.raises(ValueError, match="different campaign"):
+        moments.load_answers(camp, file)
+
+
+def test_replayed_play_is_not_counted_twice(camp):
+    record(camp, "a", [*play(2, stage="menu"), *play(4)])
+    record(camp, "b", play(5, "b"), replayed=4, branch="a")
+    coverage = compute_coverage(camp)
+    assert coverage["total_play_seconds"] == 7 and coverage["total_steps"] == 7
+    assert coverage["seconds_by_stage"] == {"play": 5.0, "menu": 2.0}
+
+
+def test_next_tells_a_newcomer_how_to_go_on(camp):
+    assert "Start a session" in briefing.next_step(camp)["next"]
+    folder = record(camp, "a", play())
+    step = briefing.next_step(camp)
+    assert step["last_session"]["continue_with"].endswith(str(folder))
+    assert step["last_session"]["frame"] == 12
+
+
+@needs_ffmpeg
+def test_a_whole_campaign_can_finish(camp):
+    a = record(camp, "a", play(20), film=True)
+    record(camp, "b", play(4), save_from="a")
+    goals.close(camp, "G01", "reached", at=["a:2"])
+    goals.close(camp, "G02", "reached", at=["a:8"])
+    goals.close(camp, "G03", "reached", at=["a:16"])
+    lose(camp, "a", 0, 4)
+    goals.close(camp, "G04", "reached", at=["a:6"])
+    goals.close(camp, "G05", "not-applicable", reason="There is one raft")
+    goals.close(camp, "G06", "reached", at=["b:1"])
+    for text in ("Beat the rapids", "Find the hat"):
+        extra = goals.add(camp, text)["goal"]["id"]
+        goals.close(camp, extra, "reached", at=["a:17"])
+    update_notebook(camp, phase="critique")
+    (camp / "evidence/strip-1.png").write_bytes((a / "screens/001.jpg").read_bytes())
+    for surface in craft.SURFACES:
+        craft.look(camp, surface, "Looked closely", at=["a:3"], images=["evidence/strip-1.png"])
+    story.extract(camp)
+    story.stop(camp, "enough for a test")
+    moments.add(camp, "Splash", "unsure", "a", 1, 3, why="Big wave", question="Fun?")
+    finding(camp)
+    assert briefing.gate(camp)["missing"][0].startswith("A second agent still has to review F01")
+    for item in verdicts.packet(camp)["items"]:
+        submit(camp, item, "upheld", severity="minor" if item == "F01" else None)
+    assert briefing.gate(camp)["done"]
+    update_notebook(camp, phase="done")
+    assert render_campaign(camp)["headline"] == "Finished. Claims checked by Neon."
+
+
+def _add_goals(folder, who):
+    for i in range(12):
+        goals.add(folder, f"Goal {who} {i}")
+
+
+def test_two_agents_can_write_at_once(camp):
+    workers = [multiprocessing.Process(target=_add_goals, args=(camp, n)) for n in range(4)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    rows = state.load(camp, "goals", [])
+    assert len(rows) == 6 + 48 and len({r["id"] for r in rows}) == 54
+
+
+def test_every_new_command_is_reachable_over_mcp(camp):
+    def call(*words):
+        message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
+        message["params"] = {"name": "campaign_command", "arguments": {"args": list(words)}}
+        result = handle_message(message)["result"]
+        return result["isError"], json.loads(result["content"][0]["text"])
+
+    failed, data = call("goal", str(camp), "add", "Find the hat")
+    assert not failed and data["goal"]["id"] == "G07"
+    # Bad words come back as an error. The server has to survive them.
+    assert call("goal", str(camp), "close", "G07", "maybe")[0]
+    assert call("--help")[0]

@@ -27,6 +27,8 @@ from playtester.live import (
     start_session,
     status_session,
     stop_session,
+    strip_session,
+    watch_session,
 )
 from playtester.mcp_server import handle_message
 from playtester.proxy import CONSOLE
@@ -158,6 +160,9 @@ def test_campaign_notebook_findings_coverage_and_reports(tmp_path):
     info = init_campaign(repo, camp, goal="Find visual and balance flaws")
     assert info["ok"] and info["game"] == "compass"
     assert (camp / "campaign.json").is_file()
+    # Campaigns started before format 2 keep their own rules and still render.
+    old = json.loads((camp / "campaign.json").read_text())
+    (camp / "campaign.json").write_text(json.dumps({**old, "format": 1}))
 
     nb = update_notebook(
         camp,
@@ -289,6 +294,13 @@ def test_live_session_act_burst_probe_branch_and_campaign_report(tmp_path):
         assert act1["pad_opened"] is True
         assert act1["strip"] and Path(act1["strip"]).is_file()
 
+        # The white square crosses this box, so the long move stops short and the next is dropped.
+        watch_session(s1, ["square=640,235,700,305@0.5"])
+        held = act_session(s1, ["ls-right:200", "a:8:15"], stage="play")
+        assert held["watch_event"]["name"] == "square" and held["dropped_commands"] == ["a:8:15"]
+        assert int(held["input"].split(":")[1]) < 150
+        watch_session(s1, clear=True)
+
         # Probe button B to transition into room 2.
         probed = probe_session(s1, controls=["b", "x"], hold=8, rest=12, stop_on_change=True)
         assert probed["ok"] and probed["transitioned_control"] == "b"
@@ -321,16 +333,23 @@ def test_live_session_act_burst_probe_branch_and_campaign_report(tmp_path):
         stop_session(s2)
 
     cov = compute_coverage(camp)
+    # The strip shows what happened between the frozen screens.
+    strip = strip_session(s1, 0, 2)
+    assert Path(strip["strip"]).is_file() and (s1 / "film.mp4").is_file()
+    assert started2["branch_drift"] is None
+
     assert cov["sessions_total"] == 2
+    # Session 2 replayed one move of session 1. Only its own move counts.
+    assert cov["total_steps"] == trace1["frames"][-1]["id"] + 1
     assert cov["sessions_complete"] == 2
     assert cov["unique_screens"] >= 4  # Room 0, Room 1, Room 2, Room 3!
     assert {"a", "b", "x", "ls-right"} <= set(cov["controls_tried"])
 
     add_finding(
         camp,
-        title="Room 3 reachable via branch replay",
-        category="fun",
-        severity="preserve",
+        title="Room 3 looks like room 1",
+        category="graphics",
+        severity="polish",
         summary="Branching from frame #1 cleanly tested alternate room 3.",
         session="branch-room3",
         frames=[2],
@@ -338,4 +357,4 @@ def test_live_session_act_burst_probe_branch_and_campaign_report(tmp_path):
     rep = render_campaign(camp)
     assert Path(rep["summary_md"]).is_file()
     assert Path(rep["index_html"]).is_file()
-    assert "branch-room3" in Path(rep["summary_md"]).read_text()
+    assert "branch-room3" in Path(rep["index_html"]).read_text()

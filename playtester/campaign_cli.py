@@ -1,0 +1,216 @@
+"""Command line for the parts of a campaign that keep the player playing and the report honest."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from . import attempts, briefing, craft, goals, moments, state, story, verdicts
+
+COMMANDS = {
+    "next", "gate", "end-early", "goal", "attempt", "look", "story", "review", "moment",
+}  # fmt: skip
+AT = "Where it shows, as session:frame (repeatable)"
+
+
+def _pairs(items) -> dict[str, str]:
+    out = {}
+    for item in items or ():
+        name, sep, value = item.partition("=")
+        if not sep or not name.strip() or not value.strip():
+            raise ValueError(f"Use name=value, got {item!r}")
+        out[name] = value
+    return out
+
+
+def add_parsers(subs):
+    p = subs.add_parser("next", help="Where the campaign stands and what to do next")
+    p.add_argument("campaign", type=Path)
+
+    p = subs.add_parser("gate", help="List what still stops the campaign from being done")
+    p.add_argument("campaign", type=Path)
+
+    p = subs.add_parser("end-early", help="Stop without finishing. The report leads with the reason")
+    p.add_argument("campaign", type=Path)
+    p.add_argument("--reason", required=True)
+
+    p = subs.add_parser("goal", help="Add, close or list goals")
+    p.add_argument("campaign", type=Path)
+    acts = p.add_subparsers(dest="action", required=True)
+    acts.add_parser("list")
+    a = acts.add_parser("add", help="Add a goal specific to this game")
+    a.add_argument("text")
+    a = acts.add_parser("close", help="Mark a goal reached, not-applicable or blocked")
+    a.add_argument("goal")
+    a.add_argument("status", choices=goals.CLOSED)
+    a.add_argument("--at", action="append", help=AT)
+    a.add_argument("--reason", default="")
+    a.add_argument("--challenge", default="", help="For blocked: the challenge the losses are under")
+    a = acts.add_parser("reopen")
+    a.add_argument("goal")
+
+    p = subs.add_parser("attempt", help="Record tries at a challenge")
+    p.add_argument("campaign", type=Path)
+    acts = p.add_subparsers(dest="action", required=True)
+    acts.add_parser("list", help="Results per challenge and per variant")
+    a = acts.add_parser("add")
+    a.add_argument("challenge", help="Its name on screen, such as '1-1 Grand Theft Hammock'")
+    a.add_argument("--outcome", required=True, choices=attempts.OUTCOMES)
+    a.add_argument("--session", required=True)
+    a.add_argument("--from", dest="start", type=int, required=True, help="Frame before the first move")
+    a.add_argument("--to", dest="end", type=int, required=True, help="Frame that shows how it ended")
+    a.add_argument("--approach", required=True, help="How it was played, in a few words")
+    a.add_argument("--variant", action="append", help="Such as character=Barb (repeatable)")
+    a.add_argument("--cause", default="", help="For a loss: what caused it")
+    a.add_argument("--hits", type=int, help="Hits taken, if you counted them")
+    a.add_argument("--score", type=float, help="Score, distance or place, if the game gives one")
+    a.add_argument(
+        "--from-start",
+        action="store_true",
+        help="In a branched session: the replay ended at the very start of this challenge",
+    )
+    a = acts.add_parser("remove", help="Take back a wrongly recorded attempt")
+    a.add_argument("attempt")
+    a.add_argument("--reason", required=True)
+
+    p = subs.add_parser("look", help="Record what a close look at one part of the game showed")
+    p.add_argument("campaign", type=Path)
+    p.add_argument("surface", choices=list(craft.SURFACES))
+    p.add_argument("--note", required=True, help="What you saw, good or bad")
+    p.add_argument("--at", action="append", help=AT)
+    p.add_argument("--image", action="append", help="Strip, sheet or crop you judged from (repeatable)")
+    p.add_argument("--absent", action="store_true", help="This game doesn't have it")
+
+    p = subs.add_parser("story", help="Read the game's text in order")
+    p.add_argument("campaign", type=Path)
+    acts = p.add_subparsers(dest="action", required=True)
+    acts.add_parser("extract", help="Number the player-facing text into script.md")
+    acts.add_parser("status")
+    a = acts.add_parser("read", help="Next unread lines")
+    a.add_argument("--note", default="", help="What the previous batch showed")
+    a.add_argument("--path", help="Only files starting with this path")
+    a = acts.add_parser("saw", help="Mark a line as seen on screen")
+    a.add_argument("line")
+    a.add_argument("--session", required=True)
+    a.add_argument("--frame", type=int, required=True)
+    a = acts.add_parser("stop", help="Leave the rest unread")
+    a.add_argument("--reason", required=True)
+
+    p = subs.add_parser("review", help="Have a second agent check the claims")
+    p.add_argument("campaign", type=Path)
+    acts = p.add_subparsers(dest="action", required=True)
+    acts.add_parser("packet", help="Write what the reviewer needs")
+    a = acts.add_parser("submit", help="Record one verdict")
+    a.add_argument("item", help="A finding or goal, such as F01 or G03")
+    a.add_argument("--reviewer", required=True)
+    a.add_argument("--relation", required=True, choices=verdicts.RELATIONS)
+    a.add_argument("--verdict", required=True, choices=verdicts.VERDICTS)
+    a.add_argument("--severity", choices=list(verdicts.SEVERITY_GUIDE))
+    a.add_argument("--checked", required=True)
+    a.add_argument("--reason", required=True)
+
+    p = subs.add_parser("moment", help="Pick film for a person to judge")
+    p.add_argument("campaign", type=Path)
+    acts = p.add_subparsers(dest="action", required=True)
+    acts.add_parser("list")
+    a = acts.add_parser("add", help="Cut a clip")
+    a.add_argument("title")
+    a.add_argument("--guess", required=True, choices=moments.GUESSES)
+    a.add_argument("--session", required=True)
+    a.add_argument("--from", dest="start", type=int, required=True)
+    a.add_argument("--to", dest="end", type=int, required=True)
+    a.add_argument("--why", required=True)
+    a.add_argument("--question", required=True)
+    a = acts.add_parser("answer", help="Store a person's answer")
+    a.add_argument("moment")
+    a.add_argument("verdict", choices=moments.ANSWERS)
+    a.add_argument("--by", required=True)
+    a.add_argument("--comment", default="")
+    a = acts.add_parser("import", help="Read an answers file saved from the report")
+    a.add_argument("file", type=Path)
+
+
+def run(args) -> dict:
+    camp, command = args.campaign.resolve(), args.camp_cmd
+    action = getattr(args, "action", None)
+    if command == "next":
+        return briefing.next_step(camp)
+    if command == "gate":
+        return briefing.gate(camp)
+    if command == "end-early":
+        return briefing.end_early(camp, args.reason)
+    if command == "goal":
+        if action == "add":
+            return goals.add(camp, args.text)
+        if action == "close":
+            return goals.close(
+                camp, args.goal, args.status, at=args.at, reason=args.reason, challenge=args.challenge
+            )
+        if action == "reopen":
+            return goals.close(camp, args.goal, "open")
+        return {"ok": True, "goals": state.load(camp, "goals", [])}
+    if command == "attempt":
+        if action == "add":
+            return attempts.add(
+                camp,
+                args.challenge,
+                args.outcome,
+                args.session,
+                args.start,
+                args.end,
+                approach=args.approach,
+                variant=_pairs(args.variant),
+                cause=args.cause,
+                hits=args.hits,
+                score=args.score,
+                from_start=args.from_start,
+            )
+        if action == "remove":
+            return attempts.remove(camp, args.attempt, args.reason)
+        return {
+            "ok": True,
+            "attempts": state.load(camp, "attempts", []),
+            "assessment": attempts.assess(camp),
+        }
+    if command == "look":
+        return craft.look(
+            camp, args.surface, args.note, at=args.at, images=args.image, absent=args.absent
+        )
+    if command == "story":
+        if action == "extract":
+            return story.extract(camp)
+        if action == "read":
+            return story.read(camp, note=args.note, path=args.path)
+        if action == "saw":
+            return story.saw(camp, args.line, args.session, args.frame)
+        if action == "stop":
+            return story.stop(camp, args.reason)
+        return {"ok": True, **story.status(camp)}
+    if command == "review":
+        if action == "packet":
+            return verdicts.packet(camp)
+        return verdicts.submit(
+            camp,
+            args.item,
+            args.verdict,
+            reviewer=args.reviewer,
+            relation=args.relation,
+            checked=args.checked,
+            reason=args.reason,
+            severity=args.severity,
+        )
+    if action == "add":
+        return moments.add(
+            camp,
+            args.title,
+            args.guess,
+            args.session,
+            args.start,
+            args.end,
+            why=args.why,
+            question=args.question,
+        )
+    if action == "answer":
+        return moments.answer(camp, args.moment, args.verdict, by=args.by, comment=args.comment)
+    if action == "import":
+        return moments.load_answers(camp, args.file)
+    return {"ok": True, "moments": state.load(camp, "moments", [])}

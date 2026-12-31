@@ -10,10 +10,12 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from playtester import campaign_cli
 from playtester.anchors import rule_id, snapshot_rules, teach
 from playtester.audit import evaluate
 from playtester.campaign import (
     CATEGORIES,
+    CLAIMS,
     PHASES,
     SEVERITIES,
     STATUSES,
@@ -37,6 +39,8 @@ from playtester.live import (
     start_session,
     status_session,
     stop_session,
+    strip_session,
+    watch_session,
 )
 from playtester.mcp_server import main as run_mcp_server
 from playtester.report import index, pair_page, render
@@ -237,6 +241,20 @@ def parser():
     lstop = live_subs.add_parser("stop", help="Cleanly stop a live session, save FPS stats, and render report.html")
     lstop.add_argument("session", type=Path)
 
+    lw = live_subs.add_parser(
+        "watch", help="End an action early when a HUD box changes, such as health"
+    )
+    lw.add_argument("session", type=Path)
+    lw.add_argument("boxes", nargs="*", help="name=left,top,right,bottom[@changed fraction]")
+    lw.add_argument("--clear", action="store_true", help="Remove the current boxes first")
+
+    lsp = live_subs.add_parser("strip", help="Lay film between two frames out on one PNG")
+    lsp.add_argument("session", type=Path)
+    lsp.add_argument("--from", dest="start", type=int, required=True)
+    lsp.add_argument("--to", dest="end", type=int, required=True)
+    lsp.add_argument("--count", type=int, default=9, help="Pictures, up to 24")
+    lsp.add_argument("--out", type=Path)
+
     lsh = live_subs.add_parser("sheet", help="Build a numbered contact sheet PNG from a session")
     lsh.add_argument("session", type=Path)
     lsh.add_argument("--frames", type=int, nargs="+", help="Specific frame IDs to include")
@@ -291,6 +309,9 @@ def parser():
     cfa.add_argument("--evidence", nargs="+")
     cfa.add_argument("--repro", nargs="+")
     cfa.add_argument("--source", default="")
+    cfa.add_argument("--claim", default="", choices=["", *CLAIMS], help="For balance findings")
+    cfa.add_argument("--challenge", default="", help="For balance: the challenge it is about")
+    cfa.add_argument("--lines", nargs="+", help="Script lines it is about, such as T0012")
 
     cfu = cf_subs.add_parser("update", help="Update an existing finding (e.g. confirm or drop a hypothesis)")
     cfu.add_argument("finding_id")
@@ -310,6 +331,8 @@ def parser():
     cfl.add_argument("--category", choices=CATEGORIES)
     cfl.add_argument("--severity", choices=SEVERITIES)
     cfl.add_argument("--status", choices=STATUSES)
+
+    campaign_cli.add_parsers(camp_subs)
 
     cr = camp_subs.add_parser("report", help="Render summary.md and interactive offline index.html for a campaign")
     cr.add_argument("campaign", type=Path)
@@ -650,6 +673,14 @@ def run_live_cmd(args):
         print(json.dumps(status_session(args.session), indent=2, ensure_ascii=False))
     elif cmd == "stop":
         print(json.dumps(stop_session(args.session), indent=2, ensure_ascii=False))
+    elif cmd == "watch":
+        res = watch_session(args.session, args.boxes, clear=args.clear)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif cmd == "strip":
+        res = strip_session(
+            args.session, args.start, args.end, count=args.count, out_path=args.out
+        )
+        print(json.dumps(res, indent=2, ensure_ascii=False))
     elif cmd == "sheet":
         res = sheet_session(
             args.session,
@@ -672,7 +703,9 @@ def run_live_cmd(args):
 
 def run_campaign_cmd(args):
     cmd = args.camp_cmd
-    if cmd == "init":
+    if cmd in campaign_cli.COMMANDS:
+        print(json.dumps(campaign_cli.run(args), indent=2, ensure_ascii=False))
+    elif cmd == "init":
         target = args.repo if getattr(args, "repo", None) else args.target
         build_now = args.build
         if args.out:
@@ -733,6 +766,9 @@ def run_campaign_cmd(args):
                 evidence_files=args.evidence,
                 repro_inputs=args.repro,
                 source_ref=args.source,
+                claim=args.claim,
+                challenge=args.challenge,
+                lines=args.lines,
             )
             print(json.dumps(res, indent=2, ensure_ascii=False))
         elif fcmd == "update":

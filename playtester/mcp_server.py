@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
 
+from . import campaign_cli
 from .campaign import (
     CATEGORIES,
     PHASES,
@@ -27,6 +29,8 @@ from .live import (
     start_session,
     status_session,
     stop_session,
+    strip_session,
+    watch_session,
 )
 
 SERVER_INFO = {"name": "couchmix-playtest", "version": "1.0.0"}
@@ -103,6 +107,9 @@ TOOLS = [
                 "evidence_files": {"type": "array", "items": {"type": "string"}},
                 "repro_inputs": {"type": "array", "items": {"type": "string"}},
                 "source_ref": {"type": "string"},
+                "claim": {"type": "string", "enum": ["", "difficulty", "structure"]},
+                "challenge": {"type": "string"},
+                "lines": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["campaign", "title", "category", "severity", "summary"],
         },
@@ -212,6 +219,47 @@ TOOLS = [
         },
     },
     {
+        "name": "live_watch",
+        "description": "Mark HUD boxes (name=left,top,right,bottom) such as health. An action ends early when one changes.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "boxes": {"type": "array", "items": {"type": "string"}},
+                "clear": {"type": "boolean"},
+            },
+            "required": ["session"],
+        },
+    },
+    {
+        "name": "live_strip",
+        "description": "Lay the session's film between two frames out on one PNG, to judge motion, clipping and effects.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "from": {"type": "integer"},
+                "to": {"type": "integer"},
+                "count": {"type": "integer"},
+                "out_path": {"type": "string"},
+            },
+            "required": ["session", "from", "to"],
+        },
+    },
+    {
+        "name": "campaign_command",
+        "description": (
+            "Run any other campaign command with its command-line arguments: next, gate, end-early, "
+            "goal, attempt, look, story, review, moment. Example: "
+            '["goal", "/path/to/campaign", "close", "G01", "reached", "--at", "cold-start:18"]'
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"args": {"type": "array", "items": {"type": "string"}}},
+            "required": ["args"],
+        },
+    },
+    {
         "name": "live_stop",
         "description": "Cleanly stop a live Couchmix session, capture wlproxy FPS stats, save snapshot, and render report.html.",
         "inputSchema": {
@@ -250,6 +298,21 @@ TOOLS = [
         },
     },
 ]
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # The default exits the process, which would take the whole server down.
+        raise ValueError(message)
+
+    def exit(self, status=0, message=None):
+        raise ValueError(message or self.format_help())
+
+
+def _campaign_arguments(words: list[str]):
+    parser = _Parser(prog="campaign")
+    campaign_cli.add_parsers(parser.add_subparsers(dest="camp_cmd", required=True))
+    return parser.parse_args(words)
 
 
 def dispatch_tool(name: str, args: dict) -> dict:
@@ -292,6 +355,9 @@ def dispatch_tool(name: str, args: dict) -> dict:
             evidence_files=args.get("evidence_files"),
             repro_inputs=args.get("repro_inputs"),
             source_ref=args.get("source_ref", ""),
+            claim=args.get("claim", ""),
+            challenge=args.get("challenge", ""),
+            lines=args.get("lines"),
         )
     if name == "campaign_finding_update":
         return update_finding(
@@ -351,6 +417,20 @@ def dispatch_tool(name: str, args: dict) -> dict:
         )
     if name == "live_status":
         return status_session(Path(args["session"]))
+    if name == "live_watch":
+        return watch_session(
+            Path(args["session"]), args.get("boxes"), clear=bool(args.get("clear", False))
+        )
+    if name == "live_strip":
+        return strip_session(
+            Path(args["session"]),
+            int(args["from"]),
+            int(args["to"]),
+            count=int(args.get("count", 9)),
+            out_path=Path(args["out_path"]) if args.get("out_path") else None,
+        )
+    if name == "campaign_command":
+        return campaign_cli.run(_campaign_arguments(args["args"]))
     if name == "live_stop":
         return stop_session(Path(args["session"]))
     if name == "live_sheet":
