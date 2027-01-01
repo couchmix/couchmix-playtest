@@ -88,6 +88,10 @@ def lose(camp, name, start=0, end=3, approach="rush in", challenge="Rapids", **m
     )["attempt"]
 
 
+def win(camp, name, start, end, **more):
+    return attempts.add(camp, more.pop("challenge"), "win", name, start, end, approach="swim", **more)["attempt"]
+
+
 def test_done_is_refused_and_ending_early_leads_the_report(camp):
     with pytest.raises(ValueError, match="Play first"):
         update_notebook(camp, phase="critique")
@@ -150,7 +154,7 @@ def test_blocked_needs_real_and_different_losses(camp):
 
 def test_attempts_reject_slices_and_count_time_themselves(camp):
     record(camp, "a", play(8))
-    with pytest.raises(ValueError, match="Too short"):
+    with pytest.raises(ValueError, match="Too short to be a real try"):
         lose(camp, "a", 0, 1)
     first = lose(camp, "a", 0, 4, variant={"Character": "Otto"}, hits=2)
     assert first["seconds"] == 4 and first["variant"] == {"character": "Otto"}
@@ -169,6 +173,36 @@ def test_a_bonus_room_inside_a_level_is_its_own_try(camp):
     for start, end, challenge in ((1, 8, "1-2"), (0, 9, "Other"), (2, 5, "Other"), (7, 11, "Other")):
         with pytest.raises(ValueError, match="Overlaps"):
             lose(camp, "a", start, end, challenge=challenge)
+
+
+def test_a_level_cannot_borrow_its_bonus_rooms(camp):
+    moves = [("ls-right", 60, "play"), *[("a", 60, "play")] * 3, ("ls-right", 60, "play")]
+    record(camp, "a", moves)
+    room = win(camp, "a", 1, 4, challenge="Bonus")
+    outer = lose(camp, "a", 0, 5)
+    assert (outer["moves"], outer["seconds"]) == (2, 5)
+    record(camp, "b", [("ls-right", 60, "play"), *[("b", 60, "play")] * 3, ("ls-right", 60, "play")])
+    other = lose(camp, "b", 0, 5)
+    win(camp, "b", 1, 4, challenge="Bonus")
+    rows = {r["id"]: r for r in state.load(camp, "attempts", [])}
+    assert rows[outer["id"]]["inputs_sha256"] == rows[other["id"]]["inputs_sha256"] != room["inputs_sha256"]
+    # Nothing of its own is left, whichever of the two was recorded first.
+    record(camp, "c", [("wait", 1, "play"), *[("a", 60, "play")] * 3, ("wait", 1, "play")])
+    win(camp, "c", 1, 4, challenge="Bonus")
+    with pytest.raises(ValueError, match="Inside Rapids"):
+        lose(camp, "c", 0, 5)
+    record(camp, "d", [("wait", 1, "play"), *[("a", 60, "play")] * 3, ("wait", 1, "play")])
+    lose(camp, "d", 0, 5)
+    with pytest.raises(ValueError, match="Inside Rapids"):
+        win(camp, "d", 1, 4, challenge="Bonus")
+
+
+def test_a_bonus_room_can_be_tried_again_from_its_door(camp):
+    record(camp, "a", play(12))
+    lose(camp, "a", 0, 12)
+    win(camp, "a", 4, 8, challenge="Bonus")
+    record(camp, "b", play(12), replayed=4, branch="a")
+    assert not win(camp, "b", 4, 8, challenge="Bonus", from_start=True)["assisted"]
 
 
 def test_a_replay_into_the_middle_is_assisted(camp):
@@ -290,6 +324,11 @@ def test_naming_the_frames_later_links_their_pictures(camp):
     assert row["evidence_files"] == ["sessions/a/screens/005.jpg"]
     with pytest.raises(ValueError, match="isn't attached"):
         update_finding(camp, "F01", drop_evidence=["sessions/a/screens/004.jpg"])
+    full = str(camp / "sessions/a/screens/005.jpg")
+    arguments = {"campaign": str(camp), "finding_id": "F01", "drop_evidence": [full]}
+    call = {"name": "campaign_finding_update", "arguments": arguments}
+    reply = handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call})
+    assert not reply["result"]["isError"] and state.load(camp, "findings", [])[0]["evidence_files"] == []
 
 
 def test_an_unclear_finding_can_be_refiled(camp):
@@ -322,13 +361,22 @@ def test_text_for_players_is_kept_and_text_for_tools_is_not(tmp_path):
     text = "\n".join(f'\tsay("{line}")' for line in kept)
     text += '\n\t_run_error("Couldn\'t save your current run.")\n\tpush_error("The save folder is gone.")\n'
     (tmp_path / "game/main.gd").write_text(text + '\tvar a = "C1273 48 98 27 38 91"\n')
+    (tmp_path / "game/build_menu.gd").write_text('var a = "Pick a hull"\n')
+    spoken = "The river took my hat."
+    (tmp_path / "game/zed.ts").write_text(f"type('{spoken}'.split(' '))\nerrors.push('That name is too long.')\n")
     code = "faults.push('the exit needs more than a jump')\nconst parts = 'heart halt smack tuft scute'.split(' ')\n"
     (tmp_path / "game/pilot.ts").write_text(code)
     (tmp_path / "source/raft.json").write_text('{"prompt": "An isolated 3D model on pure white."}')
     presets = '[preset.0]\nexclude_filter="tests/*,source/*"\n'
     (tmp_path / "export_presets.cfg").write_text(presets)
     rows = story.scan(tmp_path)["rows"]
-    assert [r["text"] for r in rows] == [*kept, "Couldn't save your current run."]
+    assert [r["text"] for r in rows] == [
+        "Pick a hull",
+        *kept,
+        "Couldn't save your current run.",
+        spoken,
+        "That name is too long.",
+    ]
     flagged = [r["text"] for r in rows if any(f.search(r["text"]) for f in story.FLAGS.values())]
     assert flagged == kept[:2]
     assert not story.FLAGS["keyboard or mouse prompt"].search("Press A to jump. Space is big.")

@@ -88,6 +88,83 @@ def test_a_lost_heart_ends_one_move_and_a_gained_one_none(tmp_path):
         film.close()
 
 
+def watched(tmp_path, *specs):
+    """A camera driven by hand, so every picture lands on a chosen tick."""
+    film = Filmer(tmp_path, screen, fps=1)
+    film.pause()
+    film.watches = {w.name: w for w in map(Watch.parse, specs)}
+
+    def move(start, before, pictures):
+        """Pictures are (tick, hearts or image). The last one is the frozen screen."""
+        pictures = [(t, screen(p) if isinstance(p, int) else p) for t, p in pictures]
+        film.trip = None
+        film._streak = {}
+        film._remember(screen(before) if isinstance(before, int) else before, start)
+        for number, (tick, picture) in enumerate(pictures, 1):
+            film._compare(picture, tick, final=number == len(pictures))
+            if film.trip:
+                return film.trip
+        return None
+
+    return film, move
+
+
+HP = "hp=20,20,100,40:darker"
+
+
+def test_a_blink_while_resting_does_not_hide_the_next_loss(tmp_path):
+    film, move = watched(tmp_path, HP)
+    assert move(0, 3, [(5, 2), (10, 2)])["tick"] == 10
+    # Hearts blink off on the last resting picture, and once more right after the rest.
+    assert move(10, 2, [(45, 2), (50, 0), (56, 0), (60, 2), (65, 2), (70, 2)]) is None
+    assert move(70, 2, [(75, 1), (80, 1)])["tick"] == 80
+    film.close()
+
+
+def test_losses_around_the_edges_of_moves_count(tmp_path):
+    film, move = watched(tmp_path, HP)
+    # A heart gained and lost again within one move.
+    assert move(0, 2, [(10, 3), (15, 3), (50, 3), (55, 2), (60, 2)])["tick"] == 60
+    film.close()
+
+    def bar(width):
+        image = screen(0)
+        ImageDraw.Draw(image).rectangle([20, 20, 20 + width, 40], fill=(230, 30, 40))
+        return image
+
+    film, move = watched(tmp_path / "bar", HP)
+    # A bar drains 16% across the end of a long move, half on each side.
+    assert move(0, bar(80), [(40, bar(80)), (45, bar(80)), (48, bar(73))]) is None
+    assert move(48, bar(73), [(50, bar(66)), (55, bar(66))])["name"] == "hp"
+    film.close()
+
+
+def test_two_boxes_changing_together_are_both_reported(tmp_path):
+    film, move = watched(tmp_path, "timer=20,20,40,40", HP)
+    gone = screen(0)
+    assert move(0, 3, [(45, 3), (50, gone), (55, gone)]) == {"name": "timer", "tick": 55, "changed": 1.0, "also": ["hp"]}
+    film.close()
+
+
+def test_a_failed_move_does_not_mute_the_retry(tmp_path):
+    film, move = watched(tmp_path, HP)
+    assert move(0, 3, [(10, 2), (15, 2)])
+    film.drop()
+    assert move(0, 3, [(10, 2), (15, 2)])
+    film.close()
+
+
+def test_darker_goes_by_eye_or_by_color():
+    def flat(*color):
+        return Image.new("RGB", (9, 9), color)
+
+    lost = [((30, 220, 60), (200, 20, 20)), ((230, 30, 40), (60, 50, 80)), ((230, 30, 40), (40, 10, 10))]
+    for before, after in lost:
+        assert changed_fraction(flat(*before), flat(*after), "darker") == 1
+    assert changed_fraction(flat(60, 50, 80), flat(230, 30, 40), "darker") == 0
+    assert changed_fraction(flat(230, 30, 40), flat(255, 255, 255), "darker") == 0
+
+
 def test_rounding_does_not_add_up_over_a_long_film():
     # Nine minutes of pictures five ticks apart used to end 0.2 s early.
     total = sum(float(_length(t, t + 5)) for t in range(0, 33000, 5))

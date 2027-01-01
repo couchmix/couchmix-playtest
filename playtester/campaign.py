@@ -535,7 +535,9 @@ def update_finding(
         target["recommendation"] = recommendation.strip()
     if verification is not None:
         target["verification"] = verification.strip()
-    for rel in drop_evidence or []:
+    for raw in drop_evidence or []:
+        path = (directory / raw).resolve()
+        rel = path.relative_to(directory).as_posix() if path.is_relative_to(directory) else str(path)
         if rel not in target["evidence_files"]:
             raise ValueError(f"{rel} isn't attached. Attached: {', '.join(target['evidence_files']) or 'nothing'}")
         target["evidence_files"].remove(rel)

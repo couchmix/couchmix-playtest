@@ -31,7 +31,7 @@ DEFAULT_WATCH_THRESHOLD = 0.12
 WATCH_SAMPLES = 2
 # Hearts shake and flash after a hit. A box that just ended a move rests this long.
 WATCH_REST = 45
-# Compare with every screen from the last half second, so a change spread over several short moves still counts.
+# Compare with every steady picture from the last half second, so a change spread over several short moves still counts.
 WATCH_MEMORY = 30
 WATCH_ONLY = ("darker", "brighter")
 
@@ -75,12 +75,18 @@ def _strongest(image: Image.Image) -> Image.Image:
     return ImageChops.lighter(ImageChops.lighter(r, g), b)
 
 
+def _drop(before: Image.Image, after: Image.Image) -> Image.Image:
+    """How much darker each pixel got, by its strongest channel or to the eye."""
+    strongest = ImageChops.subtract(_strongest(before), _strongest(after))
+    return ImageChops.lighter(strongest, ImageChops.subtract(before.convert("L"), after.convert("L")))
+
+
 def changed_fraction(before: Image.Image, after: Image.Image, only: str | None = None) -> float:
     """Share of pixels that moved by more than PIXEL_DELTA, or got that much darker or brighter."""
     if only == "darker":
-        moved = ImageChops.subtract(_strongest(before), _strongest(after))
+        moved = _drop(before, after)
     elif only == "brighter":
-        moved = ImageChops.subtract(_strongest(after), _strongest(before))
+        moved = _drop(after, before)
     else:
         moved = _strongest(ImageChops.difference(before.convert("RGB"), after.convert("RGB")))
     histogram = moved.histogram()
@@ -107,7 +113,9 @@ class Filmer:
         self._closed = False
         # Each action has its own number, so a picture that arrives late can't count for the next.
         self._take = 0
-        self._baseline: dict[str, list[Image.Image]] = {}
+        self._watching = False
+        self._start: dict[str, Image.Image] = {}
+        self._last: dict[str, Image.Image] = {}
         self._streak: dict[str, int] = {}
         self._rest_until: dict[str, int] = {}
         self._recent: dict[str, list[tuple[int, Image.Image]]] = {}
@@ -149,6 +157,10 @@ class Filmer:
         with self._changed:
             self._rolling = False
             self._take += 1
+            # Nobody was told about a change in this move, so it has to count next time.
+            if self.trip:
+                for name in (self.trip["name"], *self.trip.get("also", ())):
+                    self._rest_until.pop(name, None)
             self._changed.notify_all()
 
     def _elapsed(self) -> int:
@@ -157,38 +169,51 @@ class Filmer:
     def forget(self):
         """Start fresh after the boxes were changed."""
         with self._changed:
-            self._recent, self._rest_until = {}, {}
+            self._recent, self._rest_until, self._last = {}, {}, {}
 
     def _remember(self, before: Image.Image | None, tick: int):
-        """Choose what each box is compared with during the next action."""
-        recent = {}
-        for name, watch in self.watches.items() if before is not None else ():
-            kept = [r for r in self._recent.get(name, []) if r[0] >= tick - WATCH_MEMORY]
-            recent[name] = [*kept, (tick, before.crop(watch.box))]
-        self._recent = recent
-        self._baseline = {name: [r[1] for r in rows] for name, rows in recent.items()}
+        """Start a move. Without a picture, such as in a menu, nothing is watched."""
+        self._watching = before is not None
+        if before is None:
+            self._recent = {}
+        self._start = {
+            name: before.crop(watch.box)
+            for name, watch in self.watches.items()
+            if before is not None and tick >= self._rest_until.get(name, 0)
+        }
+        for name, picture in self._start.items():
+            if not self._recent.get(name):
+                self._recent[name] = [(tick, picture)]
 
     def _compare(self, image: Image.Image, tick: int, *, final: bool = False):
-        for name, before in list(self._baseline.items()):
-            watch = self.watches.get(name)
-            if watch is None:
-                continue
+        """Check each box against the start of this move and every steady picture just before now."""
+        hits = []
+        for name, watch in self.watches.items() if self._watching else ():
             now = image.crop(watch.box)
+            last, self._last[name] = self._last.get(name), now
             if tick < self._rest_until.get(name, 0):
-                self._baseline[name] = [now]
-                self._recent[name] = [(tick, now)]
+                self._recent[name] = []
                 continue
-            part = max(changed_fraction(b, now, watch.only) for b in before)
-            if part < watch.threshold:
-                self._streak[name] = 0
-                continue
-            self._streak[name] = self._streak.get(name, 0) + 1
-            if final or self._streak[name] >= WATCH_SAMPLES:
-                self.trip = {"name": name, "tick": tick, "changed": round(part, 3)}
+            recent = [r for r in self._recent.get(name, []) if r[0] >= tick - WATCH_MEMORY]
+            earlier = [r[1] for r in recent]
+            if name in self._start:
+                earlier.append(self._start[name])
+            part = max((changed_fraction(b, now, watch.only) for b in earlier), default=0.0)
+            # A flash isn't a state the display was in, so later pictures aren't compared with it.
+            if not earlier or (last is not None and changed_fraction(last, now) < watch.threshold):
+                recent.append((tick, now))
+            self._recent[name] = recent
+            self._streak[name] = self._streak.get(name, 0) + 1 if part >= watch.threshold else 0
+            if self._streak[name] and (final or self._streak[name] >= WATCH_SAMPLES):
+                hits.append((name, round(part, 3)))
+        if hits:
+            self.trip = {"name": hits[0][0], "tick": tick, "changed": hits[0][1]}
+            if len(hits) > 1:
+                self.trip["also"] = [name for name, _ in hits[1:]]
+            for name, _ in hits:
                 self._rest_until[name] = tick + WATCH_REST
                 self._recent[name] = []
-                self.tripped.set()
-                return
+            self.tripped.set()
 
     def _loop(self):
         while True:

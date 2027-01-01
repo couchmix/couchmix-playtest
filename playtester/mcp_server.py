@@ -138,6 +138,7 @@ TOOLS = [
                 "lines": {"type": "array", "items": {"type": "string"}},
                 "session": {"type": "string"},
                 "frames": {"type": "array", "items": {"type": "integer"}},
+                "drop_evidence": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["campaign", "finding_id"],
         },
@@ -380,7 +381,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             evidence_files=args.get("evidence_files"),
             repro_inputs=args.get("repro_inputs"),
             source_ref=args.get("source_ref"),
-            **{k: args.get(k) for k in ("claim", "challenge", "lines", "session", "frames")},
+            **{k: args.get(k) for k in ("claim", "challenge", "lines", "session", "frames", "drop_evidence")},
         )
     if name == "campaign_finding_list":
         return {

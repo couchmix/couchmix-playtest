@@ -24,7 +24,9 @@ def _branch_point(trace: dict) -> int:
     return sum(1 for r in trace["frames"] if r.get("source") in ("boot", "branch")) - 1
 
 
-def _assisted(directory: Path, rows, trace: dict, start: int, from_start: bool) -> bool:
+def _assisted(
+    directory: Path, rows, trace: dict, challenge: str, start: int, from_start: bool
+) -> bool:
     """Did a replay carry the player past the beginning of this challenge?"""
     branch = trace.get("branched_from")
     if not branch or start > _branch_point(trace):
@@ -33,7 +35,8 @@ def _assisted(directory: Path, rows, trace: dict, start: int, from_start: bool) 
     if parent.is_relative_to(directory / "sessions"):
         name = parent.relative_to(directory / "sessions").as_posix()
         for row in rows:
-            if row["session"] == name and row["start"] < branch["until"] < row["end"]:
+            inside = row["session"] == name and row["start"] < branch["until"] < row["end"]
+            if inside and row["challenge"].casefold() == challenge.casefold():
                 return True
     return not from_start
 
@@ -43,6 +46,36 @@ def _nested(row: dict, challenge: str, start: int, end: int) -> bool:
     if row["challenge"].casefold() == " ".join(challenge.split()).casefold():
         return False
     return row["start"] < start < end < row["end"] or start < row["start"] < row["end"] < end
+
+
+def _measure(row: dict, rows: list[dict], frames: list[dict]):
+    """Judge a try by its own moves. A bonus room inside it is a try of its own."""
+    inner = [
+        r
+        for r in rows
+        if r["session"] == row["session"] and row["start"] < r["start"] and r["end"] < row["end"]
+    ]
+    own = [
+        f
+        for f in frames[row["start"] + 1 : row["end"] + 1]
+        if f.get("source") == "live" and not any(r["start"] < f["id"] <= r["end"] for r in inner)
+    ]
+    ticks = sum(f["ticks"] - frames[f["id"] - 1]["ticks"] for f in own)
+    if len(own) < MIN_STEPS or ticks < MIN_TICKS:
+        which = f"Inside {row['challenge']}, what's left is t" if inner else "T"
+        raise ValueError(
+            f"{which}oo short to be a real try: {len(own)} moves of its own in {ticks / FPS:.1f}s. "
+            f"Needs {MIN_STEPS} moves and {MIN_TICKS / FPS:.0f}s"
+        )
+    row["moves"] = len(own)
+    row["watch_events"] = [f["watch_event"] for f in own if f.get("watch_event")]
+    row["inputs_sha256"] = hashlib.sha256(" ".join(f["input"] for f in own).encode()).hexdigest()
+
+
+def _remeasure_around(row: dict, rows: list[dict], frames: list[dict]):
+    for r in rows:
+        if r["session"] == row["session"] and r["start"] < row["start"] and row["end"] < r["end"]:
+            _measure(r, rows, frames)
 
 
 @state.transaction
@@ -84,12 +117,6 @@ def add(
             )
     moves = [r for r in frames[start + 1 : end + 1] if r.get("source") == "live"]
     ticks = moves[-1]["ticks"] - frames[moves[0]["id"] - 1]["ticks"]
-    if len(moves) < MIN_STEPS or ticks < MIN_TICKS:
-        raise ValueError(
-            f"Too short to be a real try: {len(moves)} moves in {ticks / FPS:.1f}s. "
-            f"Needs {MIN_STEPS} moves and {MIN_TICKS / FPS:.0f}s"
-        )
-    inputs = " ".join(r["input"] for r in moves)
     row = {
         "id": state.next_id(rows, "A"),
         "challenge": state.required(challenge, "the challenge's name as the game shows it", 1),
@@ -98,18 +125,17 @@ def add(
         "start": start,
         "end": end,
         "seconds": round(ticks / FPS, 1),
-        "moves": len(moves),
         "approach": state.required(approach, "the approach in a few words"),
         "variant": {k.strip().lower(): v.strip() for k, v in (variant or {}).items()},
         "cause": " ".join(cause.split()),
         "hits": hits,
         "score": score,
-        "assisted": _assisted(directory, rows, trace, start, from_start),
-        "watch_events": [r["watch_event"] for r in moves if r.get("watch_event")],
-        "inputs_sha256": hashlib.sha256(inputs.encode()).hexdigest(),
+        "assisted": _assisted(directory, rows, trace, " ".join(challenge.split()), start, from_start),
         "created": state.now(),
     }
+    _measure(row, rows, frames)
     rows.append(row)
+    _remeasure_around(row, rows, frames)
     state.save(directory, "attempts", rows)
     return {"ok": True, "attempt": row, "assessment": assess(directory, row["challenge"])}
 
@@ -127,6 +153,7 @@ def remove(directory: Path, attempt_id: str, reason: str) -> dict:
     text += state.required(reason, "a reason")
     notebook.setdefault("notes", []).append({"at": state.now(), "text": text})
     rows.remove(row)
+    _remeasure_around(row, rows, state.read_trace(directory, row["session"])["frames"])
     state.save(directory, "attempts", rows)
     state.save(directory, "notebook", notebook)
     return {"ok": True, "removed": row["id"]}
