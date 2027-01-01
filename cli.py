@@ -349,6 +349,7 @@ def parser():
     cfa.add_argument("--source", default="")
     cfa.add_argument("--claim", default="", choices=["", *CLAIMS], help="For balance findings")
     cfa.add_argument("--challenge", default="", help="For balance: the challenge it is about")
+    cfa.add_argument("--approach", default="", help="For dominant tactics, match three completed tries")
     cfa.add_argument("--lines", nargs="+", help="Script lines it is about, such as T0012")
 
     cfu = cf_subs.add_parser("update", help="Update an existing finding (e.g. confirm or drop a hypothesis)")
@@ -367,6 +368,7 @@ def parser():
     cfu.add_argument("--source")
     cfu.add_argument("--claim", choices=["", *CLAIMS])
     cfu.add_argument("--challenge")
+    cfu.add_argument("--approach")
     cfu.add_argument("--lines", nargs="+")
     cfu.add_argument("--session")
     cfu.add_argument("--frames", type=int, nargs="+")
@@ -560,7 +562,10 @@ def play_batch(args, directory, games):
 
 
 def main(argv=None):
-    args = parser().parse_args(argv)
+    words = sys.argv[1:] if argv is None else list(argv)
+    if words[:1] == ["campaign"]:
+        words = ["campaign", *campaign_cli.normalize_order(words[1:])]
+    args = parser().parse_args(words)
     if args.command == "list":
         discovered = discover_games(args.games_root)
         if not discovered:
@@ -838,6 +843,7 @@ def run_campaign_cmd(args):
                 repro_inputs=args.repro,
                 source_ref=args.source,
                 claim=args.claim,
+                approach=args.approach,
                 challenge=args.challenge,
                 lines=args.lines,
             )
@@ -858,6 +864,7 @@ def run_campaign_cmd(args):
                 repro_inputs=args.repro,
                 source_ref=args.source,
                 claim=args.claim,
+                approach=args.approach,
                 challenge=args.challenge,
                 lines=args.lines,
                 session=args.session,

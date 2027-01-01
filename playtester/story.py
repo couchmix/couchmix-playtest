@@ -343,7 +343,7 @@ def read(directory: Path, *, note: str = "", path: str | None = None, repeat=Fal
     """Hand out the next unread lines in file order. Asks what the previous batch showed."""
     script = state.load(directory, "script", None)
     if script is None:
-        raise ValueError("Run campaign story extract first")
+        raise ValueError("Run campaign story CAMPAIGN extract first")
     if repeat and (note or path is not None or not script.get("pending")):
         raise ValueError("Use --repeat alone when a batch is pending")
     targeted = state.load(directory, "campaign", {}).get("scope") == "targeted"
@@ -397,7 +397,7 @@ def stop(
     _check_phase(directory)
     script = state.load(directory, "script", None)
     if script is None:
-        raise ValueError("Run campaign story extract first")
+        raise ValueError("Run campaign story CAMPAIGN extract first")
     mode = state.load(directory, "campaign", {}).get("scope")
     if mode == "full":
         raise ValueError("Read the remaining text for a full campaign or use campaign end-early")
@@ -425,13 +425,13 @@ def stop(
 def missing(directory: Path) -> list[str]:
     script = state.load(directory, "script", None)
     if script is None:
-        return ["Extract the game's text (campaign story extract)"]
+        return ["Extract the game's text (campaign story CAMPAIGN extract)"]
     full = state.load(directory, "campaign", {}).get("scope") == "full"
     if script.get("stopped") and not full:
         return []
     left = sum(1 for r in script["rows"] if r["kind"] == "line" and not r["read"])
     if left:
         if full:
-            return [f"Read the last {left} lines of the script (campaign story read)"]
-        return [f"Read the last {left} lines of the script, or say why not (campaign story stop)"]
+            return [f"Read the last {left} lines of the script (campaign story CAMPAIGN read)"]
+        return [f"Read the last {left} lines of the script, or say why not (campaign story CAMPAIGN stop)"]
     return []

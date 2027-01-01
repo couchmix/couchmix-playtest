@@ -58,7 +58,7 @@ def gate(directory: Path, *, running=None) -> dict:
             if lead["status"] == "open":
                 parts["inventory"].append(f"Resolve {lead['id']}: {lead['text']}")
         if not scope.summary(state.active_goals(directory), directory)["audited"]:
-            parts["inventory"].append("Check for missed content and submit campaign route audit")
+            parts["inventory"].append("Check for missed content and submit campaign route CAMPAIGN audit")
     if running is None:
         running = _running(directory, state.sessions(directory))
     if running:
@@ -118,7 +118,7 @@ def next_step(directory: Path) -> dict:
             if target.get("requested") == "boundary" and not target.get("counted"):
                 task = (
                     f"Check {target['id']} · {target['text']}. Discover and play each item with "
-                    f"campaign route add ... --within {target['id']}, then close the request."
+                    f"campaign route CAMPAIGN add ... --within {target['id']}, then close the request."
                 )
             else:
                 task = f"Play {target['id']} · {target['text']}."

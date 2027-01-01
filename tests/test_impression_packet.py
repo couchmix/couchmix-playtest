@@ -18,8 +18,8 @@ def test_mcp_moments_replace_fun_findings_but_legacy_filters_remain():
         assert fields["severity"]["enum"] == [
             s for s in SEVERITIES if action == "list" or s != "preserve"
         ]
-    assert "campaign moment add" in tools["campaign_finding_add"]["description"]
-    assert "impression expect" in tools["campaign_command"]["description"]
+    assert "campaign moment CAMPAIGN add" in tools["campaign_finding_add"]["description"]
+    assert "impression CAMPAIGN expect" in tools["campaign_command"]["description"]
 
 
 def test_mcp_impressions_reach_packet_verbatim_with_before_and_after_links(
@@ -29,7 +29,7 @@ def test_mcp_impressions_reach_packet_verbatim_with_before_and_after_links(
     init_campaign(game.repo, camp)
 
     def command(action, *args):
-        return dispatch_tool("campaign_command", {"args": ["impression", action, str(camp), *args]})
+        return dispatch_tool("campaign_command", {"args": ["impression", str(camp), action, *args]})
 
     first = trial_factory("camp/sessions/first", source="live", with_review=False)
     trace = state.read_trace(camp, "first")

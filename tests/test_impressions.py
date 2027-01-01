@@ -286,7 +286,7 @@ def test_full_requires_an_original_prediction_before_leaving_blind_play(camp, ru
     run(12)
     resolve(camp)
     goals.close(camp, "G01", "reached", at=["one:3"])
-    with pytest.raises(ValueError, match="impression expect"):
+    with pytest.raises(ValueError, match="impression CAMPAIGN expect"):
         update_notebook(camp, phase=phase)
     assert not state.load(camp, "campaign", {}).get("blind_ended")
     predict(camp, "one:11")

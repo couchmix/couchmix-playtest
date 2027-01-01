@@ -8,7 +8,18 @@ import pytest
 from PIL import Image
 
 import cli
-from playtester import attempts, briefing, craft, goals, moments, scope, state, story, verdicts
+from playtester import (
+    attempts,
+    briefing,
+    craft,
+    goals,
+    moments,
+    scope,
+    state,
+    story,
+    stress,
+    verdicts,
+)
 from playtester.campaign import (
     add_finding,
     compute_coverage,
@@ -511,6 +522,17 @@ def test_next_tells_a_newcomer_how_to_go_on(camp):
     assert step["last_session"]["frame"] == 12
 
 
+def race_probes(camp, session):
+    stress.add(camp, "lazy", attempts=["A01"], what="Never steer", result="Hit the bank")
+    stress.add(
+        camp, "shortcut", sessions=[session], starts=[4], ends=[7],
+        what="Cut across the bend", result="Stayed on the course",
+    )
+    stress.absent(camp, "progression", "One fixed raft and no upgrades")
+    item = next(g for g in state.active_goals(camp) if g.get("key") == "stress")
+    goals.close(camp, item["id"], "reached", reason="Steering mattered. No bypass or upgrades.")
+
+
 @needs_ffmpeg
 def test_default_full_campaign_can_finish_with_one_race_and_no_chapters(camp, first_impression):
     first_impression(camp)
@@ -527,6 +549,7 @@ def test_default_full_campaign_can_finish_with_one_race_and_no_chapters(camp, fi
     goals.close(camp, result["id"], "reached", at=["race:13"])
     goals.close(camp, "G04", "not-applicable", reason="One raft on a single course")
     goals.close(camp, "G05", "not-applicable", reason="No persistent progress or settings")
+    race_probes(camp, "race")
     update_notebook(camp, phase="critique")
     story.extract(camp)
     story.read(camp)
@@ -614,6 +637,7 @@ def test_legacy_chapter_can_finish_and_expand_without_rewriting_reviews(camp, ex
     win(camp, "a", 8, 18, challenge="Waterfall")
     goals.close(camp, boss["id"], "reached", at=["a:18"])
     goals.close(camp, ending["id"], "reached", at=["a:20"])
+    race_probes(camp, "a")
     with pytest.raises(ValueError, match="absent kinds"):
         scope.audit(camp, **audit)
     audit["absent"] = {"side": "Linear river", "mode": "Story only", "choice": "Only Otto", "system": "No upgrades"}
@@ -652,7 +676,7 @@ def test_two_agents_can_write_at_once(camp):
     for w in workers:
         w.join()
     rows = state.load(camp, "goals", [])
-    assert len(rows) == 6 + 48 and len({r["id"] for r in rows}) == 54
+    assert len(rows) == 7 + 48 and len({r["id"] for r in rows}) == 55
 
 
 def test_every_new_command_is_reachable_over_mcp(camp):
@@ -663,9 +687,9 @@ def test_every_new_command_is_reachable_over_mcp(camp):
         return result["isError"], json.loads(result["content"][0]["text"])
 
     failed, data = call("goal", str(camp), "add", "Find the hat")
-    assert not failed and data["goal"]["id"] == "G07"
+    assert not failed and data["goal"]["id"] == "G08"
     # Bad words come back as an error. The server has to survive them.
-    assert call("goal", str(camp), "close", "G07", "maybe")[0]
+    assert call("goal", str(camp), "close", "G08", "maybe")[0]
     assert call("--help")[0]
 
 
@@ -772,7 +796,7 @@ def test_stuck_targets_rotate_and_never_satisfy_scope(tmp_path, game, mode):
         init_campaign(game, camp, scope="full")
         one, two = [g["id"] for g in scope.add(camp, "main", ["Dam", "Cave"])["added"]]
         scope.add(camp, "ending", ["Drain"], after=one)
-        with pytest.raises(ValueError, match="route audit"):
+        with pytest.raises(ValueError, match="route CAMPAIGN audit"):
             goals.close(camp, "G06", "reached")
     record(camp, "a", play(6) + play(3, "ls-left"))
     goals.close(camp, "G01", "reached", at=["a:2"])

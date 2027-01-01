@@ -89,7 +89,7 @@ def _check_multiplayer(directory: Path, places, frames, update):
         and (a["session"], a["end"]) in places
     ]
     if not matches:
-        raise ValueError("Cite the end of an unassisted 2P win or score (campaign attempt add)")
+        raise ValueError("Cite the end of an unassisted 2P win or score (campaign attempt CAMPAIGN add)")
     for a in matches:
         pads = {
             pad for number, pad in isolated[a["session"]].items()
@@ -176,8 +176,21 @@ def _check_reached(directory: Path, rows: list[dict], goal: dict, places, frames
                 raise ValueError(f"Cite a later moment than {earlier['id']} ({session}:{frame})")
     if key == "multiplayer":
         _check_multiplayer(directory, places, frames, update)
+    if key == "stress":
+        from .stress import validated
+
+        state.required(update["reason"], "a summary of the probe outcomes and any findings")
+        probes = validated(directory)
+        spans = [span for probe in probes for span in probe.get("spans", [])]
+        update["probes"] = probes
+        update["attempts"] = list(dict.fromkeys(s["attempt"] for s in spans if s.get("attempt")))
+        # End frames are fresh evidence. Starts may be the boot or a replay boundary.
+        for span in spans:
+            end = (span["session"], span["end"])
+            if end not in places:
+                places.append(end)
     if key == "setback" and not any(_solo_losses(directory)):
-        raise ValueError("Record the unassisted failure first: campaign attempt add ... --outcome loss in solo play")
+        raise ValueError("Record the unassisted failure first: campaign attempt CAMPAIGN add ... --outcome loss in solo play")
     if key == "breadth" and len(set(places)) < 2:
         raise ValueError("Cite play with at least two different choices, as two session:frame places")
     if key == "save" and not any(state.read_trace(directory, s).get("save_from") for s, _ in places):
@@ -200,7 +213,7 @@ def close(
     rows = state.load(directory, "goals", [])
     goal = state.pick(rows, goal_id, "goal")
     if goal.get("key") == "inventory" and status != "open":
-        raise ValueError("Use campaign route audit to check the complete inventory")
+        raise ValueError("Use campaign route CAMPAIGN audit to check the complete inventory")
     multiplayer = goal.get("key") == "multiplayer"
     if finding is not None and not (multiplayer and status == "blocked"):
         raise ValueError("Use --finding only for a blocked multiplayer goal")
@@ -212,7 +225,7 @@ def close(
     if status == "open":
         for name in (
             "evidence", "reason", "closed", "attempts", "challenge", "defer", "turn", "members",
-            "finding", "finding_fingerprint",
+            "finding", "finding_fingerprint", "probes",
         ):
             goal.pop(name, None)
         goal["status"] = "open"
@@ -222,8 +235,10 @@ def close(
         raise ValueError(f"Use open, {', '.join(CLOSED)}")
     if goal.get("key") == "play" and status != "reached":
         raise ValueError("If the game can't be played at all, use campaign end-early and say why")
+    if goal.get("key") == "stress" and status != "reached":
+        raise ValueError("Check each axis or explain it with campaign stress CAMPAIGN absent, then close as reached")
     if status == "reached":
-        if not places:
+        if not places and goal.get("key") != "stress":
             raise ValueError("Say where it happened with --at session:frame")
         _check_reached(directory, rows, goal, places, frames, update)
     elif status == "not-applicable":
@@ -256,7 +271,7 @@ def close(
     update["evidence"] = [f"{s}:{f}" for s, f in places]
     if scope.is_target(goal):
         scope.check_evidence(directory, rows, goal, places, frames, " ".join(challenge.split()), update)
-    for field in ("attempts", "challenge", "defer", "turn", "members", "finding", "finding_fingerprint"):
+    for field in ("attempts", "challenge", "defer", "turn", "members", "finding", "finding_fingerprint", "probes"):
         goal.pop(field, None)
     goal.update(update)
     state.save(directory, "goals", rows)
@@ -286,12 +301,12 @@ def missing(directory: Path) -> list[str]:
     if mode == "full":
         for kind in ("main", "ending"):
             if not any(r.get("kind") == kind and r["status"] != "not-applicable" for r in rows):
-                out.append(f"Map the {kind} content with campaign route add {kind}")
+                out.append(f"Map the {kind} content with campaign route CAMPAIGN add {kind}")
         return out
     own = sum(1 for r in rows if not r.get("key"))
     if own < MIN_OWN_GOALS:
         out.append(
-            f"Add {MIN_OWN_GOALS - own} more goals specific to this game (campaign goal add), "
+            f"Add {MIN_OWN_GOALS - own} more goals specific to this game (campaign goal CAMPAIGN add), "
             "such as a boss, a mode or a mission it advertises"
         )
     return out

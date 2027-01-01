@@ -25,7 +25,7 @@ BLIND_STEPS = 10
 CATEGORIES = ("graphics", "ui", "dialogue", "mission", "balance", "feel", "fun", "crash")
 SEVERITIES = ("blocker", "major", "minor", "polish", "preserve")
 STATUSES = ("hypothesis", "confirmed", "dropped")
-CLAIMS = ("difficulty", "structure")
+CLAIMS = ("difficulty", "structure", "dominant")
 SEVERITY_RANK = {name: i for i, name in enumerate(SEVERITIES)}
 
 
@@ -110,7 +110,7 @@ def init_campaign(
         "campaign": str(directory),
         "game": game.slug,
         **(
-            {"before_play": "Record a prediction with campaign impression expect before acting."}
+            {"before_play": "Record a prediction with campaign impression CAMPAIGN expect before acting."}
             if scope == "full"
             else {}
         ),
@@ -162,7 +162,7 @@ def _check_phase(directory: Path, campaign: dict, phase: str):
         ):
             raise ValueError(
                 "Record a blind first impression before entering critique "
-                "(campaign impression expect)"
+                "(campaign impression CAMPAIGN expect)"
             )
     if phase == "done":
         from .briefing import gate
@@ -472,7 +472,7 @@ def _finding_rules(directory: Path, entry: dict):
     """What format 2 asks of a finding before a second agent sees it."""
     if entry["category"] == "fun" or entry["severity"] == "preserve":
         raise ValueError(
-            "Whether it's fun is for a person to say. Mark the stretch with campaign moment add"
+            "Whether it's fun is for a person to say. Mark the stretch with campaign moment CAMPAIGN add"
         )
     entry.pop("access_frames", None)
     entry.pop("interrupted_session", None)
@@ -499,6 +499,11 @@ def _finding_rules(directory: Path, entry: dict):
         raise ValueError(f"Not in the script: {', '.join(unknown)}")
     if not (entry["seen_in_play"] or entry["lines"] or entry["source_ref"] or entry.get("interrupted_session")):
         raise ValueError("Cite live play (--session and --frames), script lines or a source line")
+    if entry["claim"] != "dominant":
+        if entry.get("approach"):
+            raise ValueError("--approach belongs to a dominant balance claim")
+        entry.pop("attempts", None)
+        entry.pop("approach", None)
     if entry["category"] != "balance":
         if entry["claim"] or entry["challenge"]:
             raise ValueError("--claim and --challenge belong to balance findings")
@@ -506,8 +511,14 @@ def _finding_rules(directory: Path, entry: dict):
     if entry["claim"] not in CLAIMS:
         raise ValueError(
             "Say what kind of balance claim this is: --claim difficulty (how hard something is) "
-            "or --claim structure (a dominant tactic, useless pickup, broken economy)"
+            "--claim structure (a useless pickup or broken economy) or --claim dominant "
+            "(a repeatable winning tactic)"
         )
+    if entry["claim"] == "dominant":
+        from .attempts import tactic_tries
+
+        tries = tactic_tries(directory, entry)
+        entry.update(approach=tries[0]["approach"], attempts=[row["id"] for row in tries])
     if entry["claim"] == "difficulty":
         from .attempts import assess
 
@@ -562,6 +573,7 @@ def add_finding(
     source_ref: str = "",
     claim: str = "",
     challenge: str = "",
+    approach: str = "",
     lines: list[str] | None = None,
 ) -> dict:
     """Record a structured, evidence-linked finding in findings.json."""
@@ -604,6 +616,7 @@ def add_finding(
             author_severity=severity,
             claim=claim,
             challenge=challenge.strip(),
+            approach=approach,
             lines=[x.upper() for x in lines or []],
         )
         _finding_rules(directory, entry)
@@ -632,6 +645,7 @@ def update_finding(
     source_ref: str | None = None,
     claim: str | None = None,
     challenge: str | None = None,
+    approach: str | None = None,
     lines: list[str] | None = None,
     session: str | None = None,
     frames: list[int] | None = None,
@@ -652,7 +666,7 @@ def update_finding(
             f"{target['reviewed_by']} set this severity. If new evidence changes it, add the "
             "evidence and ask for another review"
         )
-    if not current and any(x is not None for x in (claim, challenge, lines)):
+    if not current and any(x is not None for x in (claim, challenge, approach, lines)):
         raise ValueError("Campaigns in the old format have no claims or script lines")
     if category is not None:
         if category not in CATEGORIES:
@@ -701,6 +715,10 @@ def update_finding(
 
         if claim is not None:
             target["claim"] = claim
+            if claim != "dominant":
+                target.pop("approach", None)
+        if approach is not None:
+            target["approach"] = approach
         if challenge is not None:
             target["challenge"] = challenge.strip()
         if lines is not None:

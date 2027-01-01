@@ -20,13 +20,20 @@ Ask Claude, Codex or Gemini to “playtest Nonsense” with the `couchmix-playte
 **Full** is the default. The agent explores the whole game, including optional paths and what unlocks after the first ending. **Targeted** covers the part you name, such as three levels, every boss or crafting. Both use the same persistence, live evidence, checks for missed content and independent review. The report leads with anything unfinished.
 
 ```bash
-./playtest campaign init hullrot --out runs/campaigns/hullrot-pass
-./playtest live start hullrot --campaign runs/campaigns/hullrot-pass --name cold-start
-./playtest campaign next runs/campaigns/hullrot-pass      # where it stands, what to do next
-./playtest campaign report runs/campaigns/hullrot-pass    # summary.md and index.html
+camp=runs/campaigns/first-pass
+./playtest campaign init nonsense --out "$camp"
+./playtest live start nonsense --campaign "$camp" --name cold-start
+./playtest campaign next "$camp"     # where it stands, what to do next
+./playtest campaign report "$camp"   # summary.md and index.html
 ```
 
-See [how campaigns work](docs/persistent-campaigns.md) and the [command reference](skills/couchmix-playtest/references/live-tools.md). Clips need `ffmpeg` on the path.
+Use three perspectives in one campaign.
+
+- **Blind newcomer.** Before trying an unfamiliar prompt, record a prediction with `campaign impression <camp> expect`. Make the move with `live act`, then use `campaign impression <camp> observe` to compare the result. Try what the game taught you before probing other buttons.
+- **Experienced player.** Compare decisions, downtime and rewards across consecutive units. Mark promising highlights with `campaign moment <camp> add` and `--guess delight`, and slow stretches with `--guess tedium`. A person's vote of **fun** puts a clip in **What to Protect**.
+- **Mischievous player.** Branch from saved progress for short experiments. Try ignoring a mechanic, bypassing an obstacle and replaying the same challenge with a different build. Record the results with `campaign stress <camp> add`. New Full campaigns require evidence or an explanation for each missing dimension. Claiming a dominant tactic takes at least three completed tries with the same approach.
+
+An independent reviewer checks the evidence and sets severity. See [how campaigns work](docs/persistent-campaigns.md) for examples and the [command reference](skills/couchmix-playtest/references/live-tools.md) for options. Clips need `ffmpeg` on the path.
 
 ### Play in fewer turns
 
@@ -92,11 +99,12 @@ Save in the game first. Capturing a named save stops that session so buffered wr
 ./playtest campaign snapshot <camp> gate --session session-01 --note "At the fork before choosing a side"
 ./playtest campaign snapshot <camp>                   # list named saves
 ./playtest campaign branch <camp> gate --count 2     # two independent live sessions
+./playtest campaign branch <camp> gate --resolution 1080p
 ./playtest campaign reproduce <camp> F01             # replay a finding from its initial save
 ./playtest campaign reproduce <camp> F01 --target /path/to/updated.tar.gz
 ```
 
-[Save and replay details](docs/persistent-campaigns.md#named-saves-and-reproduction) cover assistance, ranges and diagnostic evidence. A replay leaves the original claim and campaign coverage unchanged.
+Use a 1080p branch for fine detail or split-screen readability. Exact screenshots, bursts and watch coordinates use 1920×1080 pixels. Continuous film stays at 960×540. [Save and replay details](docs/persistent-campaigns.md#named-saves-and-reproduction) cover assistance, ranges and diagnostic evidence. A replay leaves the original claim and campaign coverage unchanged.
 
 ### 2. Local automated quick probe (Inkling-2-Mini via Lemonade)
 
@@ -108,7 +116,6 @@ cd ~/Code/couchmix-playtest
 
 # Playtest ANY Couchmix game directory, archive, or slug with zero configuration
 ./playtest run ~/Code/nonsense --steps 12
-./playtest run ~/Code/pastelle --steps 12
 ./playtest run ~/Code/couchmix/console/carts/time-trial-web --steps 12
 ./playtest run ~/Code/nonsense/build/nonsense-web.tar.gz --steps 12
 
@@ -148,7 +155,7 @@ Useful flags for `run`:
 ## How it works
 
 1. **Zero-config discovery.** Reads `couchmix.json` to get the game’s slug, title, description, `multi_profile` flag, player count, and native `exec` or web `entry`. Synthesizes a universal playtest brief and three engine-agnostic checks (`start`, `control`, `progress`).
-2. **Real Couchmix launch.** Boots a private headless `labwc` compositor at 960×540@60Hz, starts a private `couchmix-input` service with the selected controllers connected, validates the game tree via Couchmix’s `manifest.load_tree()`, and launches the game in Couchmix’s `bwrap` + `seccomp` + `couchmix-wlproxy` jail with disposable saves and persistent GPU shader caches.
+2. **Real Couchmix launch.** Boots a private headless `labwc` compositor at 60 Hz (960×540 by default, optionally 1920×1080 for live inspection), starts a private `couchmix-input` service with the selected controllers connected, validates the game tree via Couchmix’s `manifest.load_tree()`, and launches the game in Couchmix’s `bwrap` + `seccomp` + `couchmix-wlproxy` jail with disposable saves and persistent GPU shader caches.
 3. **Freeze-capture-act loop.** Waits for `couchmix-wlproxy` to report the game’s first mapped frame (`M`) and non-blank visuals. Before each AI decision, freezes the game process tree and Wayland proxy, captures the exact framebuffer via `grim`, sends the screenshot and recent controller commands to the local vision model (`Inkling-2-Mini` via Lemonade, or any loopback OpenAI-compatible `--endpoint`), unfreezes the game, sends the chosen P1 gamepad chord through `couchmix-input`, verifies evdev delivery, and repeats.
 4. **Independent review & reports.** A fresh-context reviewer evaluates screenshots and per-pad readbacks across four separate experience dimensions (`usability`, `difficulty`, `frustration`, `fun`) and universal checks (`start`, `control`, `progress`), citing specific frame numbers and proposing concrete questions for human couch playtests.
 

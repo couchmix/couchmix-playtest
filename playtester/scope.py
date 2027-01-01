@@ -79,6 +79,17 @@ def _append_multiplayer(rows: list[dict], players: int):
     )
 
 
+def _append_stress(rows: list[dict]):
+    if any(g.get("key") == "stress" for g in rows):
+        return
+    text = (
+        "Stress-test mechanics, boundaries and progression from named saves or live play. "
+        "Ignore a core mechanic or hold one input, try a shortcut or unusual transition, "
+        "and compare outcomes across upgrades or choices. Record each with campaign stress."
+    )
+    rows.append({"id": state.next_id(rows, "G"), "key": "stress", "text": text, "status": "open"})
+
+
 def initial(seed: list[dict], scope: str, requests: list[dict], *, players: int = 1) -> list[dict]:
     if scope == "targeted":
         seed = seed[:1]
@@ -88,6 +99,7 @@ def initial(seed: list[dict], scope: str, requests: list[dict], *, players: int 
     append_inventory(seed, TARGET_INVENTORY if scope == "targeted" else INVENTORY)
     if scope == "full":
         _append_multiplayer(seed, players)
+        _append_stress(seed)
     return seed
 
 
@@ -159,6 +171,7 @@ def expand(directory: Path) -> dict:
     else:
         append_inventory(rows)
     _append_multiplayer(rows, campaign["game"].get("players", 1))
+    _append_stress(rows)
     gap = state.blind_ended(directory, campaign) and not impressions.has_original(directory)
     campaign.update(
         scope="full",
@@ -181,7 +194,7 @@ def expand(directory: Path) -> dict:
         "ok": True,
         "scope": "full",
         "phase": campaign["phase"],
-        "next": "Map all remaining routes with campaign route add",
+        "next": "Map all remaining routes with campaign route CAMPAIGN add",
         **(
             {
                 "note": campaign["blind_impression_gap"]
@@ -335,7 +348,7 @@ def check_evidence(directory, rows, item, places, frames, challenge, update):
 
         if request == "boundary" and not any(g["status"] == "reached" for g in members):
             raise ValueError(
-                f"Discover and play the content first with campaign route add ... --within {item['id']}"
+                f"Discover and play the content first with campaign route CAMPAIGN add ... --within {item['id']}"
             )
         if any(g["status"] in ("open", "blocked") for g in members):
             raise ValueError(f"Finish the discoveries within {item['id']} first")
@@ -406,6 +419,8 @@ def critique_fingerprint(directory: Path) -> str:
     # Keep earlier audits valid when no new evidence has been recorded.
     if impressions := state.load(directory, "impressions", []):
         evidence["impressions"] = impressions
+    if probes := state.load(directory, "stress", []):
+        evidence["stress"] = probes
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
 
 
@@ -417,7 +432,7 @@ def save_critique(directory: Path, name: str, data) -> None:
     rows = state.load(directory, "goals", [])
     item = _inventory(rows)
     if item and item["status"] == "reached" and (
-        name == "impressions" or not summary(rows, directory)["audited"]
+        name in ("impressions", "stress") or not summary(rows, directory)["audited"]
     ):
         invalidate(rows)
         item["reason"] = "Evidence changed since the last check."
@@ -487,7 +502,7 @@ def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]
         leads=leads,
         closed=state.now(),
     )
-    if mode == "targeted" or (directory / "impressions.json").exists():
+    if mode == "targeted" or any((directory / f"{name}.json").exists() for name in ("impressions", "stress")):
         item["critique_fingerprint"] = critique_fingerprint(directory)
     state.save(directory, "goals", rows)
     return {"ok": True, "goal": item}

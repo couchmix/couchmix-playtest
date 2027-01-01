@@ -14,6 +14,7 @@ from PIL import Image
 from . import campaign_cli, reproduce, scope, snapshots
 from .campaign import (
     CATEGORIES,
+    CLAIMS,
     PHASES,
     SEVERITIES,
     STATUSES,
@@ -184,7 +185,7 @@ TOOLS = [
     {
         "name": "campaign_finding_add",
         "description": (
-            "Log a problem with evidence. Use campaign moment add for highlights "
+            "Log a problem with evidence. Use campaign moment CAMPAIGN add for highlights "
             "so a person can judge them."
         ),
         "inputSchema": {
@@ -204,7 +205,8 @@ TOOLS = [
                 "evidence_files": {"type": "array", "items": {"type": "string"}},
                 "repro_inputs": {"type": "array", "items": {"type": "string"}},
                 "source_ref": {"type": "string"},
-                "claim": {"type": "string", "enum": ["", "difficulty", "structure"]},
+                "claim": {"type": "string", "enum": ["", *CLAIMS]},
+                "approach": {"type": "string", "description": "Dominant tactic used in three completed tries"},
                 "challenge": {"type": "string"},
                 "lines": {"type": "array", "items": {"type": "string"}},
             },
@@ -230,7 +232,8 @@ TOOLS = [
                 "evidence_files": {"type": "array", "items": {"type": "string"}},
                 "repro_inputs": {"type": "array", "items": {"type": "string"}},
                 "source_ref": {"type": "string"},
-                "claim": {"type": "string", "enum": ["", "difficulty", "structure"]},
+                "claim": {"type": "string", "enum": ["", *CLAIMS]},
+                "approach": {"type": "string"},
                 "challenge": {"type": "string"},
                 "lines": {"type": "array", "items": {"type": "string"}},
                 "session": {"type": "string"},
@@ -374,12 +377,14 @@ TOOLS = [
         "name": "campaign_command",
         "description": (
             "Run next, gate, resume, checkpoint, expand, route, end-early, goal, attempt, look, "
-            "story, review, moment or impression with campaign CLI arguments. Use route add "
-            "--within G02 for discoveries. Before acting, use impression expect CAMPAIGN "
+            "story, review, moment, stress or impression with campaign CLI arguments. "
+            "Use stress CAMPAIGN add lazy|shortcut|progression with --what and --result and "
+            "attempt IDs or play spans. Use stress CAMPAIGN list for gaps. Use route CAMPAIGN add "
+            "--within G02 for discoveries. Before acting, use impression CAMPAIGN expect "
             "--at SESSION:FRAME --subject TEXT --expect TEXT. Reserve --fresh-eyes LABEL "
-            "for a new observer with no prior context. After acting, use impression "
-            "observe CAMPAIGN ID --at SESSION:FRAME --saw TEXT --clarity clear|surprising|unclear. "
-            "Use impression list CAMPAIGN to check pending predictions. To resume at a specific "
+            "for a new observer with no prior context. After acting, use impression CAMPAIGN "
+            "observe ID --at SESSION:FRAME --saw TEXT --clarity clear|surprising|unclear. "
+            "Use impression CAMPAIGN list to check pending predictions. To resume at a specific "
             "resolution, use resume CAMPAIGN --resolution 540p or 1080p."
         ),
         "inputSchema": {
@@ -444,7 +449,7 @@ class _Parser(argparse.ArgumentParser):
 def _campaign_arguments(words: list[str]):
     parser = _Parser(prog="campaign")
     campaign_cli.add_parsers(parser.add_subparsers(dest="camp_cmd", required=True))
-    return parser.parse_args(words)
+    return parser.parse_args(campaign_cli.normalize_order(words))
 
 
 def dispatch_tool(name: str, args: dict) -> dict:
@@ -509,6 +514,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             repro_inputs=args.get("repro_inputs"),
             source_ref=args.get("source_ref", ""),
             claim=args.get("claim", ""),
+            approach=args.get("approach", ""),
             challenge=args.get("challenge", ""),
             lines=args.get("lines"),
         )
@@ -527,7 +533,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             evidence_files=args.get("evidence_files"),
             repro_inputs=args.get("repro_inputs"),
             source_ref=args.get("source_ref"),
-            **{k: args.get(k) for k in ("claim", "challenge", "lines", "session", "frames", "drop_evidence")},
+            **{k: args.get(k) for k in ("claim", "challenge", "approach", "lines", "session", "frames", "drop_evidence")},
         )
     if name == "campaign_finding_list":
         return {

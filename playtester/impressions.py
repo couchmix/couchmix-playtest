@@ -126,7 +126,7 @@ def missing(directory: Path) -> list[str]:
     campaign = state.load(directory, "campaign", {})
     rows = state.load(directory, "impressions", [])
     pending = [
-        f"Resolve open first impression {r['id']} (campaign impression observe)"
+        f"Resolve open first impression {r['id']} (campaign impression CAMPAIGN observe)"
         for r in rows
         if r["status"] == "open"
     ]
@@ -142,6 +142,6 @@ def missing(directory: Path) -> list[str]:
             )
         else:
             pending.append(
-                "Record a blind first impression before critique (campaign impression expect)"
+                "Record a blind first impression before critique (campaign impression CAMPAIGN expect)"
             )
     return pending

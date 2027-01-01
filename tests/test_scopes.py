@@ -48,6 +48,7 @@ def test_only_two_public_scopes_with_full_default(game, tmp_path, capsys):
             "breadth",
             "save",
             "inventory",
+            "stress",
         ]
         assert "chapter" not in json.dumps(briefing.next_step(folder)).lower()
         render_campaign(folder)

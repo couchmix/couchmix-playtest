@@ -174,6 +174,12 @@ def remove(directory: Path, attempt_id: str, reason: str) -> dict:
     for goal in state.load(directory, "goals", []):
         if row["id"] in goal.get("attempts", []):
             raise ValueError(f"{goal['id']} was closed using {row['id']}. Reopen it first")
+    for probe in state.load(directory, "stress", []):
+        if any(span.get("attempt") == row["id"] for span in probe.get("spans", [])):
+            raise ValueError(f"Remove stress probe {probe['id']} before removing {row['id']}")
+    for finding in state.load(directory, "findings", []):
+        if finding["status"] != "dropped" and row["id"] in finding.get("attempts", []):
+            raise ValueError(f"Drop or revise finding {finding['id']} before removing {row['id']}")
     notebook = state.load(directory, "notebook", {})
     text = f"Removed {row['id']} ({row['challenge']}, {row['outcome']}): "
     text += state.required(reason, "a reason")
@@ -183,6 +189,49 @@ def remove(directory: Path, attempt_id: str, reason: str) -> dict:
     state.save(directory, "attempts", rows)
     state.save(directory, "notebook", notebook)
     return {"ok": True, "removed": row["id"]}
+
+
+def _challenge_tries(directory: Path, entry: dict) -> list[dict]:
+    challenge = state.required(entry.get("challenge"), "the --challenge you tested", 1).casefold()
+    if not entry["seen_in_play"]:
+        raise ValueError("Cite live play of this tactic with --session and --frames")
+    session = entry["session"]
+    count = len(roster.signature(state.read_trace(directory, session)))
+    return [
+        row for row in state.load(directory, "attempts", [])
+        if row["challenge"].casefold() == challenge
+        and row.get("players", 1) == count
+    ]
+
+
+def tactic_history(directory: Path, entry: dict) -> list[dict]:
+    """Review every outcome with the tactic, even attempts abandoned or added after filing."""
+    approach = entry["approach"].casefold()
+    return [r for r in _challenge_tries(directory, entry) if r["approach"].casefold() == approach]
+
+
+def tactic_tries(directory: Path, entry: dict) -> list[dict]:
+    """Count completed tries with one tactic. Snapshot assistance is fine for this question."""
+    rows = [r for r in _challenge_tries(directory, entry) if r["outcome"] in ("win", "loss", "score")]
+    session = entry["session"]
+    shown = {
+        row["approach"].casefold() for row in rows
+        if row["session"] == session and any(row["start"] < f <= row["end"] for f in entry["frames"])
+    }
+    approach = " ".join(entry.get("approach", "").split()).casefold()
+    if not approach and len(shown) == 1:
+        approach = next(iter(shown))
+    if approach not in shown:
+        raise ValueError("Cite a completed try at this --challenge and specify its --approach")
+    tries = [row for row in rows if row["approach"].casefold() == approach]
+    if len(tries) < ENOUGH:
+        raise ValueError(
+            f"A dominant tactic needs at least {ENOUGH} completed tries with the same --challenge, "
+            f"--approach and player count. Recorded {len(tries)}, including assisted tries"
+        )
+    if not any(row["outcome"] in ("win", "score") for row in tries):
+        raise ValueError("A dominant tactic needs evidence of a win or score")
+    return tries
 
 
 def _summary(rows: list[dict], players: int) -> dict:

@@ -11,8 +11,17 @@ from . import scope, state
 SURFACES = {
     "menus": "Title, selection and settings screens: legible from a couch, consistent, clear how to go on and back.",
     "hud": "Score, health, prompts and markers during play: readable over every background, not colliding.",
-    "world": "Places and props in stills: clipping, floating, seams, flat lighting, placeholder or repeated art.",
-    "motion": "Characters, attacks, camera and effects in film strips: contact, sliding, popping, clipping mid-move.",
+    "world": (
+        "Compare regions in live sheet --novel for distinct identities and consistent art. "
+        "Check how metal, stone, glass, water, skin and foliage respond to light. "
+        "Look for floating props or feet, missing or over-dark shadows, exposed undersides, "
+        "seams, missing structures and impossible architecture."
+    ),
+    "motion": (
+        "Inspect anticipation, contact and recovery in film strips. Check hitbox alignment, "
+        "sliding feet, movement without body motion, abrupt pops and clipping mid-move. "
+        "Follow the camera through movement, turns, transitions and the first frames after stick release."
+    ),
     "overlays": "Pause, dialogs and transitions over the game.",
     "endings": "What appears on winning, losing, finishing or scoring.",
     "words": "Dialogue, objectives and signs where they appear: cut off, mistimed, or wrong for the moment.",

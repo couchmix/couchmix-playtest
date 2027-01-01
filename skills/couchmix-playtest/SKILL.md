@@ -46,7 +46,25 @@ When asked to continue, use `./playtest campaign next <camp>` first. To extend a
 ./playtest campaign resume <camp>
 ```
 
-Inspect the returned picture and `campaign goal <camp> list`. Close G01 with live evidence of play within scope, or the requested menu interaction for a menu check. Follow the [route and audit procedure](references/full-game.md) in both scopes.
+Inspect the returned picture and `campaign goal <camp> list`. Use three perspectives during one campaign.
+
+1. **Blind Newcomer.** Start at `cold-start`. Before trying an unfamiliar object, icon, counter, upgrade or new objective, predict what will happen. Use the game's own teaching first. Record the outcome before probing untried buttons. Repeat on first encounters throughout blind play.
+2. **Experienced Player.** During `deep-explore`, compare consecutive units and regions. Record which decisions, tactics and layouts changed, time spent repeating solved work, and what an optional detour paid off. Save clips of the best stretches and the drags. In `critique`, flag useful moves or mechanics the game never taught.
+3. **Mischievous Player.** Take short 30–60 second branches from named saves to ignore a mechanic, test a shortcut or compare two builds. Follow the [stress checks](references/adversarial.md) in Full and use relevant probes inside Targeted requests. Return to the main route after each check.
+
+Record a prediction at the **current frozen frame**. Use the session name, frame numbers and impression ID from your run. Inspect the new picture before recording what happened.
+
+```bash
+./playtest campaign impression <camp> expect --at run:7 --subject "2/3 above the gate" \
+  --expect "Taking the last token will open this gate"
+./playtest live act <camp>/sessions/run ls-right:18 --stage play
+./playtest campaign impression <camp> observe I01 --at run:8 --clarity surprising \
+  --saw "The gate stayed shut and the bonus meter filled"
+```
+
+New Full campaigns require an original prediction before critique. Entering critique ends blind play permanently. Resolve every prediction before the audit. For an ambiguous screen or a clarity fix, try a [fresh observer](references/live-tools.md#first-impressions).
+
+Close G01 with live evidence of play within scope, or the requested menu interaction for a menu check. Follow the [route and audit procedure](references/full-game.md) in both scopes.
 
 - **Full.** Complete the general goals for play, a finished unit, setback and recovery, starting choices and saved progress. Map individual goals for main content, side paths, modes, choices, systems and endings. Follow unlocks into optional and postgame content. Use the game's own structure. For endless play, finish a run and check its result.
 - **Targeted.** Get there by a legitimate route such as level select, an unlocked save or playing prerequisites. Tag unrelated travel and prerequisite play with `--stage access`. Switch to the relevant stage on arrival. Exercise the interactions, hazards, feedback and recovery inside each request.
@@ -62,24 +80,24 @@ For Full, complete a real 2P unit. Check controls, HUD and frame pacing at the g
 
 - Prefer MCP `live_act`. For instance, pass `{"session":"/absolute/path/to/session","commands":["ls-right:30","ls-right+a:18"],"stage":"play"}`. Inspect the returned image directly. Skip a separate file read when the preview is sufficient.
 - When your harness allows it, use a fast vision model or low reasoning effort for familiar navigation and routine retries. Respect any model or effort the user specified. Keep one agent in charge of the controllers. If routing is unavailable, keep the current model and routine decisions brief.
-- Switch to a strong vision model with high effort for unfamiliar mechanics, precise combat, repeated failures, unclear results, the Look and Story passes and the independent skeptical review. Inspect original screens, crops and motion strips for evidence. Use the 960×540 coordinate system for crops and HUD watches, even when the preview is 640×360.
+- Switch to a strong vision model with high effort for unfamiliar mechanics, precise combat, repeated failures, unclear results, the Look and Story passes and the independent skeptical review. Inspect original screens, crops and motion strips. Measure HUD watches and crops on the saved screen at the session's resolution, typically 960×540. The inline preview is smaller.
 
 ### Play deliberately
 
 - Tag each action with `--stage menu`, `play`, `combat`, `dialogue`, `result` or `access`. Use `access` only for unrelated prerequisites. Keep batches inside one stage so the report can separate access time from testing.
-- Find the health, lives or timer display and watch it: `live watch <session> hp=40,15,110,40:darker`. An action then stops as soon as that box changes, so you can send long moves and several commands at once. Make the box tight around the part that changes. `:darker` ignores health you gain; leave it off if losses don't darken the display. If it keeps stopping for nothing, raise the limit (`hp=40,15,110,40@0.3:darker`) or clear it. Tag menu moves `--stage menu` to disable persistent HUD watches for them.
+- Watch the health, lives or timer display with `live watch <session> hp=40,15,110,40:darker`. A sustained change stops the action. Make the box tight around the part that changes. Use `:darker` when losses darken the display. If it keeps stopping for nothing, raise the limit (`hp=40,15,110,40@0.3:darker`) or clear it. Tag menu moves `--stage menu` to disable persistent HUD watches for them.
 - Start with short moves. Stream three to six familiar commands at once when the path is safe. The game runs at 1× without pauses inside a batch. The last picture is exact. Earlier numbered images are labeled film samples and can predate the input. Use `each: true` (`--each`) for an exact picture after every command, or one move at a time if the next choice depends on the screen.
 - For slow travel, optionally set `stop_on_change: true` to catch a transition or large popup and `stop_on_stall: true` to stop on a nearly motionless screen while steering. Both default off. Animation can fool them. Keep batches short near hazards and rely on the HUD and direct observation in action games. Check `watch_event` and `dropped_commands`, then plan again from the returned picture.
-- When stuck, look at the last few screens before acting: `live strip <session> --from A --to B`. Then change one thing: timing, route, tool, character. Use `live probe` for controls you haven't tried.
-- Keep notes for your future self: `campaign note <camp> --control "rb=swap weapon" --lead "fence at the dock flickers" --note "crane drops every 3s"`.
+- When stuck, inspect `live strip <session> --from A --to B`. Vary one thing such as timing, route, tool or character. After testing what the game taught, use `live probe` for untried controls and note which you discovered only by probing.
+- Keep notes for your future self with `campaign note <camp> --control "rb=swap weapon" --lead "fence at the dock flickers" --note "crane drops every 3s"`.
 - At a lasting unlock or before taking a detour, reach an in-game save, `live stop <session>` and `campaign checkpoint <camp> <name> --note "where to resume, unlocks, next tactic"`. Use `campaign resume <camp>` to reattach or follow the saved progress. Verify it on screen. A snapshot might contain settings alone. A branch with `branch_reference` ends at an intermediate input whose exact original screen is unknown. If a game lacks saves, stay live and use replay when needed. Check for drift.
-- For a locked or stubborn goal, inspect the approach and failure frames, vary timing and route, change character or equipment, seek a missing unlock, then branch from a safe save. After exhausting blind options, move to critique for clues and return to live play. Use `campaign route <camp> defer G08 --note "take upper door with key"` to work another reachable target first. Return to deferred goals with the next tactic. Never grind unchanged inputs indefinitely.
+- For a locked or stubborn goal, inspect the approach and failure frames, vary timing and route, change character or equipment, seek a missing unlock, then branch from a safe save. After exhausting blind options, move to critique for clues and return to live play. Use `campaign route <camp> defer G09 --note "take upper door with key"` to work another reachable target first. Return to deferred goals with the next tactic. Never grind unchanged inputs indefinitely.
 
 ### Return to a save or reproduce a defect
 
 Choose a useful in-game save yourself when you want to try alternate paths or repeat a short sequence. Use [named saves and reproduction](references/live-tools.md#named-saves-and-reproduction). Capturing a running session stops it. Branch from the named save to keep playing. Inspect the new screen before acting. Control each branch separately and stop every session when done.
 
-A branch from a named save and its descendants default to assisted. Record `--from-start` only when you can show you played the whole challenge live from its beginning. Keep partial retries out of difficulty and progression claims. For a finding, replay from the original save with `campaign reproduce <camp> F01`. Check the old and new pictures, watches, log messages and drift. Reproduce again against an updated build when asked. Leave confirmation to independent review.
+A branch from a named save and its descendants default to assisted. Record `--from-start` only when you can show you played the whole challenge live from its beginning. Use assisted trials for stress checks. Keep partial retries out of solo difficulty and completion counts. For a finding, replay from the original save with `campaign reproduce <camp> F01`. Check the old and new pictures, watches, log messages and drift. Reproduce again against an updated build when asked. Leave confirmation to independent review.
 
 Use an exact screen for goal results whenever possible. A film sample can show something visible during a move. A prior image cannot prove what the move did.
 
@@ -92,11 +110,11 @@ Use an exact screen for goal results whenever possible. A film sample can show s
 
 Cite the frame that shows the result and explain what happened, e.g. `campaign goal <camp> close G02 reached --at cold-start:142 --reason "The raft docked and the gate opened"`. For levels, missions and main route entries, cite the end of one unassisted win or score. Include `--challenge "actual name"` for counted rooms or other units without an attempt. Enter a requested room and exercise its interactions. Demonstrate each specific check. Include a distinct relevant frame for each goal of the same kind.
 
-Reserve `not-applicable` for genuinely absent features and explain why. Leave a locked request open. A `blocked` claim requires three recorded losses in at least two genuinely different ways. Keep trying after the third loss. Blocked content prevents completion in both scopes.
+Reserve `not-applicable` for genuinely absent features and explain why. For stress checks explain individual omissions with `campaign stress <camp> absent`. Leave a locked request open. Ordinary `blocked` claims require three solo losses in at least two genuinely different ways. Keep trying after the third loss. The dedicated [multiplayer goal](references/multiplayer.md#when-multiplayer-itself-is-broken) has its own review rule.
 
 ## 2. Look
 
-Inspect anything that catches your eye during play. Review the evidence deliberately before finishing. For Full, cover menus, HUD, world, motion, overlays, endings and words. For Targeted, record a `campaign look` on the relevant surfaces inside the request. Include a film strip when motion matters.
+Inspect anything that catches your eye during play. For Full, cover menus, HUD, world, motion, overlays, endings and words. For Targeted, record a `campaign look` on the relevant surfaces inside the request. Branch with `campaign branch <camp> <name> --resolution 1080p` for fine 3D details and four-way split screens. Include a film strip when motion matters.
 
 ```bash
 ./playtest live strip <session> --from 40 --to 46 --out <camp>/evidence/slam-strip.png   # motion
@@ -134,10 +152,10 @@ Read the lines in context. Do they fit the moment, agree on names, give instruct
 ```
 
 - Before you call something a trap or a block, try to get out of it, and say how many presses that took.
-- Balance needs `--claim`. `difficulty` needs three fair recorded tries at the `--challenge`. `structure` covers a tactic that always wins, a useless pickup, or an economy that breaks. Don't file a difficulty opinion under another category.
+- Balance needs `--claim`. Use `difficulty` after at least three fair solo tries at the `--challenge`. Use `dominant` for a reliable winning tactic after at least three completed tries at that challenge with the same `--approach` and player count. Assisted tries count for this check. Reserve `structure` for demonstrated design problems such as an unusable pickup or broken economy.
 - Cite script lines with `--lines T0031`. Something you only read is reported as not seen in play.
 
-**Moments** are clips for a person to judge. Include at least one for Full. For Targeted, include clips only when they help assess the request. When several moments stand out, pick both the ones that seem best and the ones that drag, and ask one plain question about each.
+**Moments** are clips for a person to judge. Include at least one for Full and relevant clips for Targeted. Mark highlights with `--guess delight` and drags with `--guess tedium`. Ask one plain question about each. Only a person's `fun` vote puts a clip in **What to Protect**.
 
 ```bash
 ./playtest campaign moment <camp> add "Riding the boss's arm" --guess delight --session boss \

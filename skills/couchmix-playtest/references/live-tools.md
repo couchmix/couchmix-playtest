@@ -27,10 +27,10 @@ Full is the default. Any selector implies Targeted. If you specify `--scope targ
 ./playtest campaign init <game> --count 3 [--unit level]
 ./playtest campaign init <game> --target "Every boss" --target "Crafting"
 ./playtest campaign expand <camp>                    # extend an existing run to Full
-./playtest campaign resume <camp> [--save-from <name> | --fresh] [--players p1,guest]
+./playtest campaign resume <camp> [--save-from <name> | --fresh] [--players p1,guest] [--resolution 540p|1080p]
 ./playtest campaign checkpoint <camp> <name> --note "Where to continue"
-./playtest campaign route <camp> add main|side|mode|choice|system|ending "name" ["another"] [--after G08] [--within G02]
-./playtest campaign route <camp> defer G08 --note "retry plan"
+./playtest campaign route <camp> add main|side|mode|choice|system|ending "name" ["another"] [--after G09] [--within G02]
+./playtest campaign route <camp> defer G09 --note "retry plan"
 ./playtest campaign route <camp> audit --at session:frame --reason "how checked" [--absent "choice=only one car"]
 ./playtest campaign next <camp>                     # where things stand, what to do next
 ./playtest campaign gate <camp>                     # what still stops it from being done
@@ -54,6 +54,14 @@ Full is the default. Any selector implies Targeted. If you specify `--scope targ
 ./playtest campaign attempt <camp> list             # win rates and what is or isn't assessed
 ./playtest campaign attempt <camp> remove A03 --reason "..."
 
+./playtest campaign stress <camp> add lazy --attempt A01 --what "..." --result "..."
+./playtest campaign stress <camp> add shortcut --session <name> --from 2 --to 7 --what "..." --result "..."
+./playtest campaign stress <camp> add progression --attempt A02 --attempt A03 \
+  --setup "Starter" --setup "Upgraded" --what "..." --result "..."
+./playtest campaign stress <camp> absent <axis> --reason "..."
+./playtest campaign stress <camp> list
+./playtest campaign stress <camp> remove S01 --reason "..."
+
 ./playtest campaign look <camp> menus|hud|world|motion|overlays|endings|words --note "..." \
   --at session:frame [--image evidence/x.png] [--absent]
 
@@ -64,7 +72,7 @@ Full is the default. Any selector implies Targeted. If you specify `--scope targ
 
 ./playtest campaign finding <camp> add --title ... --category ... --severity ... --summary ... \
   [--impact ...] [--fix ...] [--session <name> --frames 5 6] [--evidence <file>...] [--repro <inputs>...] \
-  [--source path:line] [--lines T0012] [--claim difficulty|structure --challenge "..."]
+  [--source path:line] [--lines T0012] [--claim difficulty|structure|dominant] [--challenge "..."] [--approach "..."]
 ./playtest campaign finding <camp> update F01 [--status dropped] [--summary "..."] [any flag from add] \
   [--drop-evidence sessions/a/screens/004.jpg]   # after a reviewer calls part of it wrong
 ./playtest campaign finding <camp> list
@@ -82,28 +90,59 @@ In Targeted, use `--within` to attach a discovery to a requested goal. You may o
 
 Both scopes require a `campaign look`, resolved leads, a route audit with live evidence, and independent review. For Targeted, explain in `--reason` how you checked the requested content for omissions and what relevant visuals, motion and text you inspected. When extracting text, use `story <camp> read --path PATH` for the relevant sections. Acknowledge a filtered batch with `read --note "..."` to stay on that path or add `--path NEXT` to switch files. When `path_done` is true you can select another file. Use `story <camp> stop --reason "..."` if only unrelated text remains. For a pending batch, add `--note` to record what you read or `--exclude-pending` to leave those unrelated lines unread. Full requires all seven surfaces, all extracted text, and an audit explanation with `--absent` for each missing route kind.
 
-Finding categories are `graphics`, `ui`, `dialogue`, `mission`, `balance`, `feel` and `crash`. Severities are `blocker`, `major`, `minor` and `polish`.
+Finding categories are `graphics`, `ui`, `dialogue`, `mission`, `balance`, `feel` and `crash`. Severities are `blocker`, `major`, `minor` and `polish`. For balance, see [stress checks and the three-try rule](adversarial.md). A finding's `--approach` applies only to `--claim dominant`.
 
 `--session` takes the name under `<camp>/sessions/`. In attempts, moments and strips, `--from` is the frame before the first move and `--to` is the frame that shows the result. A bonus room played inside a level is its own attempt under its own name, and may lie inside the level's.
 
 Screens are numbered with at least three digits (`007.jpg`, `1000.jpg`), so sort them by number.
+
+## First impressions
+
+Predict from the last exact screen of a running session **before the next input**. Try the interaction using the cues the game gave you. Inspect the result. Resolve the returned ID once, citing a later live frame with its own picture. Complete this sequence before trying a wider `live probe`.
+
+```bash
+./playtest campaign impression <camp> expect --at run:12 --subject "Arrow beside the price" \
+  --expect "A opens a list of upgrades"
+./playtest live act <camp>/sessions/run a:6:20 --stage menu
+./playtest campaign impression <camp> observe I01 --at run:13 --clarity surprising \
+  --saw "The purchase was immediate" --note "No confirmation appeared"
+./playtest campaign impression <camp> list
+```
+
+Choose `clear`, `surprising` or `unclear`. If the result depends on restarting, use a session started after the prediction. New Full campaigns need an original prediction before critique. Returning to an earlier phase never restores blind play.
+
+For a high-value clarity check, branch from a named save on the build under test. Give a **fresh-context subagent** only the campaign and branch paths, current screen and a neutral task. Keep notes, earlier predictions, source and expected answers out of its context. Let it alone drive that branch for 2–3 minutes. Have it add `--fresh-eyes observer-2` to `campaign impression <camp> expect`, act, then use `campaign impression <camp> observe` normally. The observer's check stays separate from the original player's prediction.
 
 ## Named saves and reproduction
 
 ```bash
 ./playtest campaign snapshot <camp> dock --session session-01 --note "Before boarding the boat"
 ./playtest campaign snapshot <camp>                     # list names, notes, screens and parents
-./playtest campaign branch <camp> dock [--count 2]       # defaults to one live session
+./playtest campaign branch <camp> dock [--count 2] [--resolution 540p|1080p]
 ./playtest campaign reproduce <camp> F01 [--target /path/to/updated.tar.gz]
 ./playtest campaign reproduce <camp> --session session-02 --from 6 --to 12 [--box 40 15 110 40]
 ```
 
 - Save inside the game first. A snapshot **stops** the chosen session to flush the game's files. It stores the last screen and private copies of `/save` and any `/shared` data. Use a new name starting with a letter or digit, up to 80 characters using letters, digits, hyphens, underscores and dots. Existing names stay intact. Verify the restored progress in the game.
 - Branches boot in parallel when requested. Each entry in `branches` gives its own `session` and `screen`. The inline preview is for the first branch. Inspect the others before choosing moves. Use `live act` and `live stop` on each path. Pin a stopped session with `campaign checkpoint` to make it the preferred continuation.
-- For balance trials, record the variants on the same challenge with `attempt add --variant character=NAME`. Declare `--from-start` only for a complete live try with evidence of the start. A partial try from a snapshot stays assisted.
+- For balance trials, record the variants on the same challenge with `campaign attempt <camp> add ... --variant character=NAME`. Declare `--from-start` only for a complete live try with evidence of the start. A partial try from a snapshot stays assisted.
 - Reproduction accepts a finding with recorded frames or a session range. Pick the nearest meaningful save **before recording** the issue. The player must rebuild the state from the session's initial save. For frames 6–12, inputs 1–6 set up the check and 7–12 are tested. A whole session recorded from cold boot still needs its original prefix. Use `--snapshot NAME` to deliberately override the initial save. Never substitute the final save of a session for its starting state.
 - Supply `--target` for a repository or updated cart with the same game slug, or `--dir` for a different unpacked build. Inspect `sheet` and `diagnostics`. A screen match, watch event, and runtime error are separate observations. Check the full-size pictures when the affected area is small. For a divergent starting screen or interrupted replay, correct the route before evaluating a fix. Legacy sessions may lack per-move errors or watch settings.
-- MCP equivalents are `campaign_snapshot` with `campaign` alone to list, or with `name`, `session` and `note` to capture, `campaign_branch` with `campaign`, `name` and optional `count`, and `campaign_reproduce` with `campaign` plus `finding` or `session`, `from` and `to`. Optional reproduction arguments are `snapshot`, `target`, `build_dir` and `box`.
+- MCP equivalents are `campaign_snapshot` with `campaign` alone to list, or with `name`, `session` and `note` to capture, `campaign_branch` with `campaign`, `name` and optional `count`, `players` and `resolution`, and `campaign_reproduce` with `campaign` plus `finding` or `session`, `from` and `to`. Optional reproduction arguments are `snapshot`, `target`, `build_dir` and `box`.
+
+## Inspection at 1080p
+
+New sessions default to 960×540. For materials, shadows, seams and small split-screen text, use `--resolution 1080p` on `live start`, `campaign resume` or `campaign branch`. MCP `live_start` and `campaign_branch` take `"resolution":"1080p"`. Resume can reattach to a matching session. Replays inherit the recorded resolution by default.
+
+```bash
+./playtest campaign branch <camp> dock --resolution 1080p
+./playtest live status <session>
+./playtest live watch <session> meter=1450,45,1580,75
+./playtest live act <session> ls-right:24:18 --stage play --burst 6
+./playtest live crop <session>/screens/001.jpg 960 0 1920 540 --scale 1 --out <camp>/evidence/top-right.png
+```
+
+Measure `left,top,right,bottom` on the exact saved screen. At 1080p, frozen screenshots and burst frames are 1920×1080. Watches and reproduction boxes use those coordinates. Film and intermediate film samples stay 960×540. Use the actual source image dimensions for `live crop`.
 
 ## Prefer inline MCP images for live play
 
@@ -115,7 +154,7 @@ Example `campaign_init` arguments for two broad requests
 {"target":"nonsense","directory":"/path/to/camp","targets":["Every boss","Crafting"]}
 ```
 
-Use CLI words with `campaign_command`, for example `{"args":["resume","/path/to/camp"]}` or `{"args":["route","/path/to/camp","add","main","Forest boss","--within","G02"]}`.
+With `campaign_command`, pass the words after `campaign`. Put the absolute campaign path before the action, as in `{"args":["impression","/path/to/camp","list"]}` and `{"args":["stress","/path/to/camp","list"]}`. The same order applies to `{"args":["route","/path/to/camp","add","main","Forest boss","--within","G02"]}`. For resume, use `{"args":["resume","/path/to/camp"]}`.
 
 `live_start`, `live_act`, `live_probe`, `live_strip`, `live_sheet` and `live_crop` return text JSON first and a JPEG image alongside it. Resume also includes a picture when it has a screen. Routine previews fit 640×360. Sheets, strips and crops fit 2048×2048. Inspect that picture in the same turn. For a missing preview, a text-only client or fine detail, open the path in the JSON. Never resend an input just to see its result.
 
@@ -125,10 +164,10 @@ Example `live_act` arguments for a known safe corridor
 {"session":"/path/to/camp/sessions/cold-start","commands":["ls-right:72","ls-up:45"],"stage":"play","stop_on_change":true,"stop_on_stall":true}
 ```
 
-- Commands stream at 1×. Each executed command gets a frame ID, tick count and verified controller state. The final `screen` is a full 960×540 frozen capture on disk. The 12 fps film preserves motion. For exact screenshots after every command, set `each` to true. The inline reply then shows the sheet. A probe also returns its sheet. With `burst` alone, the motion strip appears inline.
+- Commands stream at 1×. Each executed command gets a frame ID, tick count and verified controller state. The final `screen` is a frozen capture at session resolution. The 12 fps film preserves motion. For exact screenshots after every command, set `each` to true. The inline reply then shows the sheet. A probe also returns its sheet. With `burst` alone, the motion strip appears inline.
 - For an intermediate `steps` entry, `sample.tick` is when the camera sampled the screen. The step's `ticks` is when the input ended. If `sample.step` differs from `frame_id`, that image is from before the command. Use a frozen capture to check an outcome. `live_strip`, attempts and moments use the input boundaries. An attempt must end on a frame with its own picture. A replay preserves the original pauses. A branch ending on a sample has a `branch_reference` because drift cannot be measured against an exact picture.
 - `stop_on_change` and `stop_on_stall` apply only to this call, including menus. A substantial jump that settles can trigger `screen-change`. About a second of nearly stationary video during continuous directional input can trigger `stall`. Both default off. Small prompts, slow fades and animated walls can evade detection. These hints are best for quiet stretches. Use short observed moves in combat.
-- When any watch trips, inspect `watch_event`, the shortened `input`, and the unsent `dropped_commands`. Reassess before sending more. Map preview coordinates to the original 960×540 image before setting boxes or crops.
+- When any watch trips, inspect `watch_event`, the shortened `input`, and the unsent `dropped_commands`. Reassess before sending more. Map preview coordinates to the original image before setting boxes or crops.
 
 ## Live Session Commands
 
@@ -164,12 +203,12 @@ Use `--players` on campaign init, resume, branch or live start. Pass a number or
 # Freeze after each command and return one sheet with all the exact images
 ./playtest live act <session> "ls-right:40" "ls-right+a:20" "x:8:12" --stage play --each
 
-# Probe untried controls (auto-stops on first screen transition unless --all is passed)
+# After testing taught controls, probe the rest (stops on first transition unless --all is passed)
 ./playtest live probe <session>
 ./playtest live probe <session> --controls a b x y rb lb rt lt --all
 ./playtest live probe <session> --stage access --controls a start   # prerequisites only
 
-# End an action early when a box on screen changes (960x540 coordinates), such as health.
+# End an action early when a box changes. Measure in session pixels, e.g. 960×540 at 540p.
 # The reply then has watch_event and dropped_commands. Boxes stay set until --clear.
 # :darker or :brighter only counts changes that way, so :darker ignores a heart you gain.
 # After it stops a move, a box rests for 45 ticks while the display settles. A second loss within

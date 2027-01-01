@@ -1,0 +1,63 @@
+# Stress checks
+
+In a new Full campaign or after `campaign expand`, find the stress goal with `campaign goal <camp> list`. In Targeted, try the checks that fit the request. An older campaign without this goal keeps its original requirements.
+
+Save before a consequential choice or encounter. [Name the save](live-tools.md#named-saves-and-reproduction), branch, verify the starting state and try one change for 30–60 seconds. Follow a challenge through its result even if it takes longer. Without saves, repeat the route live. Save exact pictures at **both ends** of every test, including linked attempts. Record what resisted the shortcut as carefully as what broke. Substitute actual IDs, actions, outcomes and frame numbers below.
+
+## Lazy
+
+What can you ignore and still win? Hold a single input without moving, repeat one move, ignore a taught defense or skip an upgrade. Record a real win, loss or final score. For a loss explain the cause. For a score include the value.
+
+```bash
+./playtest campaign attempt <camp> add "Relay final" --session trial --from 6 --to 31 \
+  --approach "hold accelerate only" --outcome win
+./playtest campaign stress <camp> add lazy --attempt A01 \
+  --what "Held accelerate from the start without steering" --result "Finished first with two collisions"
+```
+
+One win warrants a retry. To claim a tactic reliably beats an encounter, record **at least three completed attempts** with the same challenge name, approach and player count. Include failures, check for luck and compare with ordinary play. Cite a winning or scoring frame from a matching attempt. Keep snapshot trials marked assisted unless you can show a complete fresh start. Assisted tries count toward this check and stay out of solo difficulty statistics.
+
+```bash
+./playtest campaign finding <camp> add --category balance --severity major \
+  --claim dominant --challenge "Relay final" --approach "hold accelerate only" \
+  --title "Steering is optional in the final" --session trial --frames 7 31 \
+  --summary "Won all three trials by holding accelerate. Contact with the rail corrected every turn."
+```
+
+An ordinary `--claim structure` such as an item the shop can never sell needs direct evidence, with no three-try rule.
+
+## Shortcut
+
+Carry a resource or state through a transition, solve steps out of order, or try going around a gate. Hold direction through a doorway, reverse immediately after entry, then try a diagonal entry. Check where you end up, whether you can return, and whether the next objective still works.
+
+```bash
+./playtest campaign stress <camp> add shortcut --session detour --from 8 --to 12 \
+  --what "Crossed the finish before the last checkpoint" --result "No win. The missing marker lit up."
+```
+
+Use a recorded `--attempt A02` for a whole challenge or a live span for a boundary check. Start just before the test, make at least two live gameplay moves and finish on an exact live picture. Keep prerequisite access out of the span. Use `--each` for exact intermediate frames.
+
+## Progression
+
+Branch twice from the same mid-game save. Replay the same encounter with and without an upgrade, or change one build, loadout or character. Compare actual decisions, hits taken, time, resources and outcomes. Label each setup in evidence order.
+
+```bash
+./playtest campaign stress <camp> add progression --attempt A03 --attempt A04 \
+  --setup "Standard tires" --setup "Rain tires" --what "Braked at the same wet bend" \
+  --result "Standard tires slid past the turn. Rain tires held the line."
+```
+
+For two live spans replace the attempts with `--session stock --from 5 --to 11 --session tuned --from 7 --to 13`. Apply the same gameplay and exact endpoint checks to each span.
+
+## Finish
+
+Use `campaign stress <camp> absent progression --reason "Single fixed loadout and course. No upgrade or character choices in the menus or results."` only when that dimension genuinely doesn't exist. Explain where the reviewer can check. Apply the same rule to other axes, for example `lazy` in a sandbox with no challenge or score. Keep untested checks open.
+
+Check all three axes with `campaign stress <camp> list`. Reopen the goal before editing a closed ledger. Correct a mistaken entry with `campaign stress <camp> remove S01 --reason "..."` and record its replacement. File findings separately. Close the stress goal using its actual ID and summarize outcomes and finding IDs. The ledger supplies the evidence.
+
+```bash
+./playtest campaign goal <camp> close G07 reached \
+  --reason "Holding accelerate won three times (F01). Skipping a checkpoint failed. Rain tires helped on wet turns."
+```
+
+Ask the independent reviewer to check each start, result, setup and absence reason against the game, and to flag any unreported exploit.

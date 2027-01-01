@@ -33,11 +33,13 @@ def _claim(item: dict) -> dict:
     keys = _FINDING if item["id"].startswith("F") else _GOAL
     if "interrupted_session" in item:
         keys += ("interrupted_session",)
+    if item.get("claim") == "dominant":
+        keys += ("approach", "attempts")
     if item["id"].startswith("G"):
         # Leave fingerprints of pre-scope goals unchanged.
         scoped = ("kind", "after", "within", "requested", "counted", "challenge", "members")
         scoped += ("targets", "target_fingerprints", "leads", "critique_fingerprint")
-        scoped += ("finding", "finding_fingerprint")
+        scoped += ("finding", "finding_fingerprint", "probes")
         keys += tuple(k for k in scoped if k in item)
     return {k: item.get(k) for k in keys}
 
@@ -55,6 +57,11 @@ def standing(item: dict, rounds: list[dict]) -> dict | None:
     return None
 
 
+def _tactic_fingerprint(directory: Path, item: dict) -> str:
+    data = json.dumps(attempts.tactic_history(directory, item), sort_keys=True)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
 def waiting(directory: Path) -> list[dict]:
     rounds = state.load(directory, "reviews", [])
     items = [f for f in state.load(directory, "findings", []) if f["status"] != "dropped"]
@@ -63,7 +70,14 @@ def waiting(directory: Path) -> list[dict]:
     for item in items:
         verdict = standing(item, rounds)
         # A refuted claim that was simply made again is still refuted.
-        if verdict is None or verdict["verdict"] not in ("upheld", "overstated"):
+        if (
+            verdict is None
+            or verdict["verdict"] not in ("upheld", "overstated")
+            or (
+                item.get("claim") == "dominant"
+                and verdict.get("tactic_history") != _tactic_fingerprint(directory, item)
+            )
+        ):
             out.append(item)
     return out
 
@@ -181,7 +195,7 @@ def _snapshot_attempts(directory: Path, frame) -> list[str]:
     for a in rows:
         status = "counted" if a["outcome"] != "abandoned" else "abandoned, excluded"
         if a["assisted"]:
-            status = "assisted, excluded"
+            status = "assisted, excluded from difficulty"
         if a.get("from_start"):
             status += ", declared `--from-start`"
         start = frame(f"{a['session']}:{a['start']}")
@@ -311,7 +325,9 @@ def packet(directory: Path) -> dict:
         (
             "For a finding, check that the evidence shows it, that it isn't intended, how easily a "
             "player gets past it, and whether a claim about difficulty is hiding under another "
-            "category. For a goal, check that the cited frame shows it happening. Be strict about "
+            "category. Reject repeatable winning tactics filed as structure or without three "
+            "completed tries using that tactic. For a goal, check that the cited frame shows it "
+            "happening. Be strict about "
             "`not-applicable` and `blocked`."
         ),
         "",
@@ -346,6 +362,8 @@ def packet(directory: Path) -> dict:
         *_snapshot_attempts(directory, frame),
     ]
     mode = campaign.get("scope")
+    if not any(item.get("key") == "stress" for item in items):
+        lines += _probe_lines(directory, state.load(directory, "stress", []), frame)
     if mode in ("full", "targeted", "targets"):
         lines += [
             f"## Scope · {mode}", "", campaign["goal"], "",
@@ -371,6 +389,52 @@ def packet(directory: Path) -> dict:
         lines += _describe(directory, folder, item, earlier, frame)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return {"ok": True, "packet": str(path), "items": [i["id"] for i in items]}
+
+
+def _try_label(row: dict) -> str:
+    outcome = row["outcome"]
+    if outcome == "score":
+        outcome += f" {row['score']}"
+    if row.get("cause"):
+        outcome += f" ({row['cause']})"
+    assistance = "assisted" if row.get("assisted") else "unassisted"
+    variant = ", ".join(f"{k}={v}" for k, v in row.get("variant", {}).items())
+    setup = f" · {variant}" if variant else ""
+    return (
+        f"{row['id']} · {row.get('players', 1)}P · {row['challenge']} · {row['approach']} · "
+        f"{outcome} · {assistance}{setup}"
+    )
+
+
+def _span_line(span: dict, frame, label: str) -> str:
+    session = span["session"]
+    start = frame(f"{session}:{span['start']}")
+    end = frame(f"{session}:{span['end']}")
+    return f"- {label} · Start {start} → End {end}"
+
+
+def _probe_lines(directory: Path, probes: list[dict], frame) -> list[str]:
+    if not probes:
+        return []
+    rows = {r["id"]: r for r in state.load(directory, "attempts", [])}
+    lines = [
+        "### Stress tests", "",
+        ("Check each start and outcome. Compare the setups and verify each absence. "
+         "Check whether a broken tactic or shortcut was filed as a finding."), "",
+    ]
+    for probe in probes:
+        heading = f"**{probe['id']} · {probe['axis']}**"
+        if "absent" in probe:
+            lines += [f"{heading} · Absent — {probe['absent']}", ""]
+            continue
+        lines += [f"{heading} · {probe['what']} → {probe['result']}", ""]
+        for span in probe["spans"]:
+            label = _try_label(rows[span["attempt"]]) if "attempt" in span else "Live play"
+            if "setup" in span:
+                label = f"{span['setup']} · {label}"
+            lines.append(_span_line(span, frame, label))
+        lines.append("")
+    return lines
 
 
 def _describe(directory: Path, base: Path, item: dict, earlier: list[dict], frame) -> list[str]:
@@ -413,9 +477,15 @@ def _describe(directory: Path, base: Path, item: dict, earlier: list[dict], fram
             lines.append(f"- {lead['id']} {lead['text']} ({lead['status']}){note}")
         if item.get("reason"):
             lines.append(f"- Reason given: {item['reason']}")
-        lines += [f"- Shown in {frame(p)}" for p in item.get("evidence", [])]
+        covered = set()
+        if item.get("key") == "stress":
+            lines += ["", *_probe_lines(directory, item["probes"], frame)]
+            covered = {
+                f"{s['session']}:{s['end']}" for probe in item["probes"] for s in probe.get("spans", [])
+            }
+        lines += [f"- Shown in {frame(p)}" for p in item.get("evidence", []) if p not in covered]
         rows = {a["id"]: a for a in state.load(directory, "attempts", [])}
-        for name in item.get("attempts", []):
+        for name in ([] if covered else item.get("attempts", [])):
             a = rows[name]
             result = f"lost to {a['cause']}" if a["outcome"] == "loss" else a["outcome"]
             place = f"{a['session']}:{a['end']}"
@@ -445,7 +515,17 @@ def _describe(directory: Path, base: Path, item: dict, earlier: list[dict], fram
         for row in state.load(directory, "script", {}).get("rows", []):
             if row["id"] in item.get("lines", []):
                 lines.append(f"- {row['id']} `{row['path']}:{row['line']}`: “{row['text']}”")
-        if item.get("challenge"):
+        if item.get("claim") == "dominant":
+            lines.append(f"- Check the claimed dominant tactic · {item['approach']}")
+            for trial in attempts.tactic_history(directory, item):
+                label = _try_label(trial)
+                if trial["outcome"] == "abandoned":
+                    label += " · excluded from the three completed tries"
+                elif trial["id"] not in item["attempts"]:
+                    label += " · recorded after the claim"
+                lines.append(_span_line(trial, frame, label))
+            lines.append(f"- {attempts.CAVEAT}")
+        elif item.get("challenge"):
             for part in attempts.assess(directory, item["challenge"]):
                 if item.get("claim") == "difficulty" and part["players"] > 1:
                     continue
@@ -501,6 +581,8 @@ def submit(
         "fingerprint": fingerprint(item),
         "at": state.now(),
     }
+    if item.get("claim") == "dominant":
+        row["tactic_history"] = _tactic_fingerprint(directory, item)
     rounds.append(row)
     if relation != "self":
         if finding and verdict in ("upheld", "overstated"):
@@ -515,7 +597,7 @@ def submit(
                 scope.invalidate(rows, within=item.get("within"))
             for key in (
                 "evidence", "reason", "closed", "attempts", "challenge", "members",
-                "finding", "finding_fingerprint",
+                "finding", "finding_fingerprint", "probes",
             ):
                 item.pop(key, None)
             item["status"] = "open"
@@ -533,4 +615,4 @@ def missing(directory: Path) -> list[str]:
     if not items:
         return []
     names = ", ".join(i["id"] for i in items)
-    return [f"A second agent still has to review {names} (campaign review packet)"]
+    return [f"A second agent still has to review {names} (campaign review CAMPAIGN packet)"]

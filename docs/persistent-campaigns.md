@@ -13,7 +13,7 @@ Choose between **Full** and **Targeted**. The [skill](../skills/couchmix-playtes
 
 ### Full
 
-“Playtest Nonsense” and “test the whole game” both start a Full campaign. `campaign init <game>` defaults to `--scope full`. In a new Full campaign, `goals.json` starts with five general goals and an inventory check. Multiplayer games add a goal for two-player play and verification at the game's local maximum, up to four players. For games advertising more than four players, the report flags those higher counts as untested.
+“Playtest Nonsense” and “test the whole game” both start a Full campaign. `campaign init <game>` defaults to `--scope full`. The table shows the starting goals for a new campaign. Check the actual IDs with `campaign goal <camp> list`, especially after expanding a shorter campaign.
 
 | Goal | What to verify |
 | --- | --- |
@@ -23,6 +23,8 @@ Choose between **Full** and **Targeted**. The [skill](../skills/couchmix-playtes
 | G04 | Actually play different starting choices when available. Cite at least two moments. |
 | G05 | Restart from a save and verify progress on screen. |
 | G06 | Check the complete route for omissions and submit it for review. |
+| G07 on multiplayer games | Finish a two-player unit and check controls up to the local maximum of four players. The report flags higher advertised counts as untested. |
+| G07 on solo games, G08 on multiplayer games | [Stress-test mechanics, boundaries and progression](#mischievous-player) and summarize the results. |
 
 The game defines the units. Follow its menus, maps, counters, unlocks and text to add individual main units, side paths, modes, choices, systems and endings. Include postgame content. Record a win or score for each main unit. For an endless game, finish a run and check its result. Explain what varied across runs and the limits of what was tested.
 
@@ -33,6 +35,60 @@ A selector implies `--scope targeted`. A count such as `--count 3` means three d
 The agent discovers what belongs inside each request as it plays. Attach concrete goals to the request with `campaign route <camp> add main "Forest boss" --within G02`. Use the ID from `campaign goal <camp> list`. Any requested goal can have children. Each `--target` needs at least one. Resolve the children first, then close the request with live evidence and a specific observation in `--reason`.
 
 Tag unrelated prerequisite play with `--stage access`. Reaching a locked area can require a long detour. Keep that time separate from the work done inside the request. Report what the agent actually exercised there.
+
+### Blind newcomer
+
+Use three perspectives during one campaign. Start blind during `cold-start` and pause at each unfamiliar icon, counter, choice or change of objective during exploration. Record what you think will happen **before** the next input. Try what the game taught you first. Save `live probe` for later, then flag useful controls the game never introduced during `critique`.
+
+For example, suppose the current screen of a running session shows a highlighted option. Set `camp` to the campaign directory and use the actual session name, frame numbers and returned impression ID.
+
+```bash
+./playtest campaign impression "$camp" expect --at cold-start:4 \
+  --subject "Highlighted route" --expect "A opens a preview before I choose"
+./playtest live act "$camp/sessions/cold-start" a:6:30 --stage menu
+./playtest campaign impression "$camp" observe I01 --at cold-start:5 \
+  --saw "The next stage started immediately" --clarity surprising
+```
+
+New Full campaigns need an original prediction before critique. Resolve every prediction with a later live move before the route audit. Entering critique permanently ends the original blind pass. For an ambiguous screen or a clarity fix, give a fresh agent a snapshot branch and two or three minutes to repeat the check without source access or campaign notes. Have that agent use `campaign impression "$camp" expect --fresh-eyes <observer>` with the usual prediction flags. These observations remain separate from the original player's predictions.
+
+### Experienced player
+
+During `deep-explore`, compare consecutive encounters and regions. Did the layout change the winning approach? Count actual decisions and time spent waiting, traveling or repeating solved work. Check whether optional detours reward the effort. Mark both highlights and drags as [moments for a person to judge](#6-fun-is-a-question-for-a-person).
+
+In multiplayer, try simultaneous actions at separate prompts. Check who owns a setting, upgrade or reward and whether one player can commit the whole party accidentally. Follow each player through crowded scenes, separation, defeat and recovery. Identify where cooperation matters and where extra players make the challenge trivial or the screen hard to read.
+
+### Mischievous player
+
+Take short, 30–60 second branches from [named saves](#named-saves-and-reproduction) during exploration. Continue to a real outcome when testing a tactic. New Full campaigns require all three checks. In Targeted, use the checks that help answer the request.
+
+| Check | Experiment | Evidence in `stress.json` |
+| --- | --- | --- |
+| `lazy` | Stand still, hold one input or ignore a taught mechanic. | A recorded attempt ending in a win, loss or score. |
+| `shortcut` | Go around an obstacle, solve steps out of order or carry a resource across a transition. | A recorded attempt or a span with at least two live gameplay moves and an exact final frame. |
+| `progression` | Replay one encounter from a mid-game save, changing one upgrade, build or character. | Two attempts or two live spans with distinct setup labels. Compare the outcomes. |
+
+Use exact screenshots for both the frame immediately before the experiment (`--from`) and the result (`--to`). Keep prerequisite access outside the span. Use `live act --each` when you need exact intermediate frames. In this solo example, A01 and A02 already cover the two builds. The new attempt returns A03. Substitute the actual session names, IDs and results.
+
+```bash
+./playtest campaign attempt "$camp" add "Trial 1" --session baseline --from 3 --to 15 \
+  --approach "Hold forward" --outcome loss --cause "Missed the turn"
+./playtest campaign stress "$camp" add lazy --attempt A03 \
+  --what "Held forward without steering" --result "Missed the first turn"
+./playtest campaign stress "$camp" add shortcut --session detour --from 4 --to 8 \
+  --what "Bypassed the first checkpoint" --result "Finish required the skipped checkpoint"
+./playtest campaign stress "$camp" add progression --attempt A01 --attempt A02 \
+  --setup Starter --setup Upgraded --what "Repeated the course after upgrading" \
+  --result "The faster build saved four seconds but needed earlier turns"
+./playtest campaign stress "$camp" list
+./playtest campaign goal "$camp" list
+./playtest campaign goal "$camp" close G07 reached \
+  --reason "Steering and checkpoints mattered. The upgrade changed timing. No defects found."
+```
+
+For a comparison without recorded attempts, supply two non-overlapping `--session S --from A --to B` spans in setup order. If a check genuinely has no counterpart, give a reason the reviewer can verify, for example `campaign stress "$camp" absent progression --reason "All courses use the same fixed equipment and character"`. File any defects separately and include their IDs in the stress goal's closing reason. The goal takes its evidence from the ledger.
+
+Watch how often you reopen a map and whether its directions match the game. Hold the stick across an entrance, reverse immediately and try a diagonal approach. Check for invisible barriers, solids you can cross and views that disagree with the next space. Follow objects attached to moving or rotating platforms, trace projectiles back to their origin and watch for a camera that keeps the player visible while hiding a prompt.
 
 ### Evidence and completion
 
@@ -50,7 +106,7 @@ A campaign's `--players` selects a default roster. `campaign resume` follows the
 
 The dedicated Full multiplayer goal needs an unassisted two-player win or score and isolated input evidence for each pad in that attempt. For games supporting more players, repeat the independent controls check in one session at the local maximum. Tag each isolated move with `--stage play`. Describe joining, HUD layout and frame rate. If a verified defect prevents this check, close that goal with `blocked --finding F01 --reason "..."`. The exception applies only while the linked finding has independent confirmation. [See the evidence checklist](../skills/couchmix-playtest/references/multiplayer.md).
 
-Use `campaign expand` to extend a shorter run to Full while retaining its evidence, saves and review history. Check the updated goals and account for the rest of the game.
+Use `campaign expand` to extend a shorter run to Full while retaining its evidence, saves and review history. Expansion adds the stress goal. If critique already began without a blind prediction, the report records that gap. Check the updated goals and account for the rest of the game.
 
 ### Named saves and reproduction
 
@@ -62,29 +118,35 @@ Use `campaign checkpoint` to choose a preferred continuation. Use `campaign snap
 4. For short replays, begin a session from the closest useful save, then play through the issue. `live start --replay-from SESSION --until N` inherits the **starting** save of SESSION, even across replay generations. Override with `--save-from DIR` when deliberately trying another save. Standalone replay and sweep inherit the original starting save too.
 5. Recheck a recorded finding with `campaign reproduce <camp> F01` or a range with `campaign reproduce <camp> --session session-02 --from 6 --to 12`. In the latter case, moves 1–6 establish the state. Moves 7–12 form the test. Each replay starts at the recorded session's boot and stops at the outcome. Only inputs in this session are needed, including any replay prefix it recorded. A missing save fails explicitly. Supply `--snapshot NAME` to substitute a named starting save. It must make sense for the same input sequence.
 
-Use `--target /path/to/game` or `--target /path/to/cart.tar.gz` for another build of the same game, or `--dir PATH` for an unpacked build under the original manifest. Compare a small HUD element with `--box LEFT TOP RIGHT BOTTOM` in 960×540 screen coordinates. Check the two recorded program hashes to see which builds ran.
+Use `--target /path/to/game` or `--target /path/to/cart.tar.gz` for another build of the same game, or `--dir PATH` for an unpacked build under the original manifest. Reproduction inherits the original session's resolution. Compare a small HUD element with `--box LEFT TOP RIGHT BOTTOM` in that session's pixels. Check the two recorded program hashes to see which builds ran.
 
 Each reproduction has a separate recording, side-by-side screenshots and a diagnostic JSON file under `reproductions/`. The campaign report links the evidence. Reproductions earn no coverage, add no balance attempts and never change a finding's status. Inspect the images, the watch names and timing, and the exact runtime errors first seen during the checked moves. Session-wide errors are listed separately. A similar image can hide a small defect. Review the evidence even when signals match. Earlier drift, a dropped input, an approximate outcome image or missing event history can make a result inconclusive. A difference in the outcome alone cannot prove that a fix works.
 
-## 2. Attempts are the only basis for difficulty claims
+## 2. Evidence for balance claims
 
-`attempts.json`. Time and moves come from the recording. Overlapping and tiny attempts are refused.
+Record each try with `campaign attempt <camp> add`. Time and moves in `attempts.json` come from the recording. Each try needs at least two live moves and two seconds of its own play. Attempts at the same challenge cannot overlap.
 A try loaded from a named snapshot, including later sessions on its line, defaults to `assisted`.
 The same applies to a try begun directly from an input replay. Use `--from-start` only when the
 entire challenge was played live, with a start screen the reviewer can verify and no conflicting
 recorded attempt. For example, loading a character selection save can permit a complete race.
 Reloading halfway through the race only tests that section. Assisted tries remain visible and
 are excluded from difficulty, fair wins and losses. Ordinary main-route save continuation keeps
-its previous treatment. Difficulty is assessed at
-three fair finished tries, per challenge and per variant. Balance claims about structure (a dominant
-tactic, a useless pickup) don't need tries, only evidence.
+its previous treatment.
 
-The report explains that the game was frozen while the agent made decisions.
+Use `campaign finding <camp> add --category balance` with the claim that fits the evidence.
+
+| Claim | What supports it |
+| --- | --- |
+| `--claim difficulty` | Three completed unassisted solo tries at the named `--challenge`. Comparing variants requires three per variant. The report explains how pausing between inputs affects reaction time. |
+| `--claim dominant` | At least three completed tries at the same `--challenge` with the same `--approach` and player count, including a win or score. Assisted branches count. Cite one of the tries with `--session` and `--frames`. Report all outcomes so a reviewer can judge whether the tactic wins reliably. |
+| `--claim structure` | Direct evidence of a design issue such as an item the player can never afford. There is no minimum attempt count. |
 
 ## 3. Film and watches
 
 A thread films at 12 fps while the game runs, indexed by game tick. Stopping a session encodes
 `film.mp4`, where second N is tick 60N. `live strip` and moment clips are cut from it.
+
+For fine visual checks or four-player split screens, start an inspection branch with `campaign branch <camp> dock --resolution 1080p`. Check the resolution in `live status`. Exact screenshots and `--burst` frames use 1920×1080 pixels there. Use the session size for watches and the source image size for `live crop`. Film and intermediate film samples stay at 960×540, the default play resolution.
 
 A `live act` streams inputs at 1× with one final freeze, then commits the trace once. A row records each executed command, its controller readbacks and the cumulative input ticks. The last screenshot is captured while frozen. Intermediate rows link an existing JPEG from the film and include `sample` with the capture tick and originating step. If the camera missed a short command, its row references a prior image and cannot establish a new result. Attempts, clips and strips still use command boundaries. `--each` freezes after every input and produces a contact sheet. Replays preserve those pauses and older traces keep their original behavior.
 
@@ -99,19 +161,21 @@ sends the same thing. Unsent commands are listed in `dropped_commands`. Persiste
 
 Record a `campaign look` with evidence and a concrete observation. Full covers all seven surfaces. Targeted covers the surfaces relevant to the request. Judge motion from a film strip made with `live strip` and cite it with `--image`.
 
+For `world`, compare regions with `live sheet <session> --novel`, then inspect native screenshots for material response to light, ground contact, shadow density, gaps in the scenery and consistency of art direction. For `motion`, follow anticipation, contact and recovery. Check for sliding, clipping and hits that disagree with the visible action. Include turns, transitions and the first frames after releasing the stick to see whether the camera settles.
+
 After live play, enter critique. `campaign story <camp> extract` finds player-facing text in the source or cart. Full requires reading every extracted batch, with a note on each. Targeted examines text relevant to the request, such as the prompts and dialogue for a particular mission. If you extract text in Targeted, filter with `read --path PATH` and explain any unrelated text left unread with `stop --reason "..."`. Cross-check the text against what appeared during play. Text in pictures, audio, compiled packs and comments can escape extraction.
 
 ## 5. A second agent sets severity
 
-Findings start as hypotheses and only a review confirms them. The packet leaves out the author's
-severity and suggested fix, and includes goal claims. The reviewer's severity is the reported one.
-`unclear` and edited items go back in the queue, refuted goals reopen, and the history is kept.
-Self-reviews are stored but don't count. The tool can't prove that a reviewer is independent, so
-the report names them.
+Run `campaign review <camp> packet` and give the packet to an independent reviewer. Ask them to check both ends of each stress probe, its linked attempts and any explanations for absent features. They should also check that important discoveries have findings.
+
+Findings start as hypotheses. The packet includes goal claims and leaves out the author's severity and suggested fix. The report uses the reviewer's severity. An `unclear` verdict or a subsequent edit sends the item back for review. Refuted goals reopen. The report names the reviewer and retains the history, including self-reviews that do not count toward completion.
 
 ## 6. Fun is a question for a person
 
-`campaign moment <camp> add` cuts a clip with a question. Full requires at least one clip. For Targeted, choose clips only when they help assess the request. The report page plays the clips and saves the person's answers to a file. Save clips before the audit so the reviewer can inspect the evidence.
+`campaign moment <camp> add` cuts a clip with a question. Use `--guess delight` for promising highlights, `--guess tedium` for drags or `--guess unsure` when the experience could go either way. Full requires at least one clip. For Targeted, choose clips only when they help assess the request. Save clips before the audit so the reviewer can inspect the evidence.
+
+The report page plays the clips and saves the person's answers to a file. Run `campaign moment <camp> import answers.json` and regenerate the report with `campaign report <camp>`. A human vote of `fun` puts a clip in **What to Protect (Human-Confirmed)**. The report keeps the agent's guess separate.
 
 ## Compatibility
 

@@ -246,6 +246,7 @@ def gather(directory: Path, coverage: dict) -> dict:
         "moments": clips,
         "protected": [m for m in clips if any(a["verdict"] == "fun" for a in m["answers"])],
         "impressions": state.load(directory, "impressions", []),
+        "stress": state.load(directory, "stress", []),
         "balance": attempts.assess(directory),
         "snapshots": snapshots.list_snapshots(directory),
         "reproductions": state.load(directory, "reproductions", []),
@@ -321,12 +322,29 @@ def _impression(row: dict):
     return label, detail, links
 
 
+def _stress_probe(row: dict):
+    label = f"{row['id']} · {row['axis']}"
+    if "absent" in row:
+        return label, f"Absent · {row['absent']}", []
+    detail = f"Tried “{row['what']}” · Result “{row['result']}”"
+    links = []
+    for span in row["spans"]:
+        start = f"{span['session']}:{span['start']}"
+        end = f"{span['session']}:{span['end']}"
+        context = [span[key] for key in ("setup", "attempt") if key in span]
+        links.append((" · ".join([*context, f"Start · {start}"]), _frame_path(start)))
+        links.append((f"End · {end}", _frame_path(end)))
+    return label, detail, links
+
+
 def _bookmarks(g):
     """Share link destinations and evidence labels between both reports."""
     if g["impressions"]:
         priority = {"unclear": 0, "surprising": 0, "clear": 2}
         rows = sorted(g["impressions"], key=lambda row: priority.get(row.get("clarity"), 1))
         yield "First impressions", [_impression(row) for row in rows]
+    if g["stress"]:
+        yield "Stress tests", [_stress_probe(row) for row in g["stress"]]
     inspections = []
     for session in g["coverage"]["sessions"]:
         if size := inspection_resolution(session):
@@ -446,7 +464,7 @@ def markdown(directory: Path, g: dict) -> str:
         lines += ["", f"## {title}", ""]
         for label, detail, links in items:
             refs = " · ".join(f"[{_md(name)}]({quote(path)})" for name, path in links)
-            lines.append(f"- **{_md(label)}** · {_md(detail)} · {refs}")
+            lines.append(f"- **{_md(label)}** · {_md(detail)}" + (f" · {refs}" if refs else ""))
     lines += ["", "## Problems", ""]
     if not g["confirmed"]:
         lines += ["None confirmed.", ""]
@@ -558,7 +576,8 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
         body.append(f"<h2>{title}</h2><ul>")
         for label, detail, links in items:
             refs = " · ".join(f'<a href="{quote(path)}">{escape(name)}</a>' for name, path in links)
-            body.append(f"<li><b>{escape(label)}</b> · {escape(detail)} · {refs}</li>")
+            suffix = f" · {refs}" if refs else ""
+            body.append(f"<li><b>{escape(label)}</b> · {escape(detail)}{suffix}</li>")
         body.append("</ul>")
     body.append('<section id="problems"><h2>Problems</h2><div class="findings">')
     for f in g["confirmed"]:

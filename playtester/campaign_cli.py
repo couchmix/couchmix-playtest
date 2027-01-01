@@ -17,15 +17,29 @@ from . import (
     snapshots,
     state,
     story,
+    stress,
     verdicts,
 )
 
 COMMANDS = {
-    "snapshot", "branch", "reproduce", "impression",
+    "snapshot", "branch", "reproduce", "impression", "stress",
     "next", "resume", "expand", "checkpoint", "route", "gate", "end-early", "goal", "attempt", "look", "story", "review", "moment",
 }  # fmt: skip
 AT = "Where it shows, as session:frame (repeatable)"
 RESOLUTION_CHOICES = ("540p", "1080p")
+
+
+def normalize_order(words):
+    """Keep accepting older action-first calls. A valid campaign-first order wins ties."""
+    if len(words) >= 3:
+        command, first, second = words[:3]
+        actions = {
+            "impression": ("expect", "observe", "list"),
+            "stress": ("add", "list", "absent", "remove"),
+        }.get(command, ())
+        if first in actions and second not in actions and not str(second).startswith("-"):
+            return [command, second, first, *words[3:]]
+    return words
 
 
 def _pairs(items, *, kinds=False) -> dict[str, str]:
@@ -117,22 +131,20 @@ def add_parsers(subs):
     a.add_argument("--absent", action="append", help="kind=why for each absent kind (repeatable)")
 
     p = subs.add_parser("impression", help="Predict before acting and record the outcome later")
+    p.add_argument("campaign", type=Path)
     acts = p.add_subparsers(dest="action", required=True)
     a = acts.add_parser("expect", help="Record a prediction at the current live screen")
-    a.add_argument("campaign", type=Path)
     a.add_argument("--at", required=True, metavar="SESSION:FRAME")
     a.add_argument("--subject", required=True, help="What you see on the screen")
     a.add_argument("--expect", required=True, help="What you think will happen")
     a.add_argument("--fresh-eyes", help="Label for a new observer without source or campaign notes")
     a = acts.add_parser("observe", help="Resolve a prediction using a later live move")
-    a.add_argument("campaign", type=Path)
     a.add_argument("impression", help="Prediction ID, e.g. I01")
     a.add_argument("--at", required=True, metavar="SESSION:FRAME")
     a.add_argument("--saw", required=True, help="What actually happened")
     a.add_argument("--clarity", choices=impressions.CLARITIES, required=True)
     a.add_argument("--note", default="")
     a = acts.add_parser("list", help="Show predictions and outcomes")
-    a.add_argument("campaign", type=Path)
 
     p = subs.add_parser("gate", help="List what still stops the campaign from being done")
     p.add_argument("campaign", type=Path)
@@ -156,6 +168,26 @@ def add_parsers(subs):
     a.add_argument("--challenge", default="", help="Challenge name for losses or counted units without an attempt")
     a = acts.add_parser("reopen")
     a.add_argument("goal")
+
+    p = subs.add_parser("stress", help="Test mechanics, shortcuts and progression")
+    p.add_argument("campaign", type=Path)
+    acts = p.add_subparsers(dest="action", required=True)
+    a = acts.add_parser("add", help="Record a completed probe with what changed")
+    a.add_argument("axis", choices=stress.AXES)
+    a.add_argument("--what", required=True, help="What you tried")
+    a.add_argument("--result", required=True, help="Observed outcome or comparison")
+    a.add_argument("--attempt", action="append", help="Attempt ID, twice for a comparison")
+    a.add_argument("--session", action="append", help="Instead of attempts, give one session per span")
+    a.add_argument("--from", dest="starts", action="append", type=int, help="Frame before each span")
+    a.add_argument("--to", dest="ends", action="append", type=int, help="Exact live end of each span")
+    a.add_argument("--setup", action="append", help="For progression, name each setup in evidence order")
+    a = acts.add_parser("absent", help="Explain why this game lacks a dimension")
+    a.add_argument("axis", choices=stress.AXES)
+    a.add_argument("--reason", required=True)
+    a = acts.add_parser("list", help="Recorded probes and missing axes")
+    a = acts.add_parser("remove", help="Take back a probe or absence")
+    a.add_argument("probe")
+    a.add_argument("--reason", required=True)
 
     p = subs.add_parser("attempt", help="Record tries at a challenge")
     p.add_argument("campaign", type=Path)
@@ -279,6 +311,18 @@ def run(args) -> dict:
         return resume.checkpoint(camp, args.session, args.note)
     if command == "expand":
         return scope.expand(camp)
+    if command == "stress":
+        if action == "list":
+            return stress.listing(camp)
+        if action == "absent":
+            return stress.absent(camp, args.axis, args.reason)
+        if action == "remove":
+            return stress.remove(camp, args.probe, args.reason)
+        return stress.add(
+            camp, args.axis, what=args.what, result=args.result,
+            attempts=args.attempt or (), sessions=args.session or (),
+            starts=args.starts or (), ends=args.ends or (), setups=args.setup or (),
+        )
     if command == "impression":
         if action == "expect":
             return impressions.expect(

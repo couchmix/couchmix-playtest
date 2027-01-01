@@ -24,7 +24,7 @@ For MCP, pass `players` as an integer or roster string to `campaign_init`, `live
 
 ## Join and control each player
 
-Read the prompts first. Try the displayed join button on each additional pad, check character selection and ready indicators, then advance. When uncertain, probe one pad at a time. Default probes track untried controls separately for each pad. Check the returned sheet before continuing.
+Read the prompts first. Before a shared choice, record a [first impression](live-tools.md#first-impressions) of who it will affect. Try the displayed join button on each additional pad, check character selection and ready indicators, then advance. After trying the taught controls, probe one pad at a time. Default probes track untried controls separately for each pad. Check the returned sheet before continuing.
 
 ```bash
 ./playtest live act <session> p2=a:6:20 --stage menu
@@ -50,9 +50,11 @@ Pad numbers always refer to controller order. With `--players guest,p2`, `p1=a:6
 
 ## Look for failures
 
-- Verify join, ready, pause, menu ownership and return to play from P2 through the last supported pad. Switch the join order where possible. Check whether one player can indefinitely lock out another.
-- Move in opposite directions to test a shared camera. In split screen, inspect each viewport for clipping, overlapping HUDs, hidden prompts and incorrect player colors. A four-way split of the 960×540 capture leaves about 480×270 per quadrant. Check a full-size crop for actual clipping or overlap before filing a legibility claim.
-- Let one player die, respawn or finish ahead. Check controls, camera, lives, scoring and recovery for all players. `--stop-on-stall` watches the whole screen. A moving teammate can hide a stuck character. Use `live watch <session> p2hp=530,12,90,16:darker` with a tight box measured on that player's HUD.
+- Verify join, ready, pause, menu ownership and return to play on each pad. Switch the join order. Can one player commit the whole party before the others are ready, or lock someone out? Have two players use separate prompts at the same time and check both outcomes.
+- Change a setting, buy an upgrade and collect a reward with different pads. Before each action predict whether it applies to one player or the party. Check the actual cost and beneficiary against the labels and each player's HUD.
+- Follow each actor in the busiest fight. Can players identify themselves after crossing paths, overlapping effects or reappearing? Move apart to test a shared camera. For four-way split, inspect each viewport at normal size, then [branch at 1080p](live-tools.md#inspection-at-1080p) and crop a full quadrant. Check text, overlapping HUDs, clipped prompts and player markers.
+- Separate teammates. Leave one down while another moves away, return for a rescue, then try a failed revive or respawn. Let one finish ahead. Check controls, camera, lives, scoring and recovery for everyone. A moving teammate can hide a stuck character from `--stop-on-stall`. Measure a tight HUD watch on that player's screen, e.g. `live watch <session> p2hp=530,12,620,28:darker`.
+- Repeat an encounter with fewer players. What requires genuine cooperation? Do extra players remove a decision, overwhelm the challenge or make it harder to read? Record the observed difference and any coordination limits of driving all pads yourself.
 - Check frame pacing in the busiest scene. For an FPS comparison, branch a solo and a maximum-player run from the same named save. Play the same scene for comparable spans and stop each session. Use `runtime.frame_summary` in `trace.json` or the active FPS in the packet. The summary spans the session. Avoid comparisons distorted by menus, loading or different scenes. Explain any missing measurement.
 - On multi-profile games, save distinct progress, switch the order and reload. Check which progress follows each profile and which is shared. Try `guest,p2` and `guest,guest`. Verify guest progress doesn't overwrite personal saves. Return to solo, then restore two players and verify both saves again.
 
@@ -62,7 +64,7 @@ Stop a running session before changing its roster. A campaign resume follows the
 
 ```bash
 ./playtest campaign snapshot <camp> dock --session solo --note "Saved before the ferry"
-./playtest campaign branch <camp> dock --players 4
+./playtest campaign branch <camp> dock --players 4 --resolution 1080p
 ./playtest campaign resume <camp> --save-from solo --players 2
 ./playtest live start <game> --campaign <camp> --name retry --replay-from <camp>/sessions/duo --until 12
 ```
@@ -90,7 +92,7 @@ Example for a four-player game, using session names and frame numbers from that 
   --reason "Both boarded. All four steered separate boats. HUDs fit their quadrants at 57 active FPS."
 ```
 
-For an endless run use `--outcome score --score 120` with the actual final score. On a saved branch, declare `--from-start` only if you can show the full challenge from its beginning. Keep recording all attempts. Statistics separate player counts. One agent handling several pads can't measure human multiplayer difficulty. Reserve `--claim difficulty` for solo evidence. Use `--claim structure` for a demonstrated design flaw. Ordinary setback and blocked goals count solo losses only.
+For an endless run use `--outcome score --score 120` with the actual final score. On a saved branch, declare `--from-start` only if you can show the full challenge from its beginning. Keep recording all attempts. Statistics separate player counts. One agent handling several pads can't measure human multiplayer difficulty. Reserve `--claim difficulty` for solo evidence. Use [the three-try rule](adversarial.md#lazy) at the same player count for a dominant tactic and `--claim structure` for other demonstrated design flaws. Ordinary setback and blocked goals count solo losses only.
 
 ## When multiplayer itself is broken
 

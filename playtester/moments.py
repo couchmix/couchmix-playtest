@@ -93,4 +93,4 @@ def load_answers(directory: Path, file: Path) -> dict:
 def missing(directory: Path) -> list[str]:
     if state.load(directory, "moments", []):
         return []
-    return ["Mark at least one stretch of play for a person to judge (campaign moment add)"]
+    return ["Mark at least one stretch of play for a person to judge (campaign moment CAMPAIGN add)"]
