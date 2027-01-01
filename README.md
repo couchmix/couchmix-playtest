@@ -19,14 +19,14 @@ During critique, `./playtest campaign story <camp> extract` can read dialogue an
 
 ### 1. Playtest campaign (recommended)
 
-Ask Claude, Codex or Gemini to “playtest Nonsense” with the `couchmix-playtest` skill. The agent plays the game through Couchmix, which pauses while the agent thinks.
+Ask Claude, Codex or Gemini to “playtest My Game” with the `couchmix-playtest` skill. The agent plays the game through Couchmix, which pauses while the agent thinks.
 
 **Full** is the default. The agent explores the whole game, including optional paths and what unlocks after the first ending. **Targeted** covers the part you name, such as three levels, every boss or crafting. Both use the same persistence, live evidence, checks for missed content and independent review. The report leads with anything unfinished.
 
 ```bash
 camp=runs/campaigns/first-pass
-./playtest campaign init nonsense --out "$camp"
-./playtest live start nonsense --campaign "$camp" --name cold-start
+./playtest campaign init my-game --out "$camp"
+./playtest live start my-game --campaign "$camp" --name cold-start
 ./playtest campaign next "$camp"     # where it stands, what to do next
 ./playtest campaign report "$camp"   # summary.md and index.html
 ```
@@ -83,14 +83,14 @@ Tell the agent what to test in your own words. For the CLI, omit selectors for F
 
 | What to ask | Command |
 | --- | --- |
-| Playtest Nonsense | `./playtest campaign init nonsense` |
-| Test the first three levels | `./playtest campaign init nonsense --count 3` |
-| Test level 3 | `./playtest campaign init nonsense --level 3` |
-| Test levels 1, 4 and 5, room 7 and mission X | `./playtest campaign init nonsense --levels 1,4,5 --room 7 --mission X` |
-| Test the first world | `./playtest campaign init nonsense --target "First world"` |
+| Playtest My Game | `./playtest campaign init my-game` |
+| Test the first three levels | `./playtest campaign init my-game --count 3` |
+| Test level 3 | `./playtest campaign init my-game --level 3` |
+| Test levels 1, 4 and 5, room 7 and mission X | `./playtest campaign init my-game --levels 1,4,5 --room 7 --mission X` |
+| Test the first world | `./playtest campaign init my-game --target "First world"` |
 | Test chapters 2–4 in a game with chapters | `./playtest campaign init <game> --target "Chapters 2–4"` |
 | Test every boss and the crafting system | `./playtest campaign init <game> --target "Every boss" --target "Crafting"` |
-| Check one specific interaction | `./playtest campaign init nonsense --focus "Swap weapons while running"` |
+| Check one specific interaction | `./playtest campaign init my-game --focus "Swap weapons while running"` |
 
 Use `--count 1` for a single level. A count means distinct units in game order. Use `--unit race` or another singular noun to change the unit.
 
@@ -112,7 +112,7 @@ The agent drives play throughout. Initialization records the request. Resume ret
 Ask for “room 7 with a guest” or “the first three levels with two players.” One agent drives all controllers in a session. Use a count up to the game's limit or, for games with profiles, list the players in controller order. The roster stays fixed until you stop the session.
 
 ```bash
-./playtest campaign init nonsense --level 1 --players p1,guest --out runs/duo
+./playtest campaign init my-game --level 1 --players p1,guest --out runs/duo
 ./playtest campaign resume runs/duo
 ./playtest live act runs/duo/sessions/session-01 p2=a:6:20
 ./playtest live probe runs/duo/sessions/session-01 --pad 2 --controls a x
@@ -141,15 +141,13 @@ Use a 1080p branch for fine detail or split-screen readability. Exact screenshot
 ### 2. Local automated quick probe (Inkling-2-Mini via Lemonade)
 
 ```sh
-cd ~/Code/couchmix-playtest
-
-# Discover all Couchmix games under ~/Code directly from couchmix.json
+# Discover Couchmix games in the folder that holds this checkout, directly from couchmix.json
 ./playtest list
 
 # Playtest ANY Couchmix game directory, archive, or slug with zero configuration
-./playtest run ~/Code/nonsense --steps 12
-./playtest run ~/Code/couchmix/console/carts/time-trial-web --steps 12
-./playtest run ~/Code/nonsense/build/nonsense-web.tar.gz --steps 12
+./playtest run /path/to/my-game --steps 12
+./playtest run ../couchmix/console/carts/time-trial-web --steps 12
+./playtest run /path/to/my-game-web.tar.gz --steps 12
 
 # Playtest all discovered games under --games-root
 ./playtest run all --steps 12 --out runs/universal-study
@@ -165,7 +163,7 @@ Open the printed `summary.md`, `report.html`, or `index.html` directly. All view
 | `playtest live audio SESSION --from A --to B --out CLIP.wav` | Export a [listening clip](skills/couchmix-playtest/references/live-tools.md#audio-clips) between two recorded frames, excluding time frozen between inputs. |
 | `playtest live start\|act\|probe\|watch\|strip\|status\|stop\|sheet\|crop` | Persistent interactive Couchmix game daemon frozen between turns: supports `--burst N` motion strips, systematic control probing, `--replay-from ... --until N` state branching, `--save-from` save carry-over, novel contact sheets, and zoomed crops. |
 | `playtest mcp` | Stdio JSON-RPC 2.0 MCP server with validated `campaign_*` and `live_*` tools, optional campaign pinning and role restrictions. |
-| `playtest list` | Scans `--games-root` (default `~/Code`) for `couchmix.json` manifests and reports each game’s slug, package kind (`native`/`web`), players, and entry point. |
+| `playtest list` | Scans `--games-root` (default: the folder that holds this checkout) for `couchmix.json` manifests and reports each game’s slug, package kind (`native`/`web`), players, and entry point. |
 | `playtest run TARGET ... --mode discover` | Default. Cold-start AI playtest from the opening screen using only the `couchmix.json` title/description, standard Couchmix P1 gamepad layout, and screenshots. |
 | `playtest run TARGET ... --mode idle` | Launches the game and keeps P1 neutral for `--steps` seconds to reveal splash screens, attract loops, or passive behavior. |
 | `playtest run TARGET ... --mode manual` | Interactive stdin play (`a:5:45`, `ls-right+x:50`, `wait:30`, `done`). |
@@ -206,6 +204,8 @@ The Linux preload uses glibc and `libatomic.so.1` to pause engine monotonic cloc
 For film and moment clips, put `ffmpeg` and `ffprobe` on the path. For optional audio capture, install `pulseaudio` and `pulseaudio-utils` (provides `parec`). Play continues silently if capture is unavailable or you pass `--no-audio`.
 
 ```sh
+git clone https://github.com/couchmix/couchmix-playtest.git
+cd couchmix-playtest
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-dev.txt
 ./setup-controller
@@ -214,4 +214,15 @@ python3 -m venv .venv
 .venv/bin/python -m ruff check
 ```
 
+To use the skill in Claude Code, link it from the checkout.
+
+```sh
+mkdir -p ~/.claude/skills
+ln -s "$PWD/skills/couchmix-playtest" ~/.claude/skills/couchmix-playtest
+```
+
 Historical protocol 1–4 recordings remain readable by `report`, `review`, `audit`, `calibrate`, and `compare`.
+
+## License
+
+[MIT](LICENSE)

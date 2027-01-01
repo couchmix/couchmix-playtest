@@ -47,9 +47,9 @@ def game(tmp_path):
         "say('Otto', 'The river took my hat, and I would like it back.')\n"
         'say("Press [E] to climb aboard the raft.")\n'
         "console.warn('The renderer could not start today.')\n"
-        "const path = 'M60 17L65 10V16L62 19H30Z', cls = 'hot deep'\n"
+        "const path = 'M10 12L24 8V30L18 26H4Z', cls = 'wide dark'\n"
         "const boat = `Row ${count} more strokes to shore.`\n"
-        "const item = { name: 'Haymaker', id: 'hay_maker' }\n"
+        "const item = { name: 'Lifejacket', id: 'life_jacket' }\n"
     )
     return repo
 
@@ -372,21 +372,21 @@ def test_reading_cannot_be_skipped_while_blind_or_before_extracting(camp, first_
 
 def test_text_for_players_is_kept_and_text_for_tools_is_not(tmp_path):
     kept = [
-        "Right-click at full charge to blast nearby enemies.",
-        "Controller lost. Press R to use the keyboard.",
-        "FREE PHOTO! $19.95",
-        "FIVE DIFFERENT AIRBAGS = FIVE BONUS NUTS",
+        "Right-click the oar to push off from the bank.",
+        "Gamepad unplugged. Press K to row with the keyboard.",
+        "FREE MAP! $2.50",
+        "THREE DRY CROSSINGS = ONE NEW PADDLE",
         "Wait here; the tide is turning.",
     ]
     for name in ("game", "source"):
         (tmp_path / name).mkdir()
     text = "\n".join(f'\tsay("{line}")' for line in kept)
-    text += '\n\t_run_error("Couldn\'t save your current run.")\n\tpush_error("The save folder is gone.")\n'
-    (tmp_path / "game/main.gd").write_text(text + '\tvar a = "C1273 48 98 27 38 91"\n')
+    text += '\n\t_run_error("Couldn\'t store this trip.")\n\tpush_error("The save folder is gone.")\n'
+    (tmp_path / "game/main.gd").write_text(text + '\tvar a = "C40 12 36 80 22 64"\n')
     (tmp_path / "game/build_menu.gd").write_text('var a = "Pick a hull"\n')
     spoken = "The river took my hat."
     (tmp_path / "game/zed.ts").write_text(f"type('{spoken}'.split(' '))\nerrors.push('That name is too long.')\n")
-    code = "faults.push('the exit needs more than a jump')\nconst parts = 'heart halt smack tuft scute'.split(' ')\n"
+    code = "faults.push('the dock sits above the waterline')\nconst parts = 'plank rope oar reed buoy'.split(' ')\n"
     (tmp_path / "game/pilot.ts").write_text(code)
     (tmp_path / "source/raft.json").write_text('{"prompt": "An isolated 3D model on pure white."}')
     presets = '[preset.0]\nexclude_filter="tests/*,source/*"\n'
@@ -395,7 +395,7 @@ def test_text_for_players_is_kept_and_text_for_tools_is_not(tmp_path):
     assert [r["text"] for r in rows] == [
         "Pick a hull",
         *kept,
-        "Couldn't save your current run.",
+        "Couldn't store this trip.",
         spoken,
         "That name is too long.",
     ]
@@ -419,7 +419,7 @@ def test_script_is_closed_while_blind_then_read_in_order(camp, first_impression)
         "Press [E] to climb aboard the raft.",
         "Row ${count} more strokes to shore.",
     ]
-    assert [r["text"] for r in rows if r["kind"] == "label"] == ["Otto", "Haymaker"]
+    assert [r["text"] for r in rows if r["kind"] == "label"] == ["Otto", "Lifejacket"]
     assert result["flagged"][0]["flags"] == ["keyboard or mouse prompt"]
     assert rows[1]["path"] == "src/talk.ts" and rows[1]["line"] == 3
 
@@ -695,11 +695,11 @@ def test_every_new_command_is_reachable_over_mcp(camp):
 
 def test_level_title_with_a_comma_and_trailing_game(tmp_path, game, capsys):
     assert cli.main([
-        "campaign", "init", "--levels", "1-2 See You Later, Excavator", "4, 5", str(game),
+        "campaign", "init", "--levels", "1-2 Mind the Rocks, Otto", "4, 5", str(game),
         "--out", str(tmp_path / "named")
     ]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["targets"] == ["Level 1-2 See You Later, Excavator", "Level 4", "Level 5"]
+    assert result["targets"] == ["Level 1-2 Mind the Rocks, Otto", "Level 4", "Level 5"]
     assert cli.campaign_cli._pairs([" Side = No detours "], kinds=True) == {"side": "No detours"}
 
 

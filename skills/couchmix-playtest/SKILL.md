@@ -7,7 +7,7 @@ description: Play any Couchmix game persistently, as a stubborn player would, an
 
 You play a real game with a virtual controller. It stays frozen while you think. Your job is to get as far as a determined player would, look hard at what you see, and report only what holds up.
 
-Prefer the `couchmix-playtest` MCP tools for live play. Use absolute paths. The CLI examples below run from `/home/criccomini/Code/couchmix-playtest` with `./playtest`. Flags, MCP arguments and controller syntax are in [references/live-tools.md](references/live-tools.md). What to look for is in [references/critique-lenses.md](references/critique-lenses.md).
+Prefer the `couchmix-playtest` MCP tools for live play. Use absolute paths. The CLI examples below run with `./playtest` from the Couchmix Playtest checkout. That is two directories above this skill folder after resolving symlinks, so `cd "$(readlink -f <this-skill-folder>)/../.."` gets there. Flags, MCP arguments and controller syntax are in [references/live-tools.md](references/live-tools.md). What to look for is in [references/critique-lenses.md](references/critique-lenses.md).
 
 ## Choose the scope the person asked for
 
@@ -119,11 +119,11 @@ Reserve `not-applicable` for genuinely absent features and explain why. For stre
 Inspect anything that catches your eye during play. For Full, cover menus, HUD, world, motion, overlays, endings and words. For Targeted, record a `campaign look` on the relevant surfaces inside the request. Branch with `campaign branch <camp> <name> --resolution 1080p` for fine 3D details and four-way split screens. Include a film strip when motion matters.
 
 ```bash
-./playtest live strip <session> --from 40 --to 46 --out <camp>/evidence/slam-strip.png   # motion
+./playtest live strip <session> --from 40 --to 46 --out <camp>/evidence/wave-strip.png   # motion
 ./playtest live sheet <session> --novel --out <camp>/evidence/places.png                 # places
 ./playtest live crop <session>/screens/045.jpg 100 350 560 520 --out <camp>/evidence/hud.png
-./playtest campaign look <camp> motion --at cold-start:40 --image evidence/slam-strip.png \
-  --note "Fist passes through the crate at +0.4s. Landing dust starts before contact."
+./playtest campaign look <camp> motion --at cold-start:40 --image evidence/wave-strip.png \
+  --note "The oar passes through the rock at +0.4s. The splash starts before contact."
 ```
 
 Write what you actually saw, including what's fine. "Looks good" is not a look.
@@ -160,9 +160,9 @@ Read the lines in context. Do they fit the moment, agree on names, give instruct
 **Findings** are problems, one each. They start unconfirmed. Report blockers encountered during access play with their actual frames. Those frames still do not count toward the requested coverage.
 
 ```bash
-./playtest campaign finding <camp> add --title "Weapon crate shows through the boss's fist" \
+./playtest campaign finding <camp> add --title "Rocks show through the raft's deck" \
   --category graphics --severity minor --summary "..." --impact "..." --fix "..." \
-  --session boss --frames 19 21 --evidence evidence/slam-strip.png --repro "ls-right:30" "x:10:15"
+  --session rapids --frames 19 21 --evidence evidence/wave-strip.png --repro "ls-right:30" "x:10:15"
 ```
 
 - Before you call something a trap or a block, try to get out of it, and say how many presses that took.
@@ -172,8 +172,8 @@ Read the lines in context. Do they fit the moment, agree on names, give instruct
 **Moments** are clips for a person to judge. Include at least one for Full and relevant clips for Targeted. Mark highlights with `--guess delight` and drags with `--guess tedium`. Ask one plain question about each. Only a person's `fun` vote puts a clip in **What to Protect**.
 
 ```bash
-./playtest campaign moment <camp> add "Riding the boss's arm" --guess delight --session boss \
-  --from 15 --to 21 --why "The slam turns into a ramp" --question "Would you do this again?"
+./playtest campaign moment <camp> add "Surfing the flood wave" --guess delight --session rapids \
+  --from 15 --to 21 --why "The wave that sank the raft becomes a shortcut" --question "Would you do this again?"
 ```
 
 ## 5. Audit and get a second opinion

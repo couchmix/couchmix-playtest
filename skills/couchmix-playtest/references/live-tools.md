@@ -1,6 +1,6 @@
 # Live Playtest & Campaign Tool Reference
 
-All commands run from `/home/criccomini/Code/couchmix-playtest` via `./playtest` (or via MCP server `./playtest mcp`). Every `live` and `campaign` command prints clean JSON to stdout.
+All commands run from the Couchmix Playtest checkout via `./playtest` (or via MCP server `./playtest mcp`). Every `live` and `campaign` command prints clean JSON to stdout.
 
 ## Controller Command Syntax
 
@@ -251,7 +251,7 @@ Each observation starts open. Use the session film time and inspect 1–2 second
 
 ## Prefer inline MCP images for live play
 
-Use the `couchmix-playtest` stdio server (`/home/criccomini/Code/couchmix-playtest/playtest mcp`). Pass absolute paths. For `campaign_init`, singular `target` identifies the game. Omit selectors for Full. Targeted accepts arrays of strings in `levels`, `rooms`, `missions`, `focus` and `targets`, plus an integer `count` with optional singular `unit`. Explicit `scope` values are `full` and `targeted`.
+Use the `couchmix-playtest` stdio server (`/path/to/couchmix-playtest/playtest mcp`). Pass absolute paths. For `campaign_init`, singular `target` identifies the game. Omit selectors for Full. Targeted accepts arrays of strings in `levels`, `rooms`, `missions`, `focus` and `targets`, plus an integer `count` with optional singular `unit`. Explicit `scope` values are `full` and `targeted`.
 
 Example `campaign_init` arguments for two broad requests
 

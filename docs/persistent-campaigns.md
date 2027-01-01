@@ -9,11 +9,11 @@ characters, HUD boxes) as it discovers them on screen.
 
 ## 1. Goals decide when a campaign ends
 
-Choose between **Full** and **Targeted**. The [skill](../skills/couchmix-playtest/SKILL.md) turns the request into campaign selectors. `--goal` records extra context such as “as Barb”. Use a selector to set the extent of the test.
+Choose between **Full** and **Targeted**. The [skill](../skills/couchmix-playtest/SKILL.md) turns the request into campaign selectors. `--goal` records extra context such as “as Scout”. Use a selector to set the extent of the test.
 
 ### Full
 
-“Playtest Nonsense” and “test the whole game” both start a Full campaign. `campaign init <game>` defaults to `--scope full`. The table shows the starting goals for a new campaign. Check the actual IDs with `campaign goal <camp> list`, especially after expanding a shorter campaign.
+“Playtest My Game” and “test the whole game” both start a Full campaign. `campaign init <game>` defaults to `--scope full`. The table shows the starting goals for a new campaign. Check the actual IDs with `campaign goal <camp> list`, especially after expanding a shorter campaign.
 
 | Goal | What to verify |
 | --- | --- |

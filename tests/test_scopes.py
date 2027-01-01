@@ -147,12 +147,12 @@ def test_targeted_audit_and_independent_review_stay_inside_boundary(tmp_path, ga
     with pytest.raises(ValueError, match="access"):
         attempts.add(folder, "Loom", "win", "run", 0, 8, approach="Start outside town")
     with pytest.raises(ValueError, match="access"):
-        moments.add(folder, "Weave", "unsure", "run", 0, 8, why="Knots", question="How?")
+        moments.add(folder, "Rope making", "unsure", "run", 0, 8, why="Knots", question="How?")
     with pytest.raises(ValueError, match="access"):
         craft.look(folder, "world", "Walked to town", at=["run:4"])
     goals.close(folder, "G01", "reached", at=["run:6"])
-    child = scope.add(folder, "system", ["Weave cloth"])["added"][0]
-    goals.close(folder, child["id"], "reached", at=["run:8"], reason="Thread became cloth")
+    child = scope.add(folder, "system", ["Braid a rope"])["added"][0]
+    goals.close(folder, child["id"], "reached", at=["run:8"], reason="Reeds became rope")
     goals.close(folder, "G02", "reached", at=["run:8"], reason="All listed recipes crafted")
     check = {"at": ["run:9"], "reason": "Checked the recipe book and material costs", "absent": {}}
     with pytest.raises(ValueError, match="campaign look"):

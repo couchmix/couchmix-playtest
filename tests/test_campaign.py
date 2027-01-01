@@ -172,12 +172,12 @@ def test_campaign_notebook_findings_coverage_and_reports(tmp_path):
         phase="deep-explore",
         discovered_controls={"a": "enter room 1", "ls-right": "move right"},
         explored=["Title -> Room 1"],
-        add_leads=["Test standing still against wave 1", "Check room 2 dialogue"],
+        add_leads=["Test drifting without paddling", "Check room 2 dialogue"],
         note="Room 1 lighting is crisp.",
     )
     assert nb["phase"] == "deep-explore"
     assert len(nb["notebook"]["leads"]) == 2
-    update_notebook(camp, close_lead=("L01", "tested", "Wave 1 kills idle player in 4s"))
+    update_notebook(camp, close_lead=("L01", "tested", "The raft sinks after 4s of drifting"))
 
     ev_img = camp / "evidence/bug.png"
     _pattern_image(1).save(ev_img)
