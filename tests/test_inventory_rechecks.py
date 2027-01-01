@@ -11,9 +11,10 @@ from playtester.campaign import init_campaign, update_notebook
 
 
 @pytest.fixture
-def camp(tmp_path, game, trial_factory):
+def camp(tmp_path, game, trial_factory, first_impression):
     folder = tmp_path / "campaign"
     init_campaign(game.repo, folder, rooms=["7"])
+    first_impression(folder)
     trial_factory("campaign/sessions/a", source="live", total=15, with_review=False)
     goals.close(folder, "G02", "reached", at=["a:3"], reason="The switch opens the gate")
     scope.expand(folder)
@@ -110,7 +111,7 @@ def test_lead_discovery_dismissal_and_reopening(camp):
     assert not audited(camp)
 
 
-def test_chapter_dismissals_only_need_explanation_on_expansion(tmp_path, game):
+def test_chapter_dismissals_only_need_explanation_on_expansion(tmp_path, game, first_impression):
     init_campaign(game.repo, tmp_path)
     campaign = state.load(tmp_path, "campaign", {})
     campaign.pop("scope")
@@ -118,6 +119,7 @@ def test_chapter_dismissals_only_need_explanation_on_expansion(tmp_path, game):
     state.save(tmp_path, "goals", goals.seed())
     update_notebook(tmp_path, add_leads=["Check gap"], close_lead=("L01", "wontfix", ""))
     scope.expand(tmp_path)
+    first_impression(tmp_path)
     state.save(tmp_path, "script", {"rows": []})
     with pytest.raises(ValueError, match="lead-note"):
         audit(tmp_path)
@@ -133,3 +135,16 @@ def test_pre_scope_goal_fingerprints_are_stable():
     }
     digest = hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest()
     assert verdicts.fingerprint({"id": "G01", "key": "play", **original}) == digest
+
+
+def test_pre_impression_targeted_audits_stay_current(tmp_path):
+    original = {
+        "looks": [{"surface": "hud", "note": "The timer is visible"}],
+        "script": {"rows": []},
+        "moments": [],
+    }
+    for name, value in original.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps(value))
+    digest = hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest()
+    inventory = {"key": "inventory", "status": "reached", "critique_fingerprint": digest}
+    assert scope.summary([inventory], tmp_path)["audited"]

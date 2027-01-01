@@ -67,12 +67,33 @@ def active_goals(directory: Path) -> list[dict]:
     return rows
 
 
+def blind_ended(directory: Path, campaign: dict) -> bool:
+    """Older campaigns can show prior critique only through their phase or script."""
+    reviewed = ("critique", "confirm", "done")
+    return bool(
+        campaign.get("blind_ended")
+        or campaign.get("phase") in reviewed
+        or (campaign.get("stopped") or {}).get("previous") in reviewed
+        or (directory / "script.json").exists()
+    )
+
+
+def set_phase(directory: Path, campaign: dict, phase: str) -> None:
+    """Remember prior critique before a transition can erase the last sign of it."""
+    if phase in ("critique", "confirm", "done") or blind_ended(directory, campaign):
+        campaign.setdefault("blind_ended", now())
+    campaign["phase"] = phase
+    campaign.pop("stopped", None)
+
+
 def save(directory: Path, name: str, data):
     write_json(directory / f"{name}.json", data)
     if name != "campaign":
         from .goals import confirmed_block
 
         campaign = load(directory, "campaign", {})
+        if name == "script":
+            campaign.setdefault("blind_ended", now())
         if (
             name in ("goals", "reviews", "findings")
             and campaign.get("format", 1) >= FORMAT
@@ -87,7 +108,8 @@ def save(directory: Path, name: str, data):
                 for g in active_goals(directory)
             )
         ):
-            campaign["phase"] = "critique" if (directory / "script.json").exists() else "deep-explore"
+            phase = "critique" if (directory / "script.json").exists() else "deep-explore"
+            set_phase(directory, campaign, phase)
         campaign["updated"] = now()
         write_json(directory / "campaign.json", campaign)
 
@@ -153,6 +175,14 @@ def sessions(directory: Path) -> list[tuple[str, dict]]:
     return found
 
 
+def audio_captured(sessions) -> bool:
+    """Older recordings were silent and have no audio metadata."""
+    return any(
+        ((trace.get("runtime") or {}).get("audio") or {}).get("captured")
+        for _, trace in sessions
+    )
+
+
 def is_access(frame: dict) -> bool:
     """Prerequisite play is recorded separately from the requested test."""
     return (frame.get("stage_before") or "").strip().casefold() == "access"
@@ -176,7 +206,7 @@ def live_frame(
         raise ValueError(f"Frame {frame} of {session} was replayed or is the boot screen. Cite live play")
     if is_access(row) and not allow_access:
         raise ValueError("Prerequisite access play cannot establish coverage. Cite the actual test")
-    if not timing_only and row.get("sample", {}).get("step", frame) != frame:
+    if not timing_only and (row.get("sample") or {}).get("step", frame) != frame:
         raise ValueError(
             f"Frame {frame} of {session} reuses an earlier image. Cite a fresh picture or use --each"
         )

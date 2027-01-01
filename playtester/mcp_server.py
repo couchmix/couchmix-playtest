@@ -40,6 +40,10 @@ from .live import (
 SERVER_INFO = {"name": "couchmix-playtest", "version": "1.0.0"}
 PROTOCOL_VERSION = "2024-11-05"
 
+# Keep legacy findings searchable. People judge highlights through moments.
+FINDING_CATEGORIES = tuple(c for c in CATEGORIES if c != "fun")
+FINDING_SEVERITIES = tuple(s for s in SEVERITIES if s != "preserve")
+
 PLAYERS = {
     "description": "Controller count or profiles in pad order, e.g. p2,guest. Only multi-profile games accept names.",
     "oneOf": [{"type": "integer", "minimum": 1, "maximum": 4}, {"type": "string"}],
@@ -172,14 +176,17 @@ TOOLS = [
     },
     {
         "name": "campaign_finding_add",
-        "description": "Log a structured, evidence-linked playtest finding (graphics, ui, dialogue, mission, balance, feel, fun, crash).",
+        "description": (
+            "Log a problem with evidence. Use campaign moment add for highlights "
+            "so a person can judge them."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "campaign": {"type": "string"},
                 "title": {"type": "string"},
-                "category": {"type": "string", "enum": list(CATEGORIES)},
-                "severity": {"type": "string", "enum": list(SEVERITIES)},
+                "category": {"type": "string", "enum": list(FINDING_CATEGORIES)},
+                "severity": {"type": "string", "enum": list(FINDING_SEVERITIES)},
                 "status": {"type": "string", "enum": list(STATUSES)},
                 "summary": {"type": "string"},
                 "player_impact": {"type": "string"},
@@ -206,8 +213,8 @@ TOOLS = [
                 "campaign": {"type": "string"},
                 "finding_id": {"type": "string"},
                 "status": {"type": "string", "enum": list(STATUSES)},
-                "severity": {"type": "string", "enum": list(SEVERITIES)},
-                "category": {"type": "string", "enum": list(CATEGORIES)},
+                "severity": {"type": "string", "enum": list(FINDING_SEVERITIES)},
+                "category": {"type": "string", "enum": list(FINDING_CATEGORIES)},
                 "title": {"type": "string"},
                 "summary": {"type": "string"},
                 "player_impact": {"type": "string"},
@@ -355,9 +362,13 @@ TOOLS = [
     {
         "name": "campaign_command",
         "description": (
-            "Run any other campaign command with its command-line arguments: next, gate, resume, checkpoint, expand, route, end-early, "
-            "goal, attempt, look, story, review, moment. Use route add --within G02 for discoveries. Example: "
-            '["goal", "/path/to/campaign", "close", "G01", "reached", "--at", "cold-start:18"]'
+            "Run next, gate, resume, checkpoint, expand, route, end-early, goal, attempt, look, "
+            "story, review, moment or impression with campaign CLI arguments. Use route add "
+            "--within G02 for discoveries. Before acting, use impression expect CAMPAIGN "
+            "--at SESSION:FRAME --subject TEXT --expect TEXT. Reserve --fresh-eyes LABEL "
+            "for a new observer with no prior context. After acting, use impression "
+            "observe CAMPAIGN ID --at SESSION:FRAME --saw TEXT --clarity clear|surprising|unclear. "
+            "Use impression list CAMPAIGN to check pending predictions."
         ),
         "inputSchema": {
             "type": "object",

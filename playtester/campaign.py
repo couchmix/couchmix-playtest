@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import goals as goal_book
-from . import roster, state
+from . import impressions, roster, state
 from . import scope as scopes
 from .game import FPS, load_game
 from .live import PRIMARY_CONTROLS, REPLAYED, _controls_by_pad
@@ -81,6 +81,7 @@ def init_campaign(
     campaign = {
         "format": state.FORMAT,
         "scope": scope,
+        **({"require_blind_impression": True} if scope == "full" else {}),
         "players": list(selected),
         "created": _now(),
         "updated": _now(),
@@ -108,6 +109,11 @@ def init_campaign(
         "ok": True,
         "campaign": str(directory),
         "game": game.slug,
+        **(
+            {"before_play": "Record a prediction with campaign impression expect before acting."}
+            if scope == "full"
+            else {}
+        ),
         "title": game.title,
         "kind": game.kind,
         "phase": campaign["phase"],
@@ -148,6 +154,16 @@ def _check_phase(directory: Path, campaign: dict, phase: str):
                 f"Play first. Critique opens once {rows[0]['id']} is reached and at least "
                 f"{required} in-scope live moves are recorded ({live} so far)"
             )
+        if (
+            campaign.get("scope") == "full"
+            and campaign.get("require_blind_impression")
+            and not state.blind_ended(directory, campaign)
+            and not impressions.has_original(directory)
+        ):
+            raise ValueError(
+                "Record a blind first impression before entering critique "
+                "(campaign impression expect)"
+            )
     if phase == "done":
         from .briefing import gate
 
@@ -180,8 +196,7 @@ def update_notebook(
         if phase not in PHASES:
             raise ValueError(f"Invalid phase {phase!r}. Choose from: {', '.join(PHASES)}")
         _check_phase(directory, campaign, phase)
-        campaign["phase"] = phase
-        campaign.pop("stopped", None)
+        state.set_phase(directory, campaign, phase)
     if discovered_controls:
         for k, v in discovered_controls.items():
             notebook["discovered_controls"][k.strip().lower()] = v.strip()
@@ -381,6 +396,7 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
         "phase": campaign["phase"],
         "updated": _now(),
         "sessions_total": len(traces),
+        "audio_captured": state.audio_captured(traces),
         "sessions_complete": completed,
         "total_steps": total_steps,
         "access_steps": access_steps,
@@ -411,6 +427,8 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
             f"Multiplayer blocked ({g['finding']}). {g['reason']}"
             for g in rows if g.get("key") == "multiplayer" and g["status"] == "blocked"
         ]
+        if gap := campaign.get("blind_impression_gap"):
+            coverage["gaps"].append(gap)
         advertised = campaign["game"].get("players", 1)
         maximum = roster.local_limit(advertised)
         if coverage["scope"] == "full" and advertised > maximum:

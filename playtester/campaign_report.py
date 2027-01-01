@@ -101,6 +101,7 @@ def render_summary_md(directory: Path, campaign: dict, notebook: dict, coverage:
         f"{len(coverage['controls_tried'])}/{len(PRIMARY_CONTROLS)} controls exercised "
         f"({coverage['control_coverage_pct']}%)"
         + (f", avg {coverage['avg_active_fps']} active FPS" if coverage.get("avg_active_fps") else ""),
+        f"- **Audio**: {campaign_page.audio_notice(coverage)}",
         "",
     ]
 
@@ -398,6 +399,7 @@ def render_campaign(directory: Path) -> dict:
         f"<h1>{escape(game['title'])}</h1>"
         f'<p class="muted">{escape(campaign.get("goal", ""))}</p>'
         f'<section class="kpis">{kpi_html}</section>'
+        f'<p><b>Audio</b>: {escape(campaign_page.audio_notice(coverage))}</p>'
         f'<section id="findings"><h2>Findings &amp; Highlights</h2>{findings_html}</section>'
         f"{err_html}"
         f'<section id="coverage"><h2>Exploration &amp; Control Coverage</h2>'

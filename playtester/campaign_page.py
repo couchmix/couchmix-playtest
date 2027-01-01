@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from html import escape
 from pathlib import Path
 from urllib.parse import quote
@@ -49,6 +50,11 @@ document.getElementById('save').onclick=()=>{
 </script>"""
 
 CLOSED = {"reached": "Reached", "not-applicable": "Not in this game", "blocked": "Blocked", "open": "Not reached"}
+GUESS_BADGES = {
+    "delight": ("Delight candidate", "b-preserve"),
+    "tedium": ("Tedium / drag", "b-minor"),
+    "unsure": ("Unsure", "b-status"),
+}
 ROUTE_LABELS = {
     "main": "Main path",
     "side": "Side content",
@@ -149,7 +155,15 @@ def _link_losses(directory: Path, goals: list[dict]):
             goal["evidence"] = list(dict.fromkeys([*goal.get("evidence", []), *places]))
 
 
-def _observations(directory: Path, targeted: bool) -> dict:
+def audio_notice(coverage: dict) -> str:
+    if coverage.get("audio_captured"):
+        return "Audio captured."
+    if not coverage["sessions_total"]:
+        return "Not assessed. No sessions recorded."
+    return "Not assessed. Sessions ran with headless dummy audio (SDL_AUDIODRIVER=dummy)."
+
+
+def _observations(directory: Path, targeted: bool, coverage: dict) -> dict:
     looks = state.load(directory, "looks", [])
     notes = {}
     for name in craft.SURFACES:
@@ -159,6 +173,8 @@ def _observations(directory: Path, targeted: bool) -> dict:
     script = story.status(directory)
     if script["extracted"] or not targeted:
         notes["Script"] = _story_line(script)
+    if not coverage.get("audio_captured"):
+        notes["Audio"] = audio_notice(coverage)
     return notes
 
 
@@ -210,6 +226,7 @@ def gather(directory: Path, coverage: dict) -> dict:
     if route:
         progress = (progress + " " + _route_summary(route, goals, targeted=targeted)).strip()
     groups = _target_groups(goals) if targeted and route else _goal_groups(route, goals)
+    clips = state.load(directory, "moments", [])
     return {
         "campaign": campaign,
         "headline": headline,
@@ -226,11 +243,13 @@ def gather(directory: Path, coverage: dict) -> dict:
         "rejected": [r for r in rounds if r["verdict"] == "refuted" and r["relation"] != "self"],
         "rounds": rounds,
         "titles": {f["id"]: f["title"] for f in findings} | {g["id"]: g["text"] for g in goal_rows},
-        "moments": state.load(directory, "moments", []),
+        "moments": clips,
+        "protected": [m for m in clips if any(a["verdict"] == "fun" for a in m["answers"])],
+        "impressions": state.load(directory, "impressions", []),
         "balance": attempts.assess(directory),
         "snapshots": snapshots.list_snapshots(directory),
         "reproductions": state.load(directory, "reproductions", []),
-        "observations": _observations(directory, targeted),
+        "observations": _observations(directory, targeted, coverage),
         "coverage": coverage,
     }
 
@@ -267,7 +286,7 @@ def _played(c: dict) -> str:
 
 def _opinions(row: dict) -> str:
     if not row["answers"]:
-        return f"Nobody has judged this yet. The agent's guess: {row['guess']}."
+        return "Nobody has judged this yet."
     return " ".join(
         f"{a['by']}: {a['verdict']}." + (f" “{a['comment']}”" if a["comment"] else "")
         for a in row["answers"]
@@ -288,8 +307,26 @@ def _balance_line(part: dict) -> str:
     return text
 
 
+def _impression(row: dict):
+    who = f"Fresh eyes · {row['observer']}" if row["fresh_eyes"] else "Blind"
+    clarity = row.get("clarity") or "awaiting observation"
+    label = f"{row['id']} · {clarity} · {who} · {row['subject']}"
+    detail = f"Expected “{row['expect']}”"
+    links = [(f"Before · {row['expect_at']}", _frame_path(row["expect_at"]))]
+    if row["status"] == "resolved":
+        detail += f" · Saw “{row['saw']}”"
+        if row.get("note"):
+            detail += f" · {row['note']}"
+        links.append((f"After · {row['observed_at']}", _frame_path(row["observed_at"])))
+    return label, detail, links
+
+
 def _bookmarks(g):
     """Share link destinations and evidence labels between both reports."""
+    if g["impressions"]:
+        priority = {"unclear": 0, "surprising": 0, "clear": 2}
+        rows = sorted(g["impressions"], key=lambda row: priority.get(row.get("clarity"), 1))
+        yield "First impressions", [_impression(row) for row in rows]
     multiplayer = [s for s in g["coverage"]["sessions"] if s.get("players", 1) > 1]
     if multiplayer:
         items = []
@@ -359,12 +396,24 @@ def _changed_severity(f: dict) -> str:
     return ""
 
 
+def _md(text: str) -> str:
+    """Keep recorded text literal, including screen text that looks like links or HTML."""
+    inline = " ".join(text.splitlines())
+    return re.sub(r"([\\`*_\[\]])", r"\\\1", escape(inline, quote=False))
+
+
 def markdown(directory: Path, g: dict) -> str:
     game = g["campaign"]["game"]
     lines = [f"# Playtest: {game['title']}", "", f"**{g['headline']}**", ""]
     scoped = bool(g["progress"])
     lines += [f"- Still missing: {x}" for x in g["left"]]
-    lines += ["", _played(g["coverage"]), "", f"## {g['scope_title']}", ""]
+    lines += ["", _played(g["coverage"]), ""]
+    if g["protected"]:
+        lines += ["## What to Protect (Human-Confirmed)", ""]
+        for m in g["protected"]:
+            lines.append(f"- [{_md(m['title'])}]({quote(m['clip'])}) · {_md(_opinions(m))}")
+        lines.append("")
+    lines += [f"## {g['scope_title']}", ""]
     if scoped:
         lines += [g["progress"], ""]
     for title, goals in g["groups"]:
@@ -385,8 +434,8 @@ def markdown(directory: Path, g: dict) -> str:
     for title, items in _bookmarks(g):
         lines += ["", f"## {title}", ""]
         for label, detail, links in items:
-            refs = " · ".join(f"[{name}]({quote(path)})" for name, path in links)
-            lines.append(f"- **{label}** · {detail} · {refs}")
+            refs = " · ".join(f"[{_md(name)}]({quote(path)})" for name, path in links)
+            lines.append(f"- **{_md(label)}** · {_md(detail)} · {refs}")
     lines += ["", "## Problems", ""]
     if not g["confirmed"]:
         lines += ["None confirmed.", ""]
@@ -407,7 +456,11 @@ def markdown(directory: Path, g: dict) -> str:
     if g["moments"]:
         lines += ["## For you to judge", "", "The agent can't tell you whether these are fun.", ""]
         for m in g["moments"]:
-            lines.append(f"- [{m['title']}]({m['clip']}) ({m['seconds']:.0f}s). {m['question']} _{_opinions(m)}_")
+            lines.append(
+                f"- [{_md(m['title'])}]({quote(m['clip'])}) ({m['seconds']:.0f}s) · "
+                f"Agent guess **{GUESS_BADGES[m['guess']][0]}** · "
+                f"{_md(m['question'])} _{_md(_opinions(m))}_"
+            )
         lines.append("")
     if g["balance"] or not g["targeted"]:
         lines += ["## Balance", ""]
@@ -459,8 +512,16 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
         + missing
         + "</div>",
         f'<p class="muted">{escape(_played(g["coverage"]))}</p>',
-        f'<h2>{escape(g["scope_title"])}</h2>',
     ]
+    if g["protected"]:
+        body.append('<section class="banner good"><h2>What to Protect (Human-Confirmed)</h2><ul>')
+        for m in g["protected"]:
+            body.append(
+                f'<li><a href="#moment-{escape(m["id"])}">{escape(m["title"])}</a>'
+                f' · {escape(_opinions(m))}</li>'
+            )
+        body.append("</ul></section>")
+    body.append(f'<h2>{escape(g["scope_title"])}</h2>')
     if scoped:
         body.append(f'<p>{escape(g["progress"])}</p>')
     for title, goals in g["groups"]:
@@ -485,7 +546,7 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
     for title, items in _bookmarks(g):
         body.append(f"<h2>{title}</h2><ul>")
         for label, detail, links in items:
-            refs = " · ".join(f'<a href="{quote(path)}">{name}</a>' for name, path in links)
+            refs = " · ".join(f'<a href="{quote(path)}">{escape(name)}</a>' for name, path in links)
             body.append(f"<li><b>{escape(label)}</b> · {escape(detail)} · {refs}</li>")
         body.append("</ul>")
     body.append('<section id="problems"><h2>Problems</h2><div class="findings">')
@@ -550,18 +611,26 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
     return "".join(body), script
 
 
-def _frame_href(place: str) -> str:
+def _frame_path(place: str) -> str:
     session, frame = state.place(place)
-    return quote(f"sessions/{session}/screens/{frame:03}.jpg")
+    return f"sessions/{session}/screens/{frame:03}.jpg"
+
+
+def _frame_href(place: str) -> str:
+    return quote(_frame_path(place))
 
 
 def _moment(m: dict) -> str:
+    label, badge = GUESS_BADGES[m["guess"]]
+    key = escape(m["id"])
     choices = "".join(
-        f'<label><input type="radio" name="{m["id"]}" value="{a}">{a.capitalize()}</label>'
+        f'<label><input type="radio" name="{key}" value="{a}">{a.capitalize()}</label>'
         for a in moments.ANSWERS
     )
     return (
-        f'<article class="moment" data-id="{m["id"]}"><h3>{escape(m["title"])}</h3>'
+        f'<article class="moment" id="moment-{key}" data-id="{key}">'
+        f'<div class="badges">Agent guess <span class="badge {badge}">{label}</span></div>'
+        f'<h3>{escape(m["title"])}</h3>'
         f'<video controls loop muted playsinline preload="metadata" src="{quote(m["clip"])}"></video>'
         f"<fieldset><legend>{escape(m['question'])}</legend>{choices}</fieldset>"
         f'<textarea rows="2" placeholder="Anything to add?" aria-label="Comment on {escape(m["title"])}"></textarea>'

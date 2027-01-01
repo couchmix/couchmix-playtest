@@ -152,3 +152,46 @@ def trial_factory(tmp_path, game):
 @pytest.fixture
 def read():
     return lambda file: json.loads(Path(file).read_text())
+
+
+@pytest.fixture
+def first_impression():
+    """Record a prediction at boot, then play a move and resolve it before critique."""
+    from PIL import Image, ImageDraw
+
+    from playtester import impressions, state
+
+    def record(campaign):
+        folder = campaign / "sessions" / "intro"
+        (folder / "screens").mkdir(parents=True)
+        trace = {
+            "mode": "live",
+            "state": "running",
+            "created": state.now(),
+            "game": state.load(campaign, "campaign", {})["game"],
+            "frames": [],
+        }
+
+        def frame(source, x, **move):
+            i = len(trace["frames"])
+            name = f"screens/{i:03}.jpg"
+            image = Image.new("RGB", (96, 54))
+            ImageDraw.Draw(image).rectangle((x, 20, x + 8, 28), fill="white")
+            image.save(folder / name)
+            trace["frames"].append(
+                {"id": i, "source": source, "file": name, "ticks": i * 30, **move}
+            )
+            write_json(folder / "trace.json", trace)
+
+        frame("boot", 10)
+        impressions.expect(
+            campaign, at="intro:0", subject="White square", expect="Right moves the square"
+        )
+        frame("live", 40, input="right:30", stage_before="play")
+        impressions.observe(
+            campaign, "I01", at="intro:1", saw="The square moved right", clarity="clear"
+        )
+        trace["state"] = "complete"
+        write_json(folder / "trace.json", trace)
+
+    return record

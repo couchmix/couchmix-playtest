@@ -136,6 +136,8 @@ def _route(directory):
 @state.transaction
 def expand(directory: Path) -> dict:
     """Extend a narrower run without discarding saves, evidence or reviews."""
+    from . import impressions
+
     state.need_current(directory)
     campaign = state.load(directory, "campaign", {})
     if campaign.get("scope") == "full":
@@ -157,12 +159,22 @@ def expand(directory: Path) -> dict:
     else:
         append_inventory(rows)
     _append_multiplayer(rows, campaign["game"].get("players", 1))
+    gap = state.blind_ended(directory, campaign) and not impressions.has_original(directory)
     campaign.update(
-        scope="full", previous_goal=campaign.get("goal"), goal=FULL_GOAL, updated=state.now()
+        scope="full",
+        previous_goal=campaign.get("goal"),
+        goal=FULL_GOAL,
+        updated=state.now(),
+        require_blind_impression=not gap,
     )
-    if campaign["phase"] in ("done", "stopped-early"):
-        campaign["phase"] = "critique" if (directory / "script.json").exists() else "deep-explore"
-        campaign.pop("stopped", None)
+    if gap:
+        campaign["blind_impression_gap"] = (
+            "Expanded to Full after critique began without an original blind first impression."
+        )
+    phase = campaign["phase"]
+    if phase in ("done", "stopped-early"):
+        phase = "critique" if (directory / "script.json").exists() else "deep-explore"
+    state.set_phase(directory, campaign, phase)
     state.save(directory, "goals", rows)
     state.save(directory, "campaign", campaign)
     return {
@@ -170,6 +182,14 @@ def expand(directory: Path) -> dict:
         "scope": "full",
         "phase": campaign["phase"],
         "next": "Map all remaining routes with campaign route add",
+        **(
+            {
+                "note": campaign["blind_impression_gap"]
+                + " Ask a new observer to check an unfamiliar screen with --fresh-eyes."
+            }
+            if gap
+            else {}
+        ),
     }
 
 
@@ -383,17 +403,22 @@ def critique_fingerprint(directory: Path) -> str:
             for m in state.load(directory, "moments", [])
         ],
     }
+    # Keep earlier audits valid when no new evidence has been recorded.
+    if impressions := state.load(directory, "impressions", []):
+        evidence["impressions"] = impressions
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
 
 
 def save_critique(directory: Path, name: str, data) -> None:
     """Reopen the audit when the evidence a reviewer would see changes."""
     state.save(directory, name, data)
-    if state.load(directory, "campaign", {}).get("scope") != "targeted":
+    if state.load(directory, "campaign", {}).get("scope") not in SCOPES:
         return
     rows = state.load(directory, "goals", [])
     item = _inventory(rows)
-    if item and item["status"] == "reached" and not summary(rows, directory)["audited"]:
+    if item and item["status"] == "reached" and (
+        name == "impressions" or not summary(rows, directory)["audited"]
+    ):
         invalidate(rows)
         item["reason"] = "Evidence changed since the last check."
         state.save(directory, "goals", rows)
@@ -402,9 +427,11 @@ def save_critique(directory: Path, name: str, data) -> None:
 @state.transaction
 def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]) -> dict:
     """The final cross-check is itself reviewed. New discoveries invalidate it."""
-    from . import craft, story, verdicts
+    from . import craft, impressions, story, verdicts
 
     mode, rows = _route(directory)
+    if pending := impressions.missing(directory):
+        raise ValueError(pending[0])
     if mode == "full" and story.missing(directory):
         raise ValueError("Read the extracted script before the final inventory check")
     targets = [g for g in rows if is_target(g)]
@@ -460,7 +487,7 @@ def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]
         leads=leads,
         closed=state.now(),
     )
-    if mode == "targeted":
+    if mode == "targeted" or (directory / "impressions.json").exists():
         item["critique_fingerprint"] = critique_fingerprint(directory)
     state.save(directory, "goals", rows)
     return {"ok": True, "goal": item}

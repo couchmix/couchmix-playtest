@@ -348,7 +348,8 @@ def test_an_unclear_finding_can_be_refiled(camp):
     assert (row["category"], row["claim"], row["frames"]) == ("balance", "structure", [5])
 
 
-def test_reading_cannot_be_skipped_while_blind_or_before_extracting(camp):
+def test_reading_cannot_be_skipped_while_blind_or_before_extracting(camp, first_impression):
+    first_impression(camp)
     with pytest.raises(ValueError, match="stays closed"):
         story.stop(camp, "skip it")
     record(camp, "a", play())
@@ -392,7 +393,8 @@ def test_text_for_players_is_kept_and_text_for_tools_is_not(tmp_path):
     assert not story.FLAGS["keyboard or mouse prompt"].search("Press A to jump. Space is big.")
 
 
-def test_script_is_closed_while_blind_then_read_in_order(camp):
+def test_script_is_closed_while_blind_then_read_in_order(camp, first_impression):
+    first_impression(camp)
     with pytest.raises(ValueError, match="stays closed"):
         story.extract(camp)
     record(camp, "a", play())
@@ -510,7 +512,8 @@ def test_next_tells_a_newcomer_how_to_go_on(camp):
 
 
 @needs_ffmpeg
-def test_default_full_campaign_can_finish_with_one_race_and_no_chapters(camp):
+def test_default_full_campaign_can_finish_with_one_race_and_no_chapters(camp, first_impression):
+    first_impression(camp)
     session = record(camp, "race", play(14), film=True)
     assert briefing.next_step(camp)["scope"] == "full"
     goals.close(camp, "G01", "reached", at=["race:1"])
@@ -550,6 +553,7 @@ def test_default_full_campaign_can_finish_with_one_race_and_no_chapters(camp):
 def test_legacy_chapter_can_finish_and_expand_without_rewriting_reviews(camp, expand):
     # An existing six-goal campaign, including the old chapter milestone at G03.
     old = state.load(camp, "campaign", {})
+    old.pop("require_blind_impression", None)
     state.save(camp, "campaign", {**old, "scope": "chapter", "goal": "Old campaign"})
     rows = goals.seed()
     rows.insert(2, {"key": "chapter", "text": "Complete the first chapter", "status": "open"})

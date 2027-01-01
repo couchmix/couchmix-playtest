@@ -370,6 +370,7 @@ def _serve(config_path: Path):
             "sandbox": "bwrap+seccomp+wlproxy",
             "kind": game.kind,
             "resolution": [WIDTH, HEIGHT],
+            "audio": {"captured": False, "driver": "dummy"},
         },
         "controller": roster.controller(tokens),
         "frames": [],

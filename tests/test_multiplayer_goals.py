@@ -309,10 +309,11 @@ def test_failure_before_renderer_launch_retains_requested_players(camp, monkeypa
     assert not goals.confirmed_block(camp, goal)
 
 
-def test_completed_full_campaign_reopens_on_a_changed_blocker(camp, monkeypatch):
+def test_completed_full_campaign_reopens_on_a_changed_blocker(camp, monkeypatch, first_impression):
     from playtester import craft, moments, story
     from playtester.campaign import update_notebook
 
+    first_impression(camp)
     # Stand in for the other independent checks to exercise the actual completion gate.
     for module in (craft, moments, story):
         monkeypatch.setattr(module, "missing", lambda path: [])

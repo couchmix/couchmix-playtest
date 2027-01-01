@@ -166,10 +166,9 @@ def _clear_stop(directory: Path, stopped: dict | None):
     """A successful launch must not clear a newer stop recorded while it booted."""
     campaign = state.load(directory, "campaign", {})
     if campaign.get("phase") == "stopped-early" and campaign.get("stopped") == stopped:
-        previous = campaign.pop("stopped", {}).get("previous")
-        campaign["phase"] = (
-            previous if previous in ("cold-start", "critique", "confirm") else "deep-explore"
-        )
+        previous = campaign.get("stopped", {}).get("previous")
+        phase = previous if previous in ("cold-start", "critique", "confirm") else "deep-explore"
+        state.set_phase(directory, campaign, phase)
         campaign["updated"] = state.now()
         state.save(directory, "campaign", campaign)
 

@@ -8,6 +8,7 @@ from . import (
     attempts,
     craft,
     goals,
+    impressions,
     moments,
     resume,
     roster,
@@ -40,6 +41,7 @@ def gate(directory: Path, *, running=None) -> dict:
     targeted = mode in ("targeted", "targets")
     parts = {
         "play": goals.missing(directory),
+        "impressions": impressions.missing(directory),
         "look": [] if targeted else craft.missing(directory),
         "story": [] if targeted else story.missing(directory),
         "moments": [] if targeted else moments.missing(directory),
@@ -103,6 +105,7 @@ def next_step(directory: Path) -> dict:
         if mode == "chapter" and not running and (folder / "save-snapshot/save").is_dir():
             session["continue_with"] = f"live start ... --save-from {folder}"
     rows = state.active_goals(directory)
+    predictions = state.load(directory, "impressions", [])
     queue = scope.pending(rows)
     scoped = mode != "chapter"
     if scoped and left["play"]:
@@ -134,15 +137,19 @@ def next_step(directory: Path) -> dict:
         )
     elif left["play"]:
         advice = "Start a session and play. " + left["play"][0]
+    elif left["impressions"]:
+        advice = left["impressions"][0]
     elif mode != "targets" and campaign["phase"] in ("cold-start", "deep-explore") and any(left.values()):
         advice = "Play goals are closed. Move on with campaign note --phase critique"
     else:
         rest = [
             x
-            for part in ("look", "story", "inventory", "moments", "sessions", "review")
+            for part in ("look", "story", "moments", "inventory", "sessions", "review")
             for x in left.get(part, [])
         ]
         advice = rest[0] if rest else "Nothing is missing. Finish with campaign note --phase done"
+    if left["play"] and left["impressions"]:
+        advice = f"{left['impressions'][0]}. {advice}"
     # A large game can have hundreds of targets. Keep the handoff small and the ledger complete.
     visible = rows
     parts = attempts.assess(directory)
@@ -199,6 +206,11 @@ def next_step(directory: Path) -> dict:
         "game": campaign["game"]["title"],
         "target": campaign["target"],
         "phase": campaign["phase"],
+        "impression_count": len(predictions),
+        "open_impressions": [
+            {k: r[k] for k in ("id", "subject", "expect_at")}
+            for r in predictions if r["status"] == "open"
+        ],
         "next": advice,
         "played_seconds": coverage["total_play_seconds"],
         "seconds_by_stage": coverage["seconds_by_stage"],
@@ -233,7 +245,7 @@ def end_early(directory: Path, reason: str) -> dict:
         raise ValueError("Nothing is missing. Use campaign note --phase done")
     campaign = state.load(directory, "campaign", {})
     previous = (campaign.get("stopped") or {}).get("previous", campaign["phase"])
-    campaign["phase"] = STOPPED
+    state.set_phase(directory, campaign, STOPPED)
     campaign["stopped"] = {
         "previous": previous,
         "reason": state.required(reason, "why it stops here"),

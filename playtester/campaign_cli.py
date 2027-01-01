@@ -9,6 +9,7 @@ from . import (
     briefing,
     craft,
     goals,
+    impressions,
     moments,
     reproduce,
     resume,
@@ -20,7 +21,7 @@ from . import (
 )
 
 COMMANDS = {
-    "snapshot", "branch", "reproduce",
+    "snapshot", "branch", "reproduce", "impression",
     "next", "resume", "expand", "checkpoint", "route", "gate", "end-early", "goal", "attempt", "look", "story", "review", "moment",
 }  # fmt: skip
 AT = "Where it shows, as session:frame (repeatable)"
@@ -103,6 +104,24 @@ def add_parsers(subs):
     a.add_argument("--at", action="append", required=True, help=AT)
     a.add_argument("--reason", required=True, help="How the inventory was checked for missing content")
     a.add_argument("--absent", action="append", help="kind=why for each absent kind (repeatable)")
+
+    p = subs.add_parser("impression", help="Predict before acting and record the outcome later")
+    acts = p.add_subparsers(dest="action", required=True)
+    a = acts.add_parser("expect", help="Record a prediction at the current live screen")
+    a.add_argument("campaign", type=Path)
+    a.add_argument("--at", required=True, metavar="SESSION:FRAME")
+    a.add_argument("--subject", required=True, help="What you see on the screen")
+    a.add_argument("--expect", required=True, help="What you think will happen")
+    a.add_argument("--fresh-eyes", help="Label for a new observer without source or campaign notes")
+    a = acts.add_parser("observe", help="Resolve a prediction using a later live move")
+    a.add_argument("campaign", type=Path)
+    a.add_argument("impression", help="Prediction ID, e.g. I01")
+    a.add_argument("--at", required=True, metavar="SESSION:FRAME")
+    a.add_argument("--saw", required=True, help="What actually happened")
+    a.add_argument("--clarity", choices=impressions.CLARITIES, required=True)
+    a.add_argument("--note", default="")
+    a = acts.add_parser("list", help="Show predictions and outcomes")
+    a.add_argument("campaign", type=Path)
 
     p = subs.add_parser("gate", help="List what still stops the campaign from being done")
     p.add_argument("campaign", type=Path)
@@ -241,6 +260,16 @@ def run(args) -> dict:
         return resume.checkpoint(camp, args.session, args.note)
     if command == "expand":
         return scope.expand(camp)
+    if command == "impression":
+        if action == "expect":
+            return impressions.expect(
+                camp, at=args.at, subject=args.subject, expect=args.expect, fresh_eyes=args.fresh_eyes
+            )
+        if action == "observe":
+            return impressions.observe(
+                camp, args.impression, at=args.at, saw=args.saw, clarity=args.clarity, note=args.note
+            )
+        return impressions.listing(camp)
     if command == "route":
         if action == "add":
             return scope.add(camp, args.kind, args.names, after=args.after, within=args.within)

@@ -317,7 +317,7 @@ def parser():
     cf.add_argument("campaign", type=Path)
     cf_subs = cf.add_subparsers(dest="finding_cmd", required=True)
 
-    cfa = cf_subs.add_parser("add", help="Add a confirmed finding, hypothesis, or preserve highlight")
+    cfa = cf_subs.add_parser("add", help="Report a problem. Use campaign moment for highlights.")
     cfa.add_argument("--title", required=True)
     cfa.add_argument("--category", required=True, choices=CATEGORIES)
     cfa.add_argument("--severity", required=True, choices=SEVERITIES)

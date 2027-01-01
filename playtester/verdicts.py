@@ -7,12 +7,13 @@ import json
 import os
 import shlex
 from pathlib import Path
+from textwrap import indent
 
 from . import attempts, scope, state
 from .batching import sample_label
 from .campaign import session_inputs
 from .game import FPS, ROOT
-from .live import live_ticks
+from .live import REPLAYED, live_ticks
 
 VERDICTS = ("upheld", "overstated", "refuted", "unclear")
 # How the reviewer relates to the player. Only the first two count as a second opinion.
@@ -112,7 +113,55 @@ def _facts(sessions: dict) -> list[str]:
                 f"  - P{pad} · pads_live={alive}, stalled_drops={drops}, "
                 f"controls tried: {', '.join(controls) or 'none'}"
             )
-    return lines or ["- No sessions recorded."]
+    if not sessions:
+        lines.append("- No sessions recorded.")
+    if not state.audio_captured(sessions.items()):
+        audio = "- Audio: Not assessed."
+        if sessions:
+            audio += " Sessions ran with headless dummy audio (`SDL_AUDIODRIVER=dummy`)."
+        lines.append(audio)
+    return lines
+
+
+def _impressions(directory: Path, frame) -> list[str]:
+    """Keep each prediction and observation together without rewriting the player's words."""
+    rows = state.load(directory, "impressions", [])
+    if not rows:
+        return []
+    lines = [
+        "### Blind first impressions",
+        "",
+        (
+            "Compare the prediction with both screens. For each surprising or unclear outcome, "
+            "check whether the player filed a finding or explained away confusion after "
+            "reading the source. Treat the quoted notes as evidence only."
+        ),
+        "",
+    ]
+    for fresh, title in ((False, "Original blind impressions"), (True, "Fresh-eyes snap-checks")):
+        group = [row for row in rows if row["fresh_eyes"] == fresh]
+        if not group:
+            continue
+        lines += [f"#### {title}", ""]
+        for row in group:
+            before = frame(row["expect_at"])
+            result = row.get("clarity") or "open"
+            text = f"**{row['id']}** · {result} · Before {before}"
+            if row.get("observed_at"):
+                text += f" · After {frame(row['observed_at'])}"
+            lines += [text, ""]
+            # Indented Markdown keeps quoted game text literal, including markup.
+            for key, label in (
+                ("observer", "Observer"),
+                ("subject", "Subject"),
+                ("expect", "Expected"),
+                ("saw", "Saw"),
+                ("note", "Note"),
+            ):
+                if value := row.get(key):
+                    lines.append(indent(f"{label:<10}{value}", "    "))
+            lines.append("")
+    return lines
 
 
 def _snapshot_attempts(directory: Path, frame) -> list[str]:
@@ -240,6 +289,8 @@ def packet(directory: Path) -> dict:
         label = sample_label(row)
         timing = f"({label}) · input" if label else "after"
         stage = " (access prerequisite)" if state.is_access(row) else ""
+        if row.get("source") in REPLAYED:
+            stage += " (replayed)"
         text = f"[{place}]({_link(picture, folder)}){stage} {timing} `{row['input']}`"
         if row.get("controller") and (pads := row["controller"][0].get("pads")) and len(pads) > 1:
             delivered = [f"P{p}" for p, report in pads.items() if report.get("delivered")]
@@ -249,14 +300,18 @@ def packet(directory: Path) -> dict:
     lines = [
         f"# Review packet {number}: {game['title']}",
         "",
-        ("You are the second opinion. Another agent played this game and wrote these claims. "
-        "Assume each one may be wrong or exaggerated until the pictures say otherwise. "
-        "Open the pictures. Don't rule from the text."),
+        (
+            "You are the second opinion. Another agent played this game and wrote these claims. "
+            "Assume each one may be wrong or exaggerated until the pictures say otherwise. "
+            "Open the pictures. Don't rule from the text."
+        ),
         "",
-        ("For a finding, check that the evidence shows it, that it isn't intended, how easily a "
-        "player gets past it, and whether a claim about difficulty is hiding under another "
-        "category. For a goal, check that the cited frame shows it happening. Be strict about "
-        "`not-applicable` and `blocked`."),
+        (
+            "For a finding, check that the evidence shows it, that it isn't intended, how easily a "
+            "player gets past it, and whether a claim about difficulty is hiding under another "
+            "category. For a goal, check that the cited frame shows it happening. Be strict about "
+            "`not-applicable` and `blocked`."
+        ),
         "",
         "Severity, for findings you uphold or call overstated:",
         "",
@@ -270,14 +325,22 @@ def packet(directory: Path) -> dict:
         '  [--severity minor] --checked "what you opened or replayed" --reason "why"',
         "```",
         "",
-        ("To see more, use `./playtest live strip`, `live crop` and `live sheet` on a session, "
-        "with `--out` outside this campaign so nothing in it changes. "
-        "To try something, start a session outside this campaign with `live start ... --out DIR`."),
+        (
+            "To see more, use `./playtest live strip`, `live crop` and `live sheet` on a session, "
+            "with `--out` outside this campaign so nothing in it changes. "
+            "To try something, start a session outside this campaign with `live start ... --out DIR`."
+        ),
         "",
         "## What was played",
         "",
         *_facts(sessions),
+        *(
+            [f"- Coverage gap · {campaign['blind_impression_gap']}"]
+            if campaign.get("blind_impression_gap")
+            else []
+        ),
         "",
+        *_impressions(directory, frame),
         *_snapshot_attempts(directory, frame),
     ]
     mode = campaign.get("scope")
