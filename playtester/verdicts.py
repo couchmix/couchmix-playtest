@@ -8,8 +8,9 @@ import os
 import shlex
 from pathlib import Path
 from textwrap import indent
+from urllib.parse import quote
 
-from . import attempts, audio_metrics, diagnostics, scope, state, watch_report
+from . import attempts, audio_metrics, diagnostics, difficulty_report, scope, state, watch_report
 from .batching import sample_label
 from .campaign import inspection_resolution, session_inputs
 from .game import FPS, ROOT
@@ -86,7 +87,7 @@ def _link(path: Path, base: Path) -> str:
     return os.path.relpath(path, base)
 
 
-def _facts(sessions: dict) -> list[str]:
+def _facts(sessions: dict, directory: Path | None = None) -> list[str]:
     lines = []
     for name, trace in sessions.items():
         frames = trace["frames"]
@@ -149,6 +150,22 @@ def _facts(sessions: dict) -> list[str]:
         elif sessions:
             audio += " Sessions ran with headless dummy audio (`SDL_AUDIODRIVER=dummy`)."
         lines.append(audio)
+    if directory is not None and (rows := difficulty_report.active(directory)):
+        lines += [
+            f"- **{difficulty_report.TITLE}** · Non-blocking context only. No verdict needed.",
+            f"  {difficulty_report.CAVEAT}",
+        ]
+        for row in rows:
+            label = " ".join(difficulty_report.label(row).splitlines()).replace("`", "'")
+            summary = [f"`{label}`", difficulty_report.warning(row), difficulty_report.protocol(row)]
+            if sheet := row["sheet"]:
+                summary.append(f"[Failure hotspots](../{quote(sheet)})")
+            lines.append("  - " + " · ".join(filter(None, summary)))
+            for jitter, counts, rate, ci, contended, unchanged in difficulty_report.levels(row):
+                quality = f"{contended} contended"
+                if unchanged != "—":
+                    quality += f" · {unchanged} unchanged"
+                lines.append(f"    - {jitter} {counts} ({rate}, 95% Wilson CI {ci}) · {quality}")
     return lines
 
 
@@ -366,7 +383,7 @@ def packet(directory: Path) -> dict:
         "",
         "## What was played",
         "",
-        *_facts(sessions),
+        *_facts(sessions, directory),
         *(
             [f"- Coverage gap · {campaign['blind_impression_gap']}"]
             if campaign.get("blind_impression_gap")

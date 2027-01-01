@@ -397,7 +397,9 @@ TOOLS = [
         "name": "campaign_command",
         "description": (
             "Run next, gate, resume, checkpoint, expand, route, end-early, goal, attempt, look, "
-            "story, review, moment, watch, stress or impression with campaign CLI arguments. "
+            "story, review, moment, watch, difficulty, stress or impression with campaign CLI arguments. "
+            "Use difficulty CAMPAIGN run --attempt A01 --success-box L T R B for timing margin, "
+            "or difficulty CAMPAIGN list or remove ID --reason TEXT. "
             "Use reel CAMPAIGN --export-mp4 PATH for a movie. Start a voting server in the CLI. "
             "Use stress CAMPAIGN add lazy|shortcut|progression with --what and --result and "
             "attempt IDs or play spans. Use stress CAMPAIGN list for gaps. Use route CAMPAIGN add "

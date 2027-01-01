@@ -154,6 +154,8 @@ def run(
     replay=None,
     no_audio=False,
     no_virtual_clock=False,
+    record_film=False,
+    quiet=False,
 ):
     if not 1 <= steps <= 1000 or not 0 <= jitter <= 0.5:
         raise ValueError("Use 1–1000 decisions and jitter between 0 and 0.5")
@@ -298,7 +300,8 @@ def run(
         prev = thumb
         if not sample:
             save_trace()
-        print(f"{game.slug} #{row_id:02} {source:8} {action!s:19} {cue}", flush=True)
+        if not quiet:
+            print(f"{game.slug} #{row_id:02} {source:8} {action!s:19} {cue}", flush=True)
 
     try:
         with contextlib.ExitStack() as resources, launch(game, directory, **launch_options) as renderer:
@@ -312,11 +315,13 @@ def run(
                 trace["runtime"]["web_runtime"] = web_rt.name
                 trace["source"] = source_id(game, web_rt)
             take(renderer, Step((), game.boot), "boot")
-            if mode == "replay" and any(row.get("sample") for row in replay["frames"]):
-                # Mirror the original uninterrupted sequences. Keep only selected pictures
-                # after the camera closes. A standalone replay doesn't need its own movie.
-                scratch = resources.enter_context(tempfile.TemporaryDirectory(dir=directory))
-                renderer.start_film(Path(scratch))
+            if mode == "replay" and (record_film or any(r.get("sample") for r in replay["frames"])):
+                # Offline scoring needs the whole film, even for a single long hold.
+                # Ordinary replays keep just the selected pictures after the camera closes.
+                target = directory
+                if not record_film:
+                    target = Path(resources.enter_context(tempfile.TemporaryDirectory(dir=directory)))
+                renderer.start_film(target)
                 for group in replay_groups(actions, replay["frames"]):
                     for result in stream(
                         renderer, directory, group, step_id=len(rows), tick=elapsed, watching=False
@@ -347,6 +352,9 @@ def run(
                     else:
                         action, stage, cue = decide(client, game, rows, previous, mode == "guided")
                     take(renderer, action, mode, stage, cue, time.monotonic() - start)
+        # The last capture can fail while the renderer joins the film thread.
+        if mode == "replay" and record_film and renderer.film.error:
+            raise RuntimeError(f"Replay film capture failed: {renderer.film.error}")
         trace["state"] = "complete"
     except BaseException as exc:
         trace["state"] = "interrupted"

@@ -24,7 +24,7 @@ from . import (
 )
 
 COMMANDS = {
-    "snapshot", "branch", "reproduce", "impression", "stress", "watch", "reel",
+    "snapshot", "branch", "reproduce", "impression", "stress", "watch", "reel", "difficulty",
     "next", "resume", "expand", "checkpoint", "route", "gate", "end-early", "goal", "attempt", "look", "story", "review", "moment",
 }  # fmt: skip
 AT = "Where it shows, as session:frame (repeatable)"
@@ -295,6 +295,34 @@ def add_parsers(subs):
     p.add_argument("--by", default="", help="Set a single viewer's name")
     p.add_argument("--export-mp4", type=Path, help="Write a stitched movie and exit without serving")
 
+    p = subs.add_parser("difficulty", help="Measure open-loop timing margin on a recorded win")
+    p.add_argument("campaign", type=Path)
+    acts = p.add_subparsers(dest="action", required=True)
+    acts.add_parser("list")
+    a = acts.add_parser("remove")
+    a.add_argument("study")
+    a.add_argument("--reason", required=True)
+    a = acts.add_parser("run", help="Replay the same inputs with timing offsets in ticks")
+    src = a.add_mutually_exclusive_group(required=True)
+    src.add_argument("--attempt", help="Winning attempt ID")
+    src.add_argument("--session", help="Finished session containing the win")
+    a.add_argument("--from", dest="start", type=int, help="Frame before the first input")
+    a.add_argument("--to", dest="end", type=int, help="Frame showing success")
+    a.add_argument("--success-box", type=int, nargs=4, required=True, metavar=("L", "T", "R", "B"))
+    a.add_argument("--loss-box", dest="loss_boxes", action="append", metavar="NAME=L,T,R,B[:darker]")
+    a.add_argument("--ladder", type=int, nargs="+", default=[2, 4, 6], help="Jitter sizes in ticks")
+    a.add_argument("--trials", type=int, default=10, help="Replays per jitter size")
+    a.add_argument("--baseline", type=int, default=10, help="Exact replays (at least 5)")
+    a.add_argument("--grace-seconds", type=float, default=3.0)
+    a.add_argument("--window", type=int, nargs=2, metavar=("F_START", "F_END"),
+                   help="Perturb only inputs after F_START through F_END")
+    a.add_argument("--mode", choices=("both", "press", "release"), default="both")
+    a.add_argument("--max-prefix-seconds", type=float, default=30)
+    a.add_argument("--allow-long-prefix", action="store_true")
+    a.add_argument("--workers", type=int, default=1)
+    a.add_argument("--seed", type=int, default=42)
+    a.add_argument("--keep-runs", action="store_true", help="Retain replay traces and film")
+
     p = subs.add_parser("review", help="Have a second agent check the claims")
     p.add_argument("campaign", type=Path)
     acts = p.add_subparsers(dest="action", required=True)
@@ -341,6 +369,21 @@ def snapshot(camp, name=None, session=None, note=None):
 def run(args) -> dict:
     camp, command = args.campaign.resolve(), args.camp_cmd
     action = getattr(args, "action", None)
+    if command == "difficulty":
+        from . import difficulty
+
+        if action == "list":
+            return difficulty.listing(camp)
+        if action == "remove":
+            return difficulty.remove(camp, args.study, args.reason)
+        return difficulty.run(
+            camp, attempt=args.attempt, session=args.session, start=args.start, end=args.end,
+            success_box=args.success_box, loss_boxes=args.loss_boxes, ladder=args.ladder,
+            trials=args.trials, baseline=args.baseline, grace_seconds=args.grace_seconds,
+            window=args.window, mode=args.mode, max_prefix_seconds=args.max_prefix_seconds,
+            allow_long_prefix=args.allow_long_prefix, workers=args.workers, seed=args.seed,
+            keep_runs=args.keep_runs,
+        )
     if command == "reel":
         if args.export_mp4 is not None:
             from . import reel_export

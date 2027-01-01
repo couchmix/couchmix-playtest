@@ -149,6 +149,30 @@ Measure `left,top,right,bottom` on the exact saved screen. At 1080p, frozen scre
 
 Engine monotonic clocks pause between turns. Compare each action’s `virtual_ms` with its nominal duration in milliseconds (`1000 × ticks added / 60`). Check `runtime.virtual_clock` for stop timeouts. Wall timers, display cadence and random events can still cause replay drift. For a comparison, use `--no-virtual-clock` on any launch command or `no_virtual_clock` on the corresponding MCP tool. Stop a running session before switching modes.
 
+## Execution timing margin
+
+Choose a win in a stopped live session, ideally recorded just after restoring a nearby named save. Use the original build. Find the rectangle around the victory banner or another **distinct, stable result** in the final picture. Read its left, top, right and bottom edges in the session's native resolution. For a 1080p session, double coordinates measured on a 540p film sample. Avoid a static border, score counter, camera view or animated timer.
+
+```bash
+./playtest campaign difficulty <camp> run --attempt A01 --success-box 340 60 612 126
+./playtest campaign difficulty <camp> run --session run --from 6 --to 12 \
+  --success-box 340 60 612 126 --window 8 10 --mode release \
+  --loss-box hp=40,15,110,40:darker --baseline 6 --ladder 2 4 6 --trials 6
+./playtest campaign difficulty <camp> list
+./playtest campaign difficulty <camp> remove D01 --reason "The signal also appears on a draw"
+./playtest campaign report <camp>
+```
+
+The first frame is the boundary before play. In the second example, inputs 1–6 set up the attempt, 7–12 play it and only releases in inputs 9–10 shift. Each shift is relative to the recorded tick. The default `--mode both` shifts presses and releases. Use `press` or `release` to isolate one. Adding a jump while running keeps the direction held. A simultaneous button swap or change in stick pressure moves as one transition only in `both` mode.
+
+The first selected press can move earlier into neutral time left by the preceding command in the same uninterrupted attempt. At the start of the attempt or immediately after a pause, it can only move later. The window ends on the original tick, so a release there can only move earlier. Controls shared with the next input stay held. Tight windows can therefore limit the shifts or leave an entire trial unchanged. The tool checks the prefix through the start of the window against `--max-prefix-seconds 30`. Prefer recording a shorter route to using `--allow-long-prefix`.
+
+Check the estimated duration on stderr. Defaults run **41 fresh games** with audio capture and live watches off. The first replay does nothing throughout the attempt. If it still matches the success box, choose a more specific box. The rest mix ten exact replays with ten trials each at ±2, ±4 and ±6 ticks. One tick is 1/60 second. Use at least five baselines. Keep `--workers 1` to limit contention. The default `--seed 42` reproduces the perturbations. The game itself can still vary.
+
+Success requires the box to match the final reference within 3% mean absolute RGB error, sampled during the last second of the attempt and `--grace-seconds 3` of neutral input. The pre-attempt picture never counts. A match says only that the signal appeared. Inspect the 95% Wilson intervals, unchanged inputs and contention counts. Slow display intervals, pause timeouts or missing timing data can confound the results. A 30 FPS cap or a static screen can also trigger a contention flag. Below 80% exact wins, the study is flagged non-deterministic. Shorten the route or choose a clearer signal before interpreting the effect of timing.
+
+Use repeatable `--loss-box name=L,T,R,B[@threshold][:darker]` for a visible health or life change. Without one, the tool compares the failed runs with the winners, using only trials where inputs changed. A hotspot is an observed difference at film resolution, which may be later than the mistake. If no comparison is supported, there may be no image. Inspect `difficulty/D01/trials.json` and any `hotspots.png` in the same folder. Use `--keep-runs` to retain the raw replays and film. Removing a study hides it and retains the record and reason. MCP `campaign_command` takes the same arguments starting at `difficulty`.
+
 ## Audio clips
 
 Each session tries to capture game audio privately. To disable capture, add `--no-audio` to `live start`, `campaign resume`, `campaign branch`, `campaign reproduce`, `run`, `replay` or `sweep`. Stop a recording session before switching modes. MCP `live_start`, `campaign_branch` and `campaign_reproduce` accept `"no_audio":true`.

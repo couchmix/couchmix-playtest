@@ -103,6 +103,8 @@ Use an exact screen for goal results whenever possible. A film sample can show s
 
 **Record every real try** at a level, race, boss or puzzle within scope, won or lost, as you go. Keep notes about unrelated access attempts separately.
 
+To test how forgiving a particular input sequence is, use an optional [timing study](references/live-tools.md#execution-timing-margin) on a recorded win near a save. Give it a distinct victory banner or other visible success signal. These fixed replays cannot react or recover. Keep them separate from real attempts, solo difficulty and coverage.
+
 ```bash
 ./playtest campaign attempt <camp> add "1-1 Forest Crossing" --outcome loss --session cold-start \
   --from 18 --to 64 --approach "run and jump, no weapon" --variant character=Scout --cause "falling log"

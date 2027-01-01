@@ -13,6 +13,7 @@ from . import (
     audio_metrics,
     briefing,
     craft,
+    difficulty_report,
     moments,
     reel_page,
     scope,
@@ -323,6 +324,7 @@ def gather(directory: Path, coverage: dict) -> dict:
             if (directory / s["path"] / "audio.wav").is_file()
         },
         "balance": attempts.assess(directory),
+        "timing": difficulty_report.active(directory),
         "snapshots": snapshots.list_snapshots(directory),
         "reproductions": state.load(directory, "reproductions", []),
         "observations": _observations(directory, targeted, coverage),
@@ -529,6 +531,50 @@ def _md(text: str) -> str:
     return re.sub(r"([\\`*_\[\]])", r"\\\1", escape(inline, quote=False))
 
 
+def _timing_markdown(rows: list[dict]) -> list[str]:
+    lines = ["", f"### {difficulty_report.TITLE}", "", difficulty_report.CAVEAT, ""]
+    for row in rows:
+        lines += [f"#### {_md(difficulty_report.label(row))}", ""]
+        if warning := difficulty_report.warning(row):
+            lines += [f"**{warning}**", ""]
+        lines += [_md(difficulty_report.protocol(row)), ""]
+        headers = difficulty_report.HEADERS
+        for cells in (headers, ["---"] * len(headers), *difficulty_report.levels(row)):
+            lines.append("| " + " | ".join(cells) + " |")
+        lines.append("")
+        if spots := difficulty_report.hotspots(row):
+            lines += ["**Failure hotspots**", "", *(f"- {_md(s)}" for s in spots), ""]
+        if sheet := row["sheet"]:
+            lines += [f"![Failure hotspot comparisons]({quote(sheet)})", ""]
+    return lines
+
+
+def _timing_html(rows: list[dict]) -> str:
+    body = [f"<h3>{difficulty_report.TITLE}</h3>", f'<p class="muted">{difficulty_report.CAVEAT}</p>']
+    for row in rows:
+        body.append(f"<h4>{escape(difficulty_report.label(row))}</h4>")
+        if warning := difficulty_report.warning(row):
+            body.append(f'<p class="banner"><strong>{warning}</strong></p>')
+        body.append(f"<p>{escape(difficulty_report.protocol(row))}</p>")
+        body.append('<div class="scroll"><table><thead><tr>')
+        body.extend(f'<th scope="col">{h}</th>' for h in difficulty_report.HEADERS)
+        body.append("</tr></thead><tbody>")
+        for cells in difficulty_report.levels(row):
+            body.append("<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in cells) + "</tr>")
+        body.append("</tbody></table></div>")
+        if spots := difficulty_report.hotspots(row):
+            body.append("<p><b>Failure hotspots</b></p><ul>")
+            body.extend(f"<li>{escape(s)}</li>" for s in spots)
+            body.append("</ul>")
+        if sheet := row["sheet"]:
+            path = quote(sheet)
+            body.append(
+                f'<a href="{path}"><img src="{path}" loading="lazy" style="max-width:100%" '
+                'alt="Failure hotspot comparisons"></a>'
+            )
+    return "".join(body)
+
+
 def markdown(directory: Path, g: dict) -> str:
     game = g["campaign"]["game"]
     lines = [f"# Playtest: {game['title']}", "", f"**{_md(g['headline'])}**", ""]
@@ -595,7 +641,7 @@ def markdown(directory: Path, g: dict) -> str:
                 f"{_md(m['question'])} _{_md(_opinions(m))}_{review}"
             )
         lines.append("")
-    if g["balance"] or not g["targeted"]:
+    if g["balance"] or g["timing"] or not g["targeted"]:
         lines += ["## Balance", ""]
     if g["balance"]:
         lines += [attempts.CAVEAT, ""]
@@ -604,8 +650,10 @@ def markdown(directory: Path, g: dict) -> str:
             lines += [f"  - {name}: {_balance_line(v)}" for name, v in part["variants"].items()]
             for cause, count in part["causes"].items():
                 lines.append(f"  - Lost {count}× to {cause}")
-    elif not g["targeted"]:
+    elif g["timing"] or not g["targeted"]:
         lines.append("Not assessed. No tries were recorded.")
+    if g["timing"]:
+        lines += _timing_markdown(g["timing"])
     if g["observations"]:
         lines += ["", "## What was looked at", ""]
         lines += [f"- **{name}**: {note}" for name, note in g["observations"].items()] + [""]
@@ -628,7 +676,7 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
     game = g["campaign"]["game"]
     scoped = bool(g["progress"])
     show_clips = bool(g["moments"]) or not g["targeted"]
-    show_balance = bool(g["balance"]) or not g["targeted"]
+    show_balance = bool(g["balance"] or g["timing"]) or not g["targeted"]
     missing = "".join(f"<li>{escape(x)}</li>" for x in g["left"])
     if missing:
         missing = f"<ul>{missing}</ul>"
@@ -735,6 +783,8 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
         body.append("</ul>")
     elif show_balance:
         body.append('<p class="muted">Not assessed. No tries were recorded.</p>')
+    if g["timing"]:
+        body.append(_timing_html(g["timing"]))
     if show_balance:
         body.append("</section>")
     if g["observations"]:
