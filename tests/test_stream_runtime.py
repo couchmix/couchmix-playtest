@@ -60,7 +60,8 @@ def test_batch_freezes_and_captures_once_with_per_action_evidence(rig):
     runner._freeze.assert_called_once()
     runner._capture.assert_called_once()
     runner.film.begin.assert_called_once_with(
-        200, 7, None, True, moving=True, stop_on_change=True, stop_on_stall=True
+        200, 7, None, True, moving=True, stop_on_change=True, stop_on_stall=True,
+        continue_screen_watch=False,
     )
     assert [(c.args, c.kwargs["moving"]) for c in runner.film.advance.call_args_list] == [
         ((212, 7), False),

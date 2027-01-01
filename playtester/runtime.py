@@ -595,6 +595,7 @@ class CouchmixRuntime:
         burst: int = 1,
         stop_on_change: bool = False,
         stop_on_stall: bool = False,
+        continue_screen_watch: bool = False,
         boot: bool = False,
     ) -> tuple[Image.Image, list[ExecutedStep]]:
         """Play a continuous sequence at game speed, freezing only at the end or a watch."""
@@ -632,6 +633,7 @@ class CouchmixRuntime:
                     stop_on_change=stop_on_change,
                     stop_on_stall=stop_on_stall,
                     moving=_moving(actions[0].keys),
+                    continue_screen_watch=continue_screen_watch,
                 )
             for index, action in enumerate(actions):
                 step = self._hold(

@@ -82,6 +82,85 @@ def test_animated_transition_may_take_several_samples_to_settle(camera):
     assert camera.trip is None
 
 
+@pytest.mark.parametrize("capture_tick", [20, 21])
+def test_final_screen_can_confirm_an_in_flight_change_at_the_deadline(camera, capture_tick):
+    before, after = screen(), Image.new("RGB", (960, 540), "white")
+    camera.begin(0, 1, before, watching=False, stop_on_change=True)
+    camera._compare(after, capture_tick)
+    assert camera.trip is None
+    camera.end(after, 20)
+    assert camera.trip == {"name": "screen-change", "tick": 20, "changed": 1.0}
+
+
+@pytest.mark.parametrize("continuation", [True, False])
+def test_change_can_settle_across_freezes_only_within_the_same_act(camera, continuation):
+    before, after = screen(), Image.new("RGB", (960, 540), "white")
+    camera.begin(0, 1, before, watching=False, stop_on_change=True)
+    camera.end(after, 20)
+    assert camera.trip is None  # The first changed image alone could be a flash.
+    camera.begin(
+        20, 2, after, watching=False, stop_on_change=True, continue_screen_watch=continuation
+    )
+    camera._compare(after, 25)
+    assert camera.tripped.is_set() == continuation
+    if continuation:
+        assert camera.trip["name"] == "screen-change"
+
+
+@pytest.mark.parametrize("continuation", [True, False])
+def test_short_frozen_moves_accumulate_stall_time_only_within_one_act(camera, continuation):
+    same = screen()
+    for i in range(3):
+        camera.begin(
+            i * 20,
+            i + 1,
+            same,
+            watching=False,
+            stop_on_stall=True,
+            moving=True,
+            continue_screen_watch=continuation and i > 0,
+        )
+        for tick in range(i * 20, (i + 1) * 20, 5):
+            camera._compare(same, tick)
+        assert camera.trip is None
+        camera.end(same, (i + 1) * 20)
+    assert camera.tripped.is_set() == continuation
+    if continuation:
+        assert camera.trip == {"name": "stall", "tick": 60, "changed": 0.0}
+
+
+def test_late_wait_picture_cannot_start_the_next_movement_stall(tmp_path, monkeypatch):
+    same = screen()
+    started = threading.Event()
+    release = threading.Event()
+
+    def capture():
+        started.set()
+        assert release.wait(2)
+        return same
+
+    film = Filmer(tmp_path, capture)
+    # The old segment's wall clock ran one tick past its nominal end.
+    monkeypatch.setattr(film, "_elapsed", lambda: 11)
+    try:
+        film.begin(0, 1, same, watching=False, stop_on_stall=True, moving=False)
+        assert started.wait(2)
+        film.advance(10, 2, moving=True)
+        film.pause()
+        release.set()
+        with film._changed:
+            assert film._changed.wait_for(lambda: not film._busy, timeout=2)
+            assert film.samples() == [{"tick": 11, "step": 1, "n": 0}]
+            for tick in range(16, 72, 5):
+                film._compare(same, tick)
+            assert film.trip is None
+            film.end(same, 76)
+            assert film.trip == {"name": "stall", "tick": 76, "changed": 0.0}
+    finally:
+        release.set()
+        film.close()
+
+
 def test_continuous_holds_count_but_waits_and_capture_gaps_reset_stalls(camera):
     same = screen()
     camera.begin(0, 1, same, watching=True, stop_on_stall=True, moving=True)

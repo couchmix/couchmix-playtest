@@ -10,6 +10,21 @@ from .review import digest, load_trace
 from .session import replay_actions, run, write_json
 
 
+def _variant(trial, number, command):
+    """Keep the original replay groups except at the two screens a sweep compares."""
+    changed = deepcopy(trial)
+    frames = changed["frames"]
+    if number is None:
+        number = len(frames)
+        frames.append({})
+    frames[number]["input"] = str(command)
+    # check_sweep compares the preceding screen, and the result shows the immediate
+    # response. Without a freeze either could be an earlier picture from the film.
+    frames[number - 1].pop("sample", None)
+    frames[number].pop("sample", None)
+    return changed
+
+
 def vary(trial, number, hold):
     if not 1 <= number < len(trial["frames"]):
         raise ValueError("Select a move from the input log, starting at 1")
@@ -17,9 +32,7 @@ def vary(trial, number, hold):
     old = Step.parse(selected["input"])
     if not old.keys:
         raise ValueError("Select a move that presses a control")
-    changed = deepcopy(trial)
-    changed["frames"][number]["input"] = str(Step(old.keys, hold, old.rest))
-    return changed
+    return _variant(trial, number, Step(old.keys, hold, old.rest))
 
 
 def alternatives(trial, game, number, commands):
@@ -35,14 +48,7 @@ def alternatives(trial, game, number, commands):
             raise ValueError(
                 f"Alternative commands must each last {original.ticks} ticks including release"
             )
-        changed = deepcopy(trial)
-        if number is None:
-            # The replay plan contributes only input strings. The extra image
-            # and the resulting evidence come from a fresh game process.
-            changed["frames"].append({"input": str(command)})
-        else:
-            changed["frames"][number]["input"] = str(command)
-        cases.append((f"option-{i:02}", changed))
+        cases.append((f"option-{i:02}", _variant(trial, number, command)))
     return cases
 
 

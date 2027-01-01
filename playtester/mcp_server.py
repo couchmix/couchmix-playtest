@@ -197,7 +197,7 @@ TOOLS = [
         "name": "live_act",
         "description": (
             "Send P1 gamepad commands (e.g. a:5:45, ls-right:48) and see the final screen "
-            "inline. Use each for an inline contact sheet."
+            "inline. Use each for a contact sheet or burst for a motion strip."
         ),
         "inputSchema": {
             "type": "object",
@@ -491,7 +491,7 @@ def _content(name: str, payload: dict) -> list[dict]:
     """Keep the original JSON first. The preview never replaces the recorded evidence."""
     blocks = [{"type": "text", "text": json.dumps(payload, indent=2)}]
     if name in ("live_act", "live_probe"):
-        key = "sheet" if payload.get("sheet") else "screen"
+        key = next((k for k in ("sheet", "strip", "screen") if payload.get(k)), None)
     elif name == "live_start" or (name == "campaign_command" and "resume" in payload):
         key = "screen"
     else:

@@ -102,14 +102,14 @@ def _palette_shift(before: Image.Image, after: Image.Image) -> float:
 
 
 class _ScreenWatch:
-    """Optional visual cues for one continuous batch, separate from the persistent HUD boxes."""
+    """Optional visual cues for one act, including its individually frozen moves."""
 
     def __init__(self, before: Image.Image | None, change: bool, stall: bool):
         self.change = change
         self.stall = stall
         self.previous = self._thumb(before) if change and before is not None else None
         self.jump: tuple[Image.Image, float, int] | None = None
-        self.moving = False
+        self.moving_since: int | None = None
         self.anchor: Image.Image | None = None
         self.since = 0
         self.last_tick = 0
@@ -119,13 +119,16 @@ class _ScreenWatch:
         return image.resize((160, 90), Image.Resampling.BOX).convert("RGB")
 
     def motion(self, moving: bool, tick: int):
-        if self.moving != moving:
-            self.moving = moving
+        if moving != (self.moving_since is not None):
+            self.moving_since = tick if moving else None
             self.anchor = None
             self.since = tick
 
-    def compare(self, image: Image.Image, tick: int) -> dict | None:
-        if not self.change and not self.moving:
+    def compare(
+        self, image: Image.Image, tick: int, *, final: bool = False, same_motion: bool = True
+    ) -> dict | None:
+        check_stall = self.stall and same_motion and self.moving_since is not None
+        if not self.change and not check_stall:
             return None
         now = self._thumb(image)
         previous, self.previous = self.previous, now
@@ -135,14 +138,16 @@ class _ScreenWatch:
                 # Short fades and animated popups may take a few pictures to settle.
                 # Cancel if the screen returns to its original state (e.g. a hit flash).
                 old, size, started = self.jump
-                if tick > started:
+                # The frozen picture is a separate observation. The wall clock used
+                # for the last film sample may have overshot the nominal end tick.
+                if final or tick > started:
                     if tick - started > FPS // 3 or changed_fraction(old, now) < 0.12:
                         self.jump = None
                     elif step <= size / 4:
                         return {"name": "screen-change", "tick": tick, "changed": round(size, 3)}
             elif step >= 0.12 and (_palette_shift(previous, now) >= 0.08 or step >= 0.60):
                 self.jump = (previous, step, tick)
-        if self.stall and self.moving and tick >= self.since:
+        if check_stall and tick >= self.since:
             # Measure against a fixed reference so slow travel adds up. A pause in the
             # camera stream is not evidence that the game itself stood still.
             if self.anchor is None or tick - self.last_tick > FPS // 4:
@@ -201,6 +206,7 @@ class Filmer:
         stop_on_change: bool = False,
         stop_on_stall: bool = False,
         moving: bool = False,
+        continue_screen_watch: bool = False,
     ):
         with self._changed:
             self._take += 1
@@ -209,8 +215,10 @@ class Filmer:
             self._streak = {}
             self._remember(before if watching else None, tick)
             self._samples = []
-            self._screen = None
-            if stop_on_change or stop_on_stall:
+            # --each starts a fresh take per command, but the same act can span takes.
+            if not continue_screen_watch:
+                self._screen = None
+            if self._screen is None and (stop_on_change or stop_on_stall):
                 self._screen = _ScreenWatch(before, stop_on_change, stop_on_stall)
             self.advance(tick, step, moving=moving)
             self._rolling = True
@@ -276,7 +284,9 @@ class Filmer:
             if not self._recent.get(name):
                 self._recent[name] = [(tick, picture)]
 
-    def _compare(self, image: Image.Image, tick: int, *, final: bool = False):
+    def _compare(
+        self, image: Image.Image, tick: int, *, final: bool = False, same_motion: bool = True
+    ):
         """Check each box against the start of this move and every steady picture just before now."""
         hits = []
         for name, watch in self.watches.items() if self._watching else ():
@@ -306,7 +316,7 @@ class Filmer:
                 self._recent[name] = []
             self.tripped.set()
         elif self._screen:
-            self.trip = self._screen.compare(image, tick)
+            self.trip = self._screen.compare(image, tick, final=final, same_motion=same_motion)
             if self.trip:
                 self.tripped.set()
 
@@ -319,11 +329,17 @@ class Filmer:
                 self._busy = True
                 began, take = time.monotonic(), self._take
                 tick, step = self._elapsed(), self._step
+                moving_since = self._screen.moving_since if self._screen else None
             try:
                 image = self.capture()
                 with self._changed:
                     if take == self._take and self.trip is None:
-                        self._compare(image, tick)
+                        # A picture begun during a wait still shows HUD and screen
+                        # changes, but can't establish a stall in a subsequent move.
+                        same_motion = (
+                            self._screen is None or moving_since == self._screen.moving_since
+                        )
+                        self._compare(image, tick, same_motion=same_motion)
                 # A controller change need not wait for JPEG encoding. Publish the file
                 # and its index together only if this picture still belongs to the take.
                 encoded = BytesIO()

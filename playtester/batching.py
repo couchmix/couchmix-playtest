@@ -36,9 +36,11 @@ def stream(renderer, directory: Path, actions, *, step_id: int, tick: int, **opt
             yield move, final, None
             return
         frame = step_id + offset
-        while upcoming and upcoming["tick"] <= tick and upcoming["step"] <= frame:
+        # The film clock resets at input boundaries. A late sample can have a higher
+        # tick than a valid one from the next command, so drain in step order.
+        while upcoming and upcoming["step"] <= frame:
             # A picture captured at the instant of sending a command may predate it.
-            if upcoming["step"] == frame and upcoming["tick"] > start:
+            if upcoming["step"] == frame and start < upcoming["tick"] <= tick:
                 sample = upcoming
                 previous = renderer.film.folder / f"{sample['n']:06}.jpg"
             upcoming = next(samples, None)

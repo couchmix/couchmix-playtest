@@ -504,6 +504,7 @@ def _serve(config_path: Path):
                     step_id=len(rows),
                     burst=burst if final_group else 1,
                     watching=source == "live" and stage != "menu",
+                    continue_screen_watch=each and bool(results),
                     stop_on_change=stop_on_change,
                     stop_on_stall=stop_on_stall,
                 ):

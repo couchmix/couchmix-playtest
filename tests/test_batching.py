@@ -36,7 +36,8 @@ def test_short_moves_never_borrow_future_frames(tmp_path, monkeypatch, copy):
     before = screens / "009.jpg"
     Image.new("RGB", (960, 540), "black").save(before)
     samples = [
-        {"n": 3, "tick": 60, "step": 10},  # at the instant input began
+        {"n": 2, "tick": 60, "step": 10},  # at the instant input began
+        {"n": 3, "tick": 70, "step": 10},  # late capture before the next clock reset
         {"n": 4, "tick": 64, "step": 11},
         {"n": 5, "tick": 66, "step": 11},  # too late for command 11
         {"n": 6, "tick": 67, "step": 13},
@@ -50,7 +51,8 @@ def test_short_moves_never_borrow_future_frames(tmp_path, monkeypatch, copy):
         batch=lambda actions, **opts: (final, [ExecutedStep(a, [], 0.0) for a in actions]),
     )
     results = list(batching.stream(runner, tmp_path, commands, step_id=10, tick=60))
-    assert [s for _, _, s in results] == [{"tick": 60, "step": 9}, samples[1], samples[1], None]
+    # The overshoot at tick 70 must not hide the following command's valid tick 64.
+    assert [s for _, _, s in results] == [{"tick": 60, "step": 9}, samples[2], samples[2], None]
     assert results[-1][1] is final and not (screens / "013.jpg").exists()
     assert (screens / "010.jpg").read_bytes() == before.read_bytes()
     picture = film / "000004.jpg"

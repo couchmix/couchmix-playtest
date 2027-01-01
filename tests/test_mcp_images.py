@@ -54,6 +54,7 @@ def test_inline_screen_preserves_evidence_and_command_details(tmp_path, monkeypa
     ("name", "key"),
     [
         ("live_act", "sheet"),
+        ("live_act", "strip"),
         ("live_probe", "sheet"),
         ("live_sheet", "sheet"),
         ("live_strip", "strip"),

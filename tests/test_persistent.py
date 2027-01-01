@@ -152,6 +152,16 @@ def test_blocked_needs_real_and_different_losses(camp):
         attempts.remove(camp, "A02", "miscounted")
 
 
+def test_attempt_cannot_end_on_an_image_from_an_earlier_input(camp):
+    folder = record(camp, "run", play(6))
+    trace = state.load(folder, "trace", {})
+    trace["frames"][4]["sample"] = {"step": 3, "tick": 175}
+    (folder / "trace.json").write_text(json.dumps(trace))
+    with pytest.raises(ValueError, match="earlier image"):
+        win(camp, "run", 0, 4, challenge="Rapids")
+    assert win(camp, "run", 0, 5, challenge="Rapids")["end"] == 5
+
+
 def test_attempts_reject_slices_and_count_time_themselves(camp):
     record(camp, "a", play(8))
     with pytest.raises(ValueError, match="Too short to be a real try"):

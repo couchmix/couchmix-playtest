@@ -346,6 +346,15 @@ def test_live_session_act_burst_probe_branch_and_campaign_report(tmp_path, monke
         with Image.open(each["sheet"]) as sheet:
             assert sheet.format == "PNG" and sheet.width > 600
 
+        # Only the analog stick moves this game. Across two frozen D-pad holds the
+        # picture is stationary long enough to confirm a stall and drop the third.
+        stalled = act_session(
+            s1, ["right:44", "right:44", "a:8:15"], each=True, stop_on_stall=True
+        )
+        assert stalled["watch_event"]["name"] == "stall"
+        assert len(stalled["steps"]) == 2 and stalled["dropped_commands"] == ["a:8:15"]
+        assert Path(stalled["sheet"]).is_file()
+
         # Contact sheet + crop helpers work while live.
         sh = sheet_session(s1, novel_only=True)
         assert sh["ok"] and sh["count"] >= 2 and Path(sh["sheet"]).is_file()
