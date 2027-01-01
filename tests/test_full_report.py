@@ -74,6 +74,21 @@ def test_chapter_report_rechecks_stale_finished_metadata(tmp_path):
         assert "G01 is open" in text and "Finished." not in text
 
 
+def test_targeted_exclusion_does_not_claim_absence_throughout_the_game(tmp_path):
+    goals = [
+        {
+            "id": "G01",
+            "text": "Train",
+            "kind": "system",
+            "status": "not-applicable",
+            "reason": "The requested stretch ends before the station.",
+        },
+    ]
+    for text in _reports(tmp_path, "targeted", goals):
+        assert "Not applicable" in text and "before the station" in text
+        assert "Not in this game" not in text
+
+
 def test_targeted_reports_show_requested_content_and_only_assessed_surfaces(tmp_path):
     goals = [
         {"id": "G01", "text": "Real play", "key": "play", "status": "reached"},

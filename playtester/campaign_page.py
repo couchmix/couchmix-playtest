@@ -63,7 +63,7 @@ document.getElementById('save').onclick=()=>{
 };
 </script>"""
 
-CLOSED = {"reached": "Reached", "not-applicable": "Not in this game", "blocked": "Blocked", "open": "Not reached"}
+CLOSED = {"reached": "Reached", "not-applicable": "Not applicable", "blocked": "Blocked", "open": "Not reached"}
 GUESS_BADGES = {
     "delight": ("Delight candidate", "b-preserve"),
     "tedium": ("Tedium / drag", "b-minor"),
