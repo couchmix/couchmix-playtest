@@ -21,6 +21,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 
@@ -128,6 +129,21 @@ def _extract_archive(archive: Path, dest: Path) -> Path:
     if len(children) == 1 and (children[0] / "couchmix.json").is_file():
         return children[0]
     raise RuntimeError(f"Archive {archive} does not contain a root couchmix.json")
+
+
+@dataclass
+class ExecutedStep:
+    """One command as delivered, including any early stop during its hold or release."""
+
+    action: Step
+    readbacks: list[dict]
+    seconds: float
+
+
+def _moving(keys: tuple[str, ...]) -> bool:
+    return any(
+        key.partition("@")[0].split("-")[-1] in ("left", "right", "up", "down") for key in keys
+    )
 
 
 class CouchmixRuntime:
@@ -491,22 +507,106 @@ class CouchmixRuntime:
         step_id: int = 0,
         tick: int = 0,
         watching: bool = False,
+        stop_on_change: bool = False,
+        stop_on_stall: bool = False,
     ) -> Image.Image:
-        """Hold the requested input, then freeze. A watch can end the action early."""
-        self.readbacks = []
-        self.last_action = action
-        film = None if boot else self.film
-        self.burst_frames = []
-        segments = list(self.game.validate(action).segments())
+        """Hold one input, then freeze. A watch can end the action early."""
+        final, _ = self.batch(
+            [action],
+            boot=boot,
+            burst=burst,
+            step_id=step_id,
+            tick=tick,
+            watching=watching,
+            stop_on_change=stop_on_change,
+            stop_on_stall=stop_on_stall,
+        )
+        return final
+
+    def _hold(
+        self,
+        action: Step,
+        *,
+        film: Filmer | None,
+        tick: int,
+        step_id: int,
+        first: bool,
+        burst: int,
+    ) -> ExecutedStep | None:
+        """Send and verify a command while the game and the film continue running."""
         total_s = action.ticks / FPS
-        burst = max(1, min(12, int(burst)))
-        capture_at: list[float] = []
-        if burst > 1 and total_s > 0.05:
-            # Capture (burst - 1) intermediate frames evenly across the active action;
-            # the final frozen frame completes the burst.
-            capture_at = [total_s * i / burst for i in range(1, burst)]
+        capture_at = [total_s * i / burst for i in range(1, burst)] if total_s > 0.05 else []
         next_cap = 0
         held: list[int] = []
+        readbacks = []
+        started = time.monotonic()
+        for keys, frames in action.segments():
+            if film and (not first or held):
+                if film.tripped.is_set():
+                    break
+                film.advance(tick, step_id, moving=_moving(keys))
+                # A watch can fire while advance waits for an in-flight comparison.
+                if film.tripped.is_set():
+                    break
+            seg_start = time.monotonic()
+            state = self.proxy.send(keys)
+            deadline = seg_start + frames / FPS
+            while True:
+                self._ensure_alive()
+                now = time.monotonic()
+                remaining = deadline - now
+                if remaining <= 0:
+                    break
+                elapsed = now - started
+                sleep_for = min(0.05, remaining)
+                if next_cap < len(capture_at):
+                    until_cap = capture_at[next_cap] - elapsed
+                    if until_cap <= 0 and not (film and film.tripped.is_set()):
+                        with contextlib.suppress(RuntimeError):
+                            self.burst_frames.append((round(elapsed, 2), self._capture()))
+                        next_cap += 1
+                        continue
+                    sleep_for = min(sleep_for, max(0.005, until_cap))
+                if film:
+                    if film.tripped.wait(sleep_for):
+                        frames = max(1, min(frames, round((time.monotonic() - seg_start) * FPS)))
+                        break
+                else:
+                    time.sleep(sleep_for)
+            held.append(frames)
+            evidence = self.proxy.verify(state, frames)
+            evidence["duration_ms"] = round((time.monotonic() - seg_start) * 1000, 1)
+            readbacks.append(evidence)
+            if not self.pad_opened and evidence["evdev_clients"] > 0:
+                self.pad_opened = True
+            self.ticks += frames
+            tick += frames
+        if not held:
+            return None
+        return ExecutedStep(Step(action.keys, *held), readbacks, time.monotonic() - started)
+
+    def batch(
+        self,
+        actions: list[Step],
+        *,
+        step_id: int,
+        tick: int,
+        watching: bool,
+        burst: int = 1,
+        stop_on_change: bool = False,
+        stop_on_stall: bool = False,
+        boot: bool = False,
+    ) -> tuple[Image.Image, list[ExecutedStep]]:
+        """Play a continuous sequence at game speed, freezing only at the end or a watch."""
+        if not actions or (boot and len(actions) != 1):
+            raise ValueError("A batch needs at least one command, and boot takes exactly one")
+        actions = [self.game.validate(action) for action in actions]
+        burst = max(1, min(12, int(burst)))
+        film = None if boot else self.film
+        self.burst_frames = []
+        self.readbacks = []
+        self.last_action = None
+        executed: list[ExecutedStep] = []
         try:
             self._unfreeze()
             if boot:
@@ -524,45 +624,33 @@ class CouchmixRuntime:
                 if extra_s >= 0.5:
                     self.idle_ticks += round(extra_s * FPS)
             if film:
-                film.begin(tick, step_id, self.last_image, watching)
-            action_start = time.monotonic()
-            for keys, frames in segments:
-                if held and film and film.tripped.is_set():
+                film.begin(
+                    tick,
+                    step_id,
+                    self.last_image,
+                    watching,
+                    stop_on_change=stop_on_change,
+                    stop_on_stall=stop_on_stall,
+                    moving=_moving(actions[0].keys),
+                )
+            for index, action in enumerate(actions):
+                step = self._hold(
+                    action,
+                    film=film,
+                    tick=tick,
+                    step_id=step_id + index,
+                    first=index == 0,
+                    burst=burst if index == len(actions) - 1 else 1,
+                )
+                if step is None:
                     break
-                seg_start = time.monotonic()
-                state = self.proxy.send(keys)
-                seg_deadline = seg_start + frames / FPS
-                while True:
-                    self._ensure_alive()
-                    now = time.monotonic()
-                    elapsed = now - action_start
-                    if next_cap < len(capture_at) and elapsed >= capture_at[next_cap]:
-                        with contextlib.suppress(RuntimeError):
-                            self.burst_frames.append((round(elapsed, 2), self._capture()))
-                        next_cap += 1
-                        continue
-                    remaining = seg_deadline - now
-                    if remaining <= 0:
-                        break
-                    sleep_for = min(0.05, remaining)
-                    if next_cap < len(capture_at):
-                        until_cap = max(0.005, capture_at[next_cap] - elapsed)
-                        sleep_for = min(sleep_for, until_cap)
-                    if film:
-                        if film.tripped.wait(sleep_for):
-                            frames = max(1, min(frames, round((time.monotonic() - seg_start) * FPS)))
-                            break
-                    else:
-                        time.sleep(sleep_for)
-                held.append(frames)
-                evidence = self.proxy.verify(state, frames)
-                evidence["duration_ms"] = round((time.monotonic() - seg_start) * 1000, 1)
-                self.readbacks.append(evidence)
-                if not self.pad_opened and evidence["evdev_clients"] > 0:
-                    self.pad_opened = True
-                self.ticks += frames
-            if held:
-                self.last_action = Step(action.keys, held[0], held[1] if len(held) > 1 else 0)
+                executed.append(step)
+                tick += step.action.ticks
+                if film and film.tripped.is_set():
+                    break
+            ended = time.monotonic()
+            self.last_action = executed[-1].action
+            self.readbacks = executed[-1].readbacks
             if boot:
                 post_start = time.monotonic()
                 self._wait_evdev_drain(post_start + 5.0)
@@ -575,18 +663,19 @@ class CouchmixRuntime:
             # Allow labwc one compositor refresh to finish presenting the last committed buffer.
             time.sleep(0.03)
             final = self._capture()
+            if film:
+                film.end(final, tick)
         except BaseException:
             # An error must not leave the game running while the agent thinks, or a late picture behind.
             if film:
                 film.drop()
             self._freeze()
             raise
-        if film:
-            film.end(final, tick + self.last_action.ticks)
+        executed[-1].seconds += time.monotonic() - ended
         self.last_image = final
-        if burst > 1:
-            self.burst_frames.append((round(time.monotonic() - action_start, 2), final))
-        return final
+        if burst > 1 and len(executed) == len(actions):
+            self.burst_frames.append((round(executed[-1].seconds, 2), final))
+        return final, executed
 
     def _drain_frame_summary(self):
         if not self.notify:

@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from io import BytesIO
 from itertools import pairwise
 from pathlib import Path
 
@@ -93,6 +94,68 @@ def changed_fraction(before: Image.Image, after: Image.Image, only: str | None =
     return sum(histogram[PIXEL_DELTA + 1 :]) / max(1, sum(histogram))
 
 
+def _palette_shift(before: Image.Image, after: Image.Image) -> float:
+    """How much the colors changed, independent of where they moved during a camera pan."""
+    a, b = before.histogram(), after.histogram()
+    difference = sum(abs(sum(a[i : i + 16]) - sum(b[i : i + 16])) for i in range(0, len(a), 16))
+    return difference / (2 * len(before.getbands()) * before.width * before.height)
+
+
+class _ScreenWatch:
+    """Optional visual cues for one continuous batch, separate from the persistent HUD boxes."""
+
+    def __init__(self, before: Image.Image | None, change: bool, stall: bool):
+        self.change = change
+        self.stall = stall
+        self.previous = self._thumb(before) if change and before is not None else None
+        self.jump: tuple[Image.Image, float, int] | None = None
+        self.moving = False
+        self.anchor: Image.Image | None = None
+        self.since = 0
+        self.last_tick = 0
+
+    @staticmethod
+    def _thumb(image: Image.Image) -> Image.Image:
+        return image.resize((160, 90), Image.Resampling.BOX).convert("RGB")
+
+    def motion(self, moving: bool, tick: int):
+        if self.moving != moving:
+            self.moving = moving
+            self.anchor = None
+            self.since = tick
+
+    def compare(self, image: Image.Image, tick: int) -> dict | None:
+        if not self.change and not self.moving:
+            return None
+        now = self._thumb(image)
+        previous, self.previous = self.previous, now
+        if self.change and previous is not None:
+            step = changed_fraction(previous, now)
+            if self.jump:
+                # Short fades and animated popups may take a few pictures to settle.
+                # Cancel if the screen returns to its original state (e.g. a hit flash).
+                old, size, started = self.jump
+                if tick > started:
+                    if tick - started > FPS // 3 or changed_fraction(old, now) < 0.12:
+                        self.jump = None
+                    elif step <= size / 4:
+                        return {"name": "screen-change", "tick": tick, "changed": round(size, 3)}
+            elif step >= 0.12 and (_palette_shift(previous, now) >= 0.08 or step >= 0.60):
+                self.jump = (previous, step, tick)
+        if self.stall and self.moving and tick >= self.since:
+            # Measure against a fixed reference so slow travel adds up. A pause in the
+            # camera stream is not evidence that the game itself stood still.
+            if self.anchor is None or tick - self.last_tick > FPS // 4:
+                self.anchor, self.since = now, tick
+            self.last_tick = tick
+            distance = changed_fraction(self.anchor, now)
+            if distance > 0.002:
+                self.anchor, self.since = now, tick
+            elif tick - self.since >= FPS:
+                return {"name": "stall", "tick": tick, "changed": round(distance, 4)}
+        return None
+
+
 class Filmer:
     """Take pictures while the game runs. `capture` must be safe to call from another thread."""
 
@@ -122,21 +185,49 @@ class Filmer:
         self._started = 0.0
         self._tick = 0
         self._step = 0
+        self._samples: list[dict] = []
+        self._screen: _ScreenWatch | None = None
         self._index = (self.folder / "index.jsonl").open("a", encoding="utf-8")
         self._thread = threading.Thread(target=self._loop, name="film", daemon=True)
         self._thread.start()
 
-    def begin(self, tick: int, step: int, before: Image.Image | None, watching: bool):
+    def begin(
+        self,
+        tick: int,
+        step: int,
+        before: Image.Image | None,
+        watching: bool,
+        *,
+        stop_on_change: bool = False,
+        stop_on_stall: bool = False,
+        moving: bool = False,
+    ):
         with self._changed:
             self._take += 1
             self.trip = None
             self.tripped.clear()
             self._streak = {}
             self._remember(before if watching else None, tick)
-            self._tick, self._step = tick, step
-            self._started = time.monotonic()
+            self._samples = []
+            self._screen = None
+            if stop_on_change or stop_on_stall:
+                self._screen = _ScreenWatch(before, stop_on_change, stop_on_stall)
+            self.advance(tick, step, moving=moving)
             self._rolling = True
             self._changed.notify_all()
+
+    def advance(self, tick: int, step: int, *, moving: bool):
+        """Mark a new input segment without interrupting the camera or resetting HUD watches."""
+        with self._changed:
+            self._tick, self._step = tick, step
+            self._started = time.monotonic()
+            if self._screen:
+                self._screen.motion(moving, tick)
+
+    def samples(self) -> list[dict]:
+        """Pictures successfully written since the last begin, in capture order."""
+        with self._changed:
+            return [row.copy() for row in self._samples]
 
     def pause(self):
         with self._changed:
@@ -214,6 +305,10 @@ class Filmer:
                 self._rest_until[name] = tick + WATCH_REST
                 self._recent[name] = []
             self.tripped.set()
+        elif self._screen:
+            self.trip = self._screen.compare(image, tick)
+            if self.trip:
+                self.tripped.set()
 
     def _loop(self):
         while True:
@@ -226,15 +321,21 @@ class Filmer:
                 tick, step = self._elapsed(), self._step
             try:
                 image = self.capture()
-                small = image.resize(FILM_SIZE)
+                with self._changed:
+                    if take == self._take and self.trip is None:
+                        self._compare(image, tick)
+                # A controller change need not wait for JPEG encoding. Publish the file
+                # and its index together only if this picture still belongs to the take.
+                encoded = BytesIO()
+                small = image if image.size == FILM_SIZE else image.resize(FILM_SIZE)
+                small.save(encoded, format="JPEG", quality=84)
                 with self._changed:
                     if take == self._take:
-                        if self.trip is None:
-                            self._compare(image, tick)
-                        small.save(self.folder / f"{self.count:06}.jpg", quality=84)
+                        (self.folder / f"{self.count:06}.jpg").write_bytes(encoded.getbuffer())
                         row = {"n": self.count, "tick": tick, "step": step}
                         self._index.write(json.dumps(row) + "\n")
                         self._index.flush()
+                        self._samples.append(row)
                         self.count += 1
             except Exception as exc:  # noqa: BLE001
                 # Losing film must not end a session or this thread. The recording says it happened.

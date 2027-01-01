@@ -33,7 +33,7 @@ def add(
     frames = state.read_trace(directory, session)["frames"]
     if not 0 <= start < end < len(frames):
         raise ValueError(f"Use 0 <= start < end <= {len(frames) - 1} for session {session}")
-    state.live_frame(directory, session, end)
+    state.live_frame(directory, session, end, timing_only=True)
     first, last = frames[start]["ticks"], frames[end]["ticks"]
     if last - first > LONGEST * FPS:
         raise ValueError(f"Keep clips under {LONGEST}s. This one is {(last - first) / FPS:.0f}s")

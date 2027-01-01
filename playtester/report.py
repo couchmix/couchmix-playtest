@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 from .analysis import aggregate, analyze, condition, inspect_first, opening_cycle
 from .anchors import cue_responses, resolve, rule_id
+from .batching import sample_label
 from .comparison import QUESTIONS, check_summary, vote_summary
 from .game import PROFILES, Step
 from .review import DIMENSIONS, digest, load_trace
@@ -277,8 +278,10 @@ def pad_readout(row):
 def phrase(row):
     if row["source"] == "boot":
         return "Opening screen"
+    timing = sample_label(row)
     return (
         f"{row['source'].title()} · {row['input']} · {row['ticks'] / 60:.2f} s of requested inputs"
+        + (f" · {timing}" if timing else "")
     )
 
 

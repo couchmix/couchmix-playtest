@@ -9,6 +9,7 @@ import shlex
 from pathlib import Path
 
 from . import attempts, scope, state
+from .batching import sample_label
 from .game import FPS, ROOT
 from .live import live_ticks
 
@@ -73,6 +74,8 @@ def _facts(directory: Path) -> list[str]:
             text += f", replays {Path(trace['branched_from']['session']).name} to {trace['branched_from']['until']}"
         if trace.get("branch_drift"):
             text += " (the replay drifted from the original)"
+        if trace.get("branch_reference"):
+            text += f" (drift unverified, reference was a {trace['branch_reference']})"
         if trace.get("save_from"):
             text += f", continues the save from {Path(trace['save_from']).name}"
         lines.append(text)
@@ -153,7 +156,9 @@ def _describe(directory: Path, base: Path, item: dict, earlier: list[dict]) -> l
         session, number = state.place(place)
         row = state.read_trace(directory, session)["frames"][number]
         folder = state.session_dir(directory, session)
-        return f"[{place}]({_link(folder / row['file'], base)}) after `{row['input']}`"
+        label = sample_label(row)
+        timing = f"({label}) · input" if label else "after"
+        return f"[{place}]({_link(folder / row['file'], base)}) {timing} `{row['input']}`"
 
     lines = [f"## {item['id']}", ""]
     if item["id"].startswith("G"):

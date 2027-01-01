@@ -139,7 +139,7 @@ def sessions(directory: Path) -> list[tuple[str, dict]]:
     return found
 
 
-def live_frame(directory: Path, session: str, frame: int) -> dict:
+def live_frame(directory: Path, session: str, frame: int, *, timing_only=False) -> dict:
     """A frame the agent reached by playing. Boot and replayed frames prove nothing new."""
     trace = read_trace(directory, session)
     campaign = load(directory, "campaign", {})
@@ -153,6 +153,10 @@ def live_frame(directory: Path, session: str, frame: int) -> dict:
     row = frames[int(frame)]
     if row.get("source") != "live":
         raise ValueError(f"Frame {frame} of {session} was replayed or is the boot screen. Cite live play")
+    if not timing_only and row.get("sample", {}).get("step", frame) != frame:
+        raise ValueError(
+            f"Frame {frame} of {session} reuses an earlier image. Cite a fresh picture or use --each"
+        )
     return row
 
 

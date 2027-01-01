@@ -41,17 +41,21 @@ at the start of the challenge and no recorded attempt contradicts that. Difficul
 three fair finished tries, per challenge and per variant. Balance claims about structure (a dominant
 tactic, a useless pickup) don't need tries, only evidence.
 
-The report always says that the game was frozen between moves.
+The report explains that the game was frozen while the agent made decisions.
 
 ## 3. Film and watches
 
 A thread films at 12 fps while the game runs, indexed by game tick. Stopping a session encodes
 `film.mp4`, where second N is tick 60N. `live strip` and moment clips are cut from it.
 
+A `live act` streams inputs at 1× with one final freeze, then commits the trace once. A row records each executed command, its controller readbacks and the cumulative input ticks. The last screenshot is captured while frozen. Intermediate rows link an existing JPEG from the film and include `sample` with the capture tick and originating step. If the camera missed a short command, its row references a prior image and cannot establish a new result. Attempts, clips and strips still use command boundaries. `--each` freezes after every input and produces a contact sheet. Replays preserve those pauses and older traces keep their original behavior.
+
+The MCP server adds a small inline JPEG to visual tool replies. Use it for routine decisions. The full screenshots, original diagnostic PNGs and film remain available on disk. A faster vision model can drive familiar stretches where the agent harness supports it. Use high effort for recovery, visual and narrative critique, and the independent review.
+
 `live watch` compares a box on screen with how it looked when the action began. After two changed
 pictures in a row the action stops. The film thread only raises a flag. The main thread ends the
 wait, freezes the game with the controller as it was, and records the shortened input, so a replay
-sends the same thing.
+sends the same thing. Unsent commands are listed in `dropped_commands`. Persistent HUD boxes are disabled on menu moves. Optional `--stop-on-change` and `--stop-on-stall` monitor a single batch, even in menus. They look for an abrupt change that settles or a nearly static picture during sustained movement. Both are off by default.
 
 ## 4. Looking and reading
 

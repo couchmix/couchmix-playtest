@@ -7,7 +7,7 @@ description: Play any Couchmix game persistently, as a stubborn player would, an
 
 You play a real game with a virtual controller. It stays frozen while you think. Your job is to get as far as a determined player would, look hard at what you see, and report only what holds up.
 
-Run everything from `/home/criccomini/Code/couchmix-playtest` with `./playtest`. Flags and controller syntax are in [references/live-tools.md](references/live-tools.md). What to look for is in [references/critique-lenses.md](references/critique-lenses.md).
+Prefer the `couchmix-playtest` MCP tools for live play. Use absolute paths. The CLI examples below run from `/home/criccomini/Code/couchmix-playtest` with `./playtest`. Flags, MCP arguments and controller syntax are in [references/live-tools.md](references/live-tools.md). What to look for is in [references/critique-lenses.md](references/critique-lenses.md).
 
 ## Choose the scope the person asked for
 
@@ -33,7 +33,7 @@ When asked to continue, use `./playtest campaign next <camp>` first. To extend a
 1. **Play blind.** Until the critique phase, don't open the game's source, text, docs or tuning files. You only know what the screen shows.
 2. **Don't change the game.** Its repository is read-only. Everything you make stays in the campaign folder.
 3. **Keep going.** Deaths, repeated screens, a chapter clear, the first ending and context handoffs are reasons to check the remaining work. Run `campaign next` after every milestone. Keep playing in the same task without asking whether to continue. Finish only when `campaign gate` reports done or the user stops you, a real limit is reached or all remaining paths are demonstrably blocked.
-4. **Open the pictures.** Read the screenshot after every action. Never describe a screen you haven't opened.
+4. **Inspect each decision.** Look at the inline picture before choosing the next move. If the client only shows text, open the returned screen or sheet once. Never repeat an input to recover a missing preview. Never describe an unseen screen.
 5. **Report gaps.** For a hard stop, save progress, record the exact obstacle and next tactic, use `campaign end-early <camp> --reason "..."` and render a partial report. Keep every unplayed request visible.
 
 ## 1. Play
@@ -49,15 +49,24 @@ Open the returned picture and work through `campaign goal <camp> list`. Close G0
 - **Targets** — take the shortest legitimate route to the requested content. Use level select, unlocked saves or play the prerequisites. Distinguish access play from testing. For each target, investigate the interaction, hazards, feedback and recovery that matter there. Record a concrete observation in `goal close ... reached --reason "..." --at session:frame`. Levels and missions need a recorded win or final score at the cited frame. For counted rooms or other units include `--challenge "actual name"`. For a room, enter it and exercise its interactions. For a custom test, demonstrate the requested behavior. Skip unrelated chapter goals, blanket story and visual checks, and unrelated clips. Get a second opinion on every claim.
 - **Full** — follow [the full-game procedure](references/full-game.md). Add individual goals as you discover content. Keep extending the route beyond each unlock, through endings, side paths and postgame. Cross-check what you might have missed before declaring completion.
 
-How to play well:
+### Choose the pace
+
+- Prefer MCP `live_act`. For instance, pass `{"session":"/absolute/path/to/session","commands":["ls-right:30","ls-right+a:18"],"stage":"play"}`. Inspect the returned image directly. Skip a separate file read when the preview is sufficient.
+- When your harness allows it, use a fast vision model or low reasoning effort for familiar navigation and routine retries. Respect any model or effort the user specified. Keep one player in charge of the controller. If routing is unavailable, keep the current model and routine decisions brief.
+- Switch to a strong vision model with high effort for unfamiliar mechanics, precise combat, repeated failures, unclear results, the Look and Story passes and the independent skeptical review. Inspect original screens, crops and motion strips for evidence. Use the 960×540 coordinate system for crops and HUD watches, even when the preview is 640×360.
+
+### Play deliberately
 
 - Tag every action with `--stage menu`, `play`, `combat`, `dialogue` or `result`. The report shows how much of your time was really play.
-- Find the health, lives or timer display and watch it: `live watch <session> hp=40,15,110,40:darker`. An action then stops as soon as that box changes, so you can send long moves and several commands at once. Make the box tight around the part that changes. `:darker` ignores health you gain; leave it off if losses don't darken the display. If it keeps stopping for nothing, raise the limit (`hp=40,15,110,40@0.3:darker`) or clear it. Tag menu moves `--stage menu`, which turns watches off for them.
-- Start with short moves. Once you know how far a jump or a turn goes, send three to six commands per call.
+- Find the health, lives or timer display and watch it: `live watch <session> hp=40,15,110,40:darker`. An action then stops as soon as that box changes, so you can send long moves and several commands at once. Make the box tight around the part that changes. `:darker` ignores health you gain; leave it off if losses don't darken the display. If it keeps stopping for nothing, raise the limit (`hp=40,15,110,40@0.3:darker`) or clear it. Tag menu moves `--stage menu` to disable persistent HUD watches for them.
+- Start with short moves. Stream three to six familiar commands at once when the path is safe. The game runs at 1× without pauses inside a batch. The last picture is exact. Earlier numbered images are labeled film samples and can predate the input. Use `each: true` (`--each`) for an exact picture after every command, or one move at a time if the next choice depends on the screen.
+- For slow travel, optionally set `stop_on_change: true` to catch a transition or large popup and `stop_on_stall: true` to stop on a nearly motionless screen while steering. Both default off. Animation can fool them. Keep batches short near hazards and rely on the HUD and direct observation in action games. Check `watch_event` and `dropped_commands`, then plan again from the returned picture.
 - When stuck, look at the last few screens before acting: `live strip <session> --from A --to B`. Then change one thing: timing, route, tool, character. Use `live probe` for controls you haven't tried.
 - Keep notes for your future self: `campaign note <camp> --control "rb=swap weapon" --lead "fence at the dock flickers" --note "crane drops every 3s"`.
-- At a lasting unlock or before taking a detour, reach an in-game save, `live stop <session>` and `campaign checkpoint <camp> <name> --note "where to resume, unlocks, next tactic"`. Use `campaign resume <camp>` to reattach or follow the saved progress. Verify it on screen. A snapshot might contain settings alone. If a game lacks saves, stay live and use replay when needed. Check for drift.
+- At a lasting unlock or before taking a detour, reach an in-game save, `live stop <session>` and `campaign checkpoint <camp> <name> --note "where to resume, unlocks, next tactic"`. Use `campaign resume <camp>` to reattach or follow the saved progress. Verify it on screen. A snapshot might contain settings alone. A branch with `branch_reference` ends at an intermediate input whose exact original screen is unknown. If a game lacks saves, stay live and use replay when needed. Check for drift.
 - For a locked or stubborn goal, inspect the approach and failure frames, vary timing and route, change character or equipment, seek a missing unlock, then branch from a safe save. After exhausting blind options, move to critique for clues and return to live play. Use `campaign route <camp> defer G08 --note "take upper door with key"` to work another reachable target first. Return to deferred goals with the next tactic. Never grind unchanged inputs indefinitely.
+
+Use an exact screen for goal results whenever possible. A film sample can show something visible during a move. A prior image cannot prove what the move did.
 
 **Record every real try** at a level, race, boss or puzzle, won or lost, as you go:
 

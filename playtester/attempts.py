@@ -107,7 +107,7 @@ def add(
     frames = trace["frames"]
     if not 0 <= start < end < len(frames):
         raise ValueError(f"Use 0 <= start < end <= {len(frames) - 1} for session {session}")
-    state.live_frame(directory, session, end)
+    state.live_frame(directory, session, end, timing_only=True)
     name = state.session_name(directory, session)
     for r in rows:
         if r["session"] == name and start < r["end"] and r["start"] < end and not _nested(r, challenge, start, end):

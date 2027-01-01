@@ -225,7 +225,9 @@ def parser():
     la.add_argument("commands", nargs="+", help="Commands in controls:hold[:release] syntax (e.g. a:5:45)")
     la.add_argument("--note", default="", help="Brief observation before this action")
     la.add_argument("--stage", help="Optional stage tag (menu, play, dialogue, combat, etc.)")
-    la.add_argument("--each", action="store_true", help="Also make one sheet with a picture after every command")
+    la.add_argument("--each", action="store_true", help="Freeze and capture each command exactly, and make a sheet")
+    la.add_argument("--stop-on-change", action="store_true", help="Interrupt on a sharp scene change or popup")
+    la.add_argument("--stop-on-stall", action="store_true", help="Interrupt if a movement input leaves the screen still")
     la.add_argument("--burst", type=int, default=1, help="Capture N frames across the action into a motion strip")
 
     lp = live_subs.add_parser("probe", help="Systematically probe controls to discover actions or escape stalls")
@@ -675,6 +677,8 @@ def run_live_cmd(args):
             stage=args.stage,
             burst=args.burst,
             each=args.each,
+            stop_on_change=args.stop_on_change,
+            stop_on_stall=args.stop_on_stall,
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))
     elif cmd == "probe":

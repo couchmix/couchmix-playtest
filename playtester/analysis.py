@@ -89,7 +89,7 @@ def opening_cycle(directory, trace, first_play):
     for row in trace["frames"]:
         if first_play is not None and row["id"] >= first_play:
             break
-        if row["source"] not in ("discover", "guided", "manual", "live") or (
+        if row.get("sample") or row["source"] not in ("discover", "guided", "manual", "live") or (
             first_play is None and row["stage_before"] != "menu"
         ):
             window.clear()
@@ -145,7 +145,7 @@ def analyze(trace, review=None):
     for row in decisions:
         action = Step.parse(row["input"])
         chord = tuple(sorted(action.keys))
-        if chord and row["change"] is not None and row["change"] <= 0.006:
+        if chord and not row.get("sample") and row["change"] is not None and row["change"] <= 0.006:
             quiet.append(row["id"])
         if index is not None and row["id"] > index and row["stage_before"] in (None, "play"):
             if chord:

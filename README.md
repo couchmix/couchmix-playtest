@@ -34,6 +34,16 @@ Otherwise the report opens with what's missing. How it works: [docs/persistent-c
 
 All commands: [skills/couchmix-playtest/references/live-tools.md](skills/couchmix-playtest/references/live-tools.md). Clips need `ffmpeg` on the path.
 
+### Play in fewer turns
+
+Connect your agent to `./playtest mcp` over stdio. The `live_act` tool returns the next picture with its JSON. Familiar moves can use a fast vision model or lower effort. Use high effort and the original evidence for recovery and critique.
+
+```bash
+./playtest live act <session> ls-right:72 ls-up:45 --stage play --stop-on-change --stop-on-stall
+```
+
+Commands in a batch run continuously at 1×. The game freezes for the next decision. Use `--each` for an exact screenshot after every command. Otherwise intermediate screens are labeled 12 fps film samples. The two optional stops help with transitions and blocked movement on quiet routes. They can miss events, so keep moves short near danger.
+
 ### Choose how much to test
 
 Tell the agent “test the whole game”, “test three levels”, or “test levels 1, 4 and 5, room 7 and mission X”. The installed skill translates the request into a campaign. The same choices are available directly.

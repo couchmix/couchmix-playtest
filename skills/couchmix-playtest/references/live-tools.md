@@ -82,6 +82,23 @@ Severities: `blocker`, `major`, `minor`, `polish`.
 
 Screens are numbered with at least three digits (`007.jpg`, `1000.jpg`), so sort them by number.
 
+## Prefer inline MCP images for live play
+
+Use the `couchmix-playtest` stdio server (`/home/criccomini/Code/couchmix-playtest/playtest mcp`). Pass absolute paths so the working directory of the MCP client does not matter. Use `campaign_init` with `scope`, arrays `levels`, `rooms`, `missions`, `focus`, integer `count` and singular `unit`. For other campaign commands pass the CLI words to `campaign_command`, for example `{"args":["resume","/path/to/camp"]}`.
+
+`live_start`, `live_act`, `live_probe`, `live_strip`, `live_sheet` and `live_crop` return text JSON first and a JPEG image alongside it. Resume also includes a picture when it has a screen. Routine previews fit 640×360. Sheets, strips and crops fit 2048×2048. Inspect that picture in the same turn. For a missing preview, a text-only client or fine detail, open the path in the JSON. Never resend an input just to see its result.
+
+Example `live_act` arguments for a known safe corridor
+
+```json
+{"session":"/path/to/camp/sessions/cold-start","commands":["ls-right:72","ls-up:45"],"stage":"play","stop_on_change":true,"stop_on_stall":true}
+```
+
+- Commands stream at 1×. Each executed command gets a frame ID, tick count and verified controller state. The final `screen` is a full 960×540 frozen capture on disk. The 12 fps film preserves motion. For exact screenshots after every command, set `each` to true. The inline reply then shows the sheet. A probe also returns its sheet.
+- For an intermediate `steps` entry, `sample.tick` is when the camera sampled the screen. The step's `ticks` is when the input ended. If `sample.step` differs from `frame_id`, that image is from before the command. Use a frozen capture to check an outcome. `live_strip`, attempts and moments use the input boundaries. A replay preserves the original pauses. A branch ending on a sample has a `branch_reference` because drift cannot be measured against an exact picture.
+- `stop_on_change` and `stop_on_stall` apply only to this call, including menus. A substantial jump that settles can trigger `screen-change`. About a second of nearly stationary video during continuous directional input can trigger `stall`. Both default off. Small prompts, slow fades and animated walls can evade detection. These hints are best for quiet stretches. Use short observed moves in combat.
+- When any watch trips, inspect `watch_event`, the shortened `input`, and the unsent `dropped_commands`. Reassess before sending more. Map preview coordinates to the original 960×540 image before setting boxes or crops.
+
 ## Live Session Commands
 
 ```bash
@@ -100,7 +117,10 @@ Screens are numbered with at least three digits (`007.jpg`, `1000.jpg`), so sort
 ./playtest live act <session> "ls-right:48" --note "Move toward purple door" --stage play --burst 5
 ./playtest live act <session> "a:5:45" "a:5:45" --note "Advance dialogue"
 
-# Send several commands and see one picture after each: the reply's "sheet" is a single PNG
+# Stop this batch early if the scene changes or movement appears blocked
+./playtest live act <session> "ls-right:72" "ls-up:45" --stage play --stop-on-change --stop-on-stall
+
+# Freeze after each command and return one sheet with all the exact images
 ./playtest live act <session> "ls-right:40" "ls-right+a:20" "x:8:12" --stage play --each
 
 # Probe untried controls (auto-stops on first screen transition unless --all is passed)
@@ -111,7 +131,7 @@ Screens are numbered with at least three digits (`007.jpg`, `1000.jpg`), so sort
 # The reply then has watch_event and dropped_commands. Boxes stay set until --clear.
 # :darker or :brighter only counts changes that way, so :darker ignores a heart you gain.
 # After it stops a move, a box rests for 45 ticks while the display settles. A second loss within
-# that time isn't reported. Commands sent with --stage menu are never stopped.
+# that time isn't reported. HUD boxes are ignored for commands sent with --stage menu.
 ./playtest live watch <session> hp=40,15,110,40:darker [timer=430,10,530,40@0.3]
 ./playtest live watch <session> --clear
 
@@ -130,7 +150,3 @@ Screens are numbered with at least three digits (`007.jpg`, `1000.jpg`), so sort
 # Controlled 1-variable confirmation experiment (from any stopped session)
 ./playtest sweep <session> --move 7 --commands "rb:6:24" "x:6:24" "wait:30" --out <camp>/experiments/stand
 ```
-
-## Optional MCP Server
-
-Any MCP-capable client can launch `./playtest mcp` (stdio JSON-RPC 2.0) to call `campaign_*` and `live_*` tools directly instead of shelling out to the CLI. For `campaign_init`, use `scope`, string arrays `levels`, `rooms`, `missions`, `focus`, integer `count` and singular `unit`. `campaign_command` takes the arguments of any campaign command above, such as `["next", "/path/to/camp"]`.

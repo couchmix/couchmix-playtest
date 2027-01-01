@@ -19,6 +19,8 @@ from playtester.campaign import (
     update_notebook,
 )
 from playtester.campaign_report import render_campaign
+from playtester.film import read_index
+from playtester.game import Step, load_game
 from playtester.live import (
     act_session,
     crop_session,
@@ -34,6 +36,7 @@ from playtester.mcp_server import handle_message
 from playtester.proxy import CONSOLE
 from playtester.review import load_trace
 from playtester.runtime import WEB_RUNTIME_CACHE
+from playtester.session import run
 from playtester.visuals import (
     cluster_dhashes,
     crop_image,
@@ -266,7 +269,7 @@ def test_mcp_server_protocol_and_campaign_tools(tmp_path):
 
 
 @pytest.mark.runtime
-def test_live_session_act_burst_probe_branch_and_campaign_report(tmp_path):
+def test_live_session_act_burst_probe_branch_and_campaign_report(tmp_path, monkeypatch):
     required = ("labwc", "grim", "wlr-randr", "bwrap", "cc")
     if (
         not all(shutil.which(cmd) for cmd in required)
@@ -279,6 +282,8 @@ def test_live_session_act_burst_probe_branch_and_campaign_report(tmp_path):
     camp = tmp_path / "live-camp"
     init_campaign(repo, camp)
 
+    # A client invoking the MCP server from another project must still find the daemon.
+    monkeypatch.chdir(tmp_path)
     s1 = camp / "sessions/cold-start"
     started = start_session(repo, s1, boot=20)
     try:
@@ -294,17 +299,52 @@ def test_live_session_act_burst_probe_branch_and_campaign_report(tmp_path):
         assert act1["pad_opened"] is True
         assert act1["strip"] and Path(act1["strip"]).is_file()
 
-        # The white square crosses this box, so the long move stops short and the next is dropped.
+        # The first screen comes from the film, the second from the final freeze.
+        first, last = act1["steps"]
+        assert [first["ticks"], last["ticks"]] == [23, 47]
+        assert "sample" not in last and "sample" not in act1
+        sample = first["sample"]
+        assert sample["step"] == 1 and 0 <= sample["tick"] <= first["ticks"]
+        candidates = [r for r in read_index(s1) if r["step"] == 1 and r["tick"] <= first["ticks"]]
+        assert sample == candidates[-1]
+        film_frame = s1 / "film" / f"{sample['n']:06}.jpg"
+        frames = load_trace(s1)["frames"]
+        assert frames[1]["sample"] == sample and "strip" not in frames[1]
+        assert (s1 / frames[1]["file"]).read_bytes() == film_frame.read_bytes()
+        assert "sample" not in frames[2] and s1 / frames[2]["file"] == Path(act1["screen"])
+        assert [r["frames"] for r in frames[1]["controller"]] == [8, 15]
+
+        # The watch survives the wait. Crossing the box cuts off both the hold and its release.
         watch_session(s1, ["square=600,235,760,305@0.25"])
-        held = act_session(s1, ["ls-right:200", "a:8:15"], stage="play")
+        held = act_session(s1, ["wait:18", "ls-right:200:12", "a:8:15"], stage="play")
         assert held["watch_event"]["name"] == "square" and held["dropped_commands"] == ["a:8:15"]
-        assert int(held["input"].split(":")[1]) < 150
+        wait, interrupted = held["steps"]
+        assert wait["sample"]["step"] == wait["frame_id"] and "sample" not in interrupted
+        move = Step.parse(held["input"])
+        assert move.keys == ("ls-right",) and move.frames < 150 and move.rest == 0
+        assert interrupted["ticks"] == wait["ticks"] + move.frames
+        row = load_trace(s1)["frames"][-1]
+        assert row["watch_event"] == held["watch_event"]
+        assert [r["frames"] for r in row["controller"]] == [move.frames]
         watch_session(s1, clear=True)
 
         # Probe button B to transition into room 2.
         probed = probe_session(s1, controls=["b", "x"], hold=8, rest=12, stop_on_change=True)
         assert probed["ok"] and probed["transitioned_control"] == "b"
         assert Path(probed["sheet"]).is_file()
+
+        # --each freezes in both rooms and returns a sheet of those two exact screens.
+        each = act_session(s1, ["a:8:15", "b:8:15"], each=True)
+        assert len(each["steps"]) == 2 and all("sample" not in step for step in each["steps"])
+        exact = load_trace(s1)["frames"][-2:]
+        assert [r["id"] for r in exact] == [step["frame_id"] for step in each["steps"]]
+        # Check each room's background in a clear corner, allowing for JPEG rounding.
+        for row, background in zip(exact, [(24, 64, 32), (80, 32, 32)], strict=True):
+            assert "sample" not in row
+            with Image.open(s1 / row["file"]) as image:
+                assert image.getpixel((15, 15)) == pytest.approx(background, abs=5)
+        with Image.open(each["sheet"]) as sheet:
+            assert sheet.format == "PNG" and sheet.width > 600
 
         # Contact sheet + crop helpers work while live.
         sh = sheet_session(s1, novel_only=True)
@@ -322,11 +362,22 @@ def test_live_session_act_burst_probe_branch_and_campaign_report(tmp_path):
     assert trace1["mode"] == "live" and trace1["controller"]["pad_opened"] is True
     assert trace1["runtime"].get("frame_summary", {}).get("total_commits", 0) > 0
 
+    # Standalone replay preserves every original freeze, including the shortened input.
+    replay_dir = tmp_path / "replay"
+    run(load_game(repo), replay_dir, "replay", replay=trace1)
+    replay = load_trace(replay_dir)
+    assert replay["state"] == "complete"
+    assert [(r["input"], r["ticks"], "sample" in r) for r in replay["frames"]] == [
+        (r["input"], r["ticks"], "sample" in r) for r in trace1["frames"]
+    ]
+
     # Branch from frame #1 of cold-start and press X instead of B (room 3!).
     s2 = camp / "sessions/branch-room3"
     started2 = start_session(repo, s2, replay_from=s1, until=1)
     try:
         assert started2["ok"] and started2["frame_id"] == 1
+        assert started2["branch_reference"] == f"film at tick {sample['tick']} of {first['ticks']}"
+        assert "sample" not in load_trace(s2)["frames"][1]
         act2 = act_session(s2, ["x:10:15"], note="Branch to room 3")
         assert act2["ok"] and act2["frame_id"] == 2
     finally:

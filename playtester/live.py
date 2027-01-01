@@ -25,10 +25,11 @@ from pathlib import Path
 
 from PIL import Image
 
+from .batching import replay_groups, sample_label, stream
 from .controls import AXES, BUTTONS, PAD_PROTOCOL
 from .film import FILM_FPS, Watch, finish
 from .film import strip as film_strip
-from .game import FPS, HEIGHT, WIDTH, Step, load_game
+from .game import FPS, HEIGHT, ROOT, WIDTH, Step, load_game
 from .report import render
 from .runtime import launch
 from .session import _extract_runtime_errors, replay_actions, source_id, visual_change, write_json
@@ -143,18 +144,20 @@ class _LiveRecording:
 
     def append(self, row: dict):
         rows = self.trace["frames"]
+        novel = self._screens.add(row["dhash"])
+        if row.get("sample"):
+            row["is_new_screen"] = novel
         data = json.dumps(row, ensure_ascii=False, allow_nan=False).encode()
         if rows:
             self._ticks += live_ticks([rows[-1], row])
             self._encoded.extend(b",\n")
         self._encoded.extend(data)
-        self._screens.add(row["dhash"])
         self.controls.update(_controls_used([row]))
         rows.append(row)
         self.trace["budget"] = len(rows) - 1
 
     def save(self):
-        # Keep a complete, atomically readable trace after every move. Only the header
+        # Keep a complete, atomically readable trace after each batch. Only the header
         # (watches, controller state, etc.) needs to be serialized again.
         header = {k: v for k, v in self.trace.items() if k != "frames"}
         prefix = json.dumps(header, ensure_ascii=False, allow_nan=False)[:-1]
@@ -358,37 +361,33 @@ def _serve(config_path: Path):
         }
         write_json(meta_path, payload)
 
-    def take(
-        renderer, action: Step, source: str, *, stage=None, cue="", burst=1, watching=False
+    def record(
+        renderer,
+        action,
+        source,
+        image,
+        readbacks,
+        seconds,
+        *,
+        extra=0,
+        stage=None,
+        cue="",
+        sample=None,
+        trip=None,
     ) -> dict:
         nonlocal prev_thumb, prev_hash, elapsed, stuck_streak
         row_id = len(rows)
         filename = f"screens/{row_id:03}.jpg"
-        before = time.monotonic()
-        extra = getattr(renderer, "idle_ticks", 0)
-        if source == "boot":
-            image = renderer.step(action, boot=True)
-        else:
-            image = renderer.step(
-                action,
-                burst=burst,
-                step_id=row_id,
-                tick=elapsed,
-                watching=watching,
-            )
-            # A watch can end an action early. Record what was held, so replays match.
-            action = renderer.last_action or action
-        extra = getattr(renderer, "idle_ticks", 0) - extra
-        seconds = time.monotonic() - before
         if source != "boot":
             elapsed += action.ticks
-        image.save(directory / filename, quality=92, subsampling=0)
+        if not sample:
+            image.save(directory / filename, quality=92, subsampling=0)
         thumb = image.resize((64, 36), Image.Resampling.BOX)
         chg = visual_change(prev_thumb, thumb)
         h = dhash(image)
-        closest_id, closest_dist = find_closest(h, seen_hashes)
+        closest_id, closest_dist = (None, None) if sample else find_closest(h, seen_hashes)
         is_new = closest_dist is None or closest_dist > SAME_SCREEN_HAMMING
-        if source != "boot":
+        if source != "boot" and not sample:
             same_as_prev = prev_hash is not None and hamming(prev_hash, h) <= SAME_SCREEN_HAMMING
             if same_as_prev and (chg is None or chg < 0.008):
                 stuck_streak += 1
@@ -396,10 +395,10 @@ def _serve(config_path: Path):
                 stuck_streak = 0
 
         strip_rel, burst_rel = _save_burst(
-            directory, row_id, str(action), getattr(renderer, "burst_frames", [])
+            directory, row_id, str(action), [] if sample else renderer.burst_frames
         )
 
-        all_errors = _extract_runtime_errors(directory / "game.log")
+        all_errors = [] if sample else _extract_runtime_errors(directory / "game.log")
         new_errors = [e for e in all_errors if e not in seen_errors]
         seen_errors.update(all_errors)
 
@@ -420,19 +419,21 @@ def _serve(config_path: Path):
             "change": chg,
             "render_seconds": round(seconds, 2),
             "decision_seconds": 0.0,
-            "controller": getattr(renderer, "readbacks", []),
+            "controller": readbacks,
         }
         if strip_rel:
             row["strip"] = strip_rel
             row["burst_files"] = burst_rel
-        trip = renderer.film.trip if renderer.film and watching else None
+        if sample:
+            row["sample"] = sample
         if trip:
             row["watch_event"] = trip
         recording.append(row)
         seen_hashes.append((row_id, h))
-        prev_thumb = thumb
-        prev_hash = h
-        recording.save()
+        # Stuck hints compare the two screens where the agent decided what to do.
+        if not sample:
+            prev_thumb = thumb
+            prev_hash = h
         unread = 0
         if row["controller"]:
             unread = int(row["controller"][-1].get("unread_bytes", 0))
@@ -444,7 +445,8 @@ def _serve(config_path: Path):
             "ticks": elapsed,
             "change": chg,
             "dhash": h,
-            "is_new_screen": is_new,
+            "is_new_screen": row["is_new_screen"],
+            **({"sample": sample} if sample else {}),
             "closest_prior_frame": closest_id,
             "closest_hamming": closest_dist,
             "stuck_streak": stuck_streak,
@@ -454,6 +456,75 @@ def _serve(config_path: Path):
             "loading_ticks": extra,
             "watch_event": trip,
         }
+
+    def take(renderer, action, source, *, cue=""):
+        """Boot and probes require the exact screen after every input."""
+        before = time.monotonic()
+        extra = renderer.idle_ticks
+        image = renderer.step(action, boot=source == "boot", step_id=len(rows), tick=elapsed)
+        info = record(
+            renderer,
+            action,
+            source,
+            image,
+            renderer.readbacks,
+            time.monotonic() - before,
+            extra=renderer.idle_ticks - extra,
+            cue=cue,
+        )
+        recording.save()
+        return info
+
+    def act(
+        renderer,
+        actions,
+        source,
+        *,
+        stage=None,
+        note="",
+        each=False,
+        burst=1,
+        stop_on_change=False,
+        stop_on_stall=False,
+    ):
+        """One unfreeze and one trace flush per call, even with a long controller sequence.
+
+        --each asks for a freeze per command instead. All modes retain per-command readbacks.
+        """
+        results = []
+        batches = ([a] for a in actions) if each else (actions,)
+        try:
+            for group in batches:
+                final_group = len(results) + len(group) == len(actions)
+                for move, image, sample in stream(
+                    renderer,
+                    directory,
+                    group,
+                    tick=elapsed,
+                    step_id=len(rows),
+                    burst=burst if final_group else 1,
+                    watching=source == "live" and stage != "menu",
+                    stop_on_change=stop_on_change,
+                    stop_on_stall=stop_on_stall,
+                ):
+                    info = record(
+                        renderer,
+                        move.action,
+                        source,
+                        image,
+                        move.readbacks,
+                        move.seconds,
+                        stage=stage,
+                        cue=note if not results else "",
+                        sample=sample,
+                        trip=None if sample else renderer.film.trip,
+                    )
+                    results.append(info)
+                if results[-1]["watch_event"]:
+                    break
+        finally:
+            recording.save()
+        return results
 
     renderer_ref = None
     srv: socket.socket | None = None
@@ -475,13 +546,18 @@ def _serve(config_path: Path):
             boot_info = take(renderer, Step((), game.boot), "boot")
             last_info = boot_info
             renderer.start_film(directory)
-            for action in branch_actions:
-                last_info = take(renderer, action, "branch")
             if branch_actions:
+                for group in replay_groups(branch_actions, base_trace["frames"]):
+                    last_info = act(renderer, group, "branch")[-1]
                 # The game runs in real time, so a long replay can end up somewhere else.
                 source = base_trace["frames"][len(branch_actions)]
-                distance = hamming(source["dhash"], last_info["dhash"]) if source.get("dhash") else 0
-                if distance > SAME_SCREEN_HAMMING:
+                distance = (
+                    hamming(source["dhash"], last_info["dhash"]) if source.get("dhash") else 0
+                )
+                if source.get("sample"):
+                    # The original run didn't freeze here. Its picture cannot verify exact drift.
+                    trace["branch_reference"] = sample_label(source)
+                elif distance > SAME_SCREEN_HAMMING:
                     trace["branch_drift"] = {
                         "distance": distance,
                         "expected": str(replay_from / source["file"]),
@@ -501,6 +577,7 @@ def _serve(config_path: Path):
                 stopped=False,
                 pad_opened=bool(renderer.pad_opened),
                 branch_drift=trace.get("branch_drift"),
+                branch_reference=trace.get("branch_reference"),
                 dhash=last_info["dhash"],
                 stats=recording.stats(),
             )
@@ -525,7 +602,6 @@ def _serve(config_path: Path):
                         raw += chunk
                     if not raw:
                         continue
-                    last_activity = time.monotonic()
                     try:
                         req = json.loads(raw.split(b"\n", 1)[0].decode("utf-8"))
                         cmd = req.get("cmd")
@@ -555,28 +631,41 @@ def _serve(config_path: Path):
                             note = str(req.get("note") or "")
                             stage = req.get("stage")
                             burst = max(1, min(12, int(req.get("burst") or 1)))
-                            step_results = []
-                            for idx, step_cmd in enumerate(parsed):
-                                b = burst if idx == len(parsed) - 1 else 1
-                                info = take(
+                            try:
+                                step_results = act(
                                     renderer,
-                                    step_cmd,
+                                    parsed,
                                     "live",
                                     stage=stage,
-                                    cue=note if idx == 0 else "",
-                                    burst=b,
-                                    watching=stage != "menu",
+                                    note=note,
+                                    each=bool(req.get("each")),
+                                    burst=burst,
+                                    stop_on_change=bool(req.get("stop_on_change")),
+                                    stop_on_stall=bool(req.get("stop_on_stall")),
                                 )
-                                step_results.append(info)
-                                if info["watch_event"]:
-                                    break
+                            except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
+                                # Some inputs may have reached the game without a verified record.
+                                # Never accept another command on that unknown state.
+                                trace["error"] = str(exc) or type(exc).__name__
+                                stopping = True
+                                raise
                             last = step_results[-1]
                             stats = recording.stats()
                             resp = {
                                 "ok": True,
                                 "dropped_commands": [str(s) for s in parsed[len(step_results) :]],
                                 **{k: v for k, v in last.items() if k not in QUIET_KEYS},
-                                "steps": [{k: s[k] for k in STEP_KEYS} for s in step_results],
+                                "steps": [
+                                    {k: s[k] for k in (*STEP_KEYS, "sample") if k in s}
+                                    for s in step_results
+                                ],
+                                "new_errors": list(
+                                    dict.fromkeys(
+                                        error
+                                        for step in step_results
+                                        for error in step["new_errors"]
+                                    )
+                                ),
                                 "live_seconds": stats["live_seconds"],
                             }
                             write_meta(
@@ -683,10 +772,11 @@ def _serve(config_path: Path):
                             resp = {"ok": False, "error": f"Unknown command {cmd!r}"}
                     except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
                         resp = {"ok": False, "error": str(exc) or type(exc).__name__}
+                    last_activity = time.monotonic()
                     with contextlib.suppress(OSError):
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
             trace["controller"]["pad_opened"] = bool(renderer.pad_opened)
-        trace["state"] = "complete"
+        trace["state"] = "interrupted" if trace.get("error") else "complete"
     except BaseException as exc:
         trace["state"] = "interrupted"
         trace["error"] = str(exc)[:500] or type(exc).__name__
@@ -763,10 +853,9 @@ def start_session(
     sock_path = _socket_path(directory)
     cfg_path = directory / ".live-config.json"
     cfg = {
-        "target": str(target),
+        "target": str(game.archive or game.repo),
         "directory": str(directory),
         "socket": str(sock_path),
-        "games_root": str(games_root) if games_root else None,
         "slug": game.slug,
         "build_dir": str(build_dir) if build_dir else None,
         "brief": brief,
@@ -783,6 +872,8 @@ def start_session(
     with daemon_log.open("wb") as logf:
         proc = subprocess.Popen(
             [sys.executable, "-m", "playtester.live", "--serve", str(cfg_path)],
+            # MCP clients often launch the server from the game or a scratch directory.
+            cwd=ROOT,
             stdin=subprocess.DEVNULL,
             stdout=logf,
             stderr=subprocess.STDOUT,
@@ -792,7 +883,7 @@ def start_session(
     meta_path = directory / "live.json"
     deadline = time.monotonic() + 120.0
     if replay_from:
-        # A replay takes as long as the play it repeats, plus a capture per step.
+        # Allow real-time play plus headroom for freezes in older recordings.
         rows = json.loads((replay_from / "trace.json").read_text())["frames"]
         last = rows[min(until, len(rows) - 1) if until is not None else -1]
         deadline += 1.5 * last["ticks"] / FPS + 0.5 * last["id"]
@@ -815,6 +906,7 @@ def start_session(
                     "dhash": meta.get("dhash"),
                     "pad_opened": meta.get("pad_opened", False),
                     "branch_drift": meta.get("branch_drift"),
+                    "branch_reference": meta.get("branch_reference"),
                     "stats": meta.get("stats", {}),
                 }
             if meta.get("error"):
@@ -838,6 +930,8 @@ def act_session(
     stage: str | None = None,
     burst: int = 1,
     each: bool = False,
+    stop_on_change: bool = False,
+    stop_on_stall: bool = False,
 ) -> dict:
     meta = _read_meta(directory)
     sock = Path(meta["socket"])
@@ -851,7 +945,11 @@ def act_session(
             "note": note,
             "stage": stage,
             "burst": burst,
+            "each": each,
+            "stop_on_change": stop_on_change,
+            "stop_on_stall": stop_on_stall,
         },
+        timeout=180.0 + sum(Step.parse(c).ticks for c in commands) / FPS,
     )
     if not resp.get("ok"):
         raise RuntimeError(resp.get("error", "Live action failed"))
@@ -985,7 +1083,8 @@ def sheet_session(
     if not selected:
         raise ValueError("No matching frames selected for contact sheet")
     items = [
-        (f"#{r['id']:03} {r.get('input') or 'boot'}", directory / r["file"]) for r in selected
+        (f"#{r['id']:03} {sample_label(r)} {r.get('input') or 'boot'}", directory / r["file"])
+        for r in selected
     ]
     dest = out_path or (directory / "clips" / f"sheet-{selected[0]['id']:03}-{selected[-1]['id']:03}.png")
     make_contact_sheet(

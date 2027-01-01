@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import io
 import json
 import sys
 from pathlib import Path
+
+from PIL import Image
 
 from . import campaign_cli, scope
 from .campaign import (
@@ -172,7 +176,7 @@ TOOLS = [
     },
     {
         "name": "live_start",
-        "description": "Start a persistent frozen-between-turns Couchmix live game session (optionally branching from an earlier session).",
+        "description": "Start a frozen-between-turns Couchmix session and return its opening screen inline.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -191,7 +195,10 @@ TOOLS = [
     },
     {
         "name": "live_act",
-        "description": "Send one or more Couchmix P1 gamepad commands (e.g. a:5:45, ls-right:48, rt@0.8:30) with optional motion-burst strip capture.",
+        "description": (
+            "Send P1 gamepad commands (e.g. a:5:45, ls-right:48) and see the final screen "
+            "inline. Use each for an inline contact sheet."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -201,6 +208,16 @@ TOOLS = [
                 "stage": {"type": "string"},
                 "burst": {"type": "integer"},
                 "each": {"type": "boolean"},
+                "stop_on_change": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Stop on a sharp screen change.",
+                },
+                "stop_on_stall": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Stop on sustained lack of motion.",
+                },
             },
             "required": ["session", "commands"],
         },
@@ -420,6 +437,8 @@ def dispatch_tool(name: str, args: dict) -> dict:
             stage=args.get("stage"),
             burst=int(args.get("burst", 1)),
             each=bool(args.get("each", False)),
+            stop_on_change=bool(args.get("stop_on_change", False)),
+            stop_on_stall=bool(args.get("stop_on_stall", False)),
         )
     if name == "live_probe":
         return probe_session(
@@ -468,6 +487,34 @@ def dispatch_tool(name: str, args: dict) -> dict:
     raise ValueError(f"Unknown tool {name!r}")
 
 
+def _content(name: str, payload: dict) -> list[dict]:
+    """Keep the original JSON first. The preview never replaces the recorded evidence."""
+    blocks = [{"type": "text", "text": json.dumps(payload, indent=2)}]
+    if name in ("live_act", "live_probe"):
+        key = "sheet" if payload.get("sheet") else "screen"
+    elif name == "live_start" or (name == "campaign_command" and "resume" in payload):
+        key = "screen"
+    else:
+        key = {"live_strip": "strip", "live_sheet": "sheet", "live_crop": "crop"}.get(name)
+    if not key or not payload.get(key):
+        return blocks
+
+    routine = key == "screen"
+    try:
+        with Image.open(payload[key]) as image:
+            image.thumbnail((640, 360) if routine else (2048, 2048), Image.Resampling.LANCZOS)
+            data = io.BytesIO()
+            image.convert("RGB").save(
+                data, format="JPEG", quality=82 if routine else 90, subsampling=2 if routine else 0
+            )
+        encoded = base64.b64encode(data.getbuffer()).decode("ascii")
+        blocks.append({"type": "image", "mimeType": "image/jpeg", "data": encoded})
+    except (OSError, ValueError, Image.DecompressionBombError):
+        # Input has already landed. A missing or unreadable preview must not invite a retry.
+        pass
+    return blocks
+
+
 def handle_message(msg: dict) -> dict | None:
     method = msg.get("method")
     msg_id = msg.get("id")
@@ -497,7 +544,7 @@ def handle_message(msg: dict) -> dict | None:
                 "jsonrpc": "2.0",
                 "id": msg_id,
                 "result": {
-                    "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                    "content": _content(name, payload),
                     "isError": False,
                 },
             }

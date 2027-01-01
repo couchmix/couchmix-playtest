@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import random
 import subprocess
+import tempfile
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -14,6 +16,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 
+from .batching import replay_groups, stream
 from .controls import PAD_PROTOCOL
 from .game import FPS, HEIGHT, WIDTH, Game, Step
 from .player import decide
@@ -218,24 +221,31 @@ def run(
     prev = None
     elapsed = 0
 
-    def take(renderer, action, source, stage=None, cue="", thinking=0.0):
+    def take(renderer, action, source, stage=None, cue="", thinking=0.0, *, streamed=None):
         nonlocal prev, elapsed
         row_id = len(rows)
         filename = f"screens/{row_id:03}.jpg"
-        before = time.monotonic()
-        extra = getattr(renderer, "idle_ticks", 0)
-        if source == "boot":
-            try:
-                image = renderer.step(action, boot=True)
-            except TypeError:
-                image = renderer.step(action)
+        if streamed:
+            move, image, sample = streamed
+            seconds, readbacks, extra = move.seconds, move.readbacks, 0
         else:
-            image = renderer.step(action)
-        extra = getattr(renderer, "idle_ticks", 0) - extra
-        seconds = time.monotonic() - before
+            sample = None
+            before = time.monotonic()
+            extra = getattr(renderer, "idle_ticks", 0)
+            if source == "boot":
+                try:
+                    image = renderer.step(action, boot=True)
+                except TypeError:
+                    image = renderer.step(action)
+            else:
+                image = renderer.step(action)
+            extra = getattr(renderer, "idle_ticks", 0) - extra
+            seconds = time.monotonic() - before
+            readbacks = getattr(renderer, "readbacks", [])
         if source != "boot":
             elapsed += action.ticks
-        image.save(directory / filename, quality=92, subsampling=0)
+        if not sample:
+            image.save(directory / filename, quality=92, subsampling=0)
         thumb = image.resize((64, 36), Image.Resampling.BOX)
         row = {
             "id": row_id,
@@ -252,15 +262,18 @@ def run(
             "decision_seconds": round(thinking, 2),
         }
         if game.device == "gamepad":
-            row["controller"] = getattr(renderer, "readbacks", [])
+            row["controller"] = readbacks
+        if sample:
+            row["sample"] = sample
         rows.append(row)
         prev = thumb
-        write_json(directory / "trace.json", trace)
+        if not sample:
+            write_json(directory / "trace.json", trace)
         print(f"{game.slug} #{row_id:02} {source:8} {action!s:19} {cue}", flush=True)
 
     renderer_ref = None
     try:
-        with launch(game, directory) as renderer:
+        with contextlib.ExitStack() as resources, launch(game, directory) as renderer:
             renderer_ref = renderer
             web_rt = getattr(renderer, "web_runtime", None)
             if web_rt:
@@ -270,9 +283,20 @@ def run(
                 trace["controller"]["axis_check"] = renderer.proxy.axis_check
                 trace["controller"]["pad_opened"] = bool(getattr(renderer, "pad_opened", False))
             take(renderer, Step((), game.boot), "boot")
-            for i, action in enumerate(actions):
-                source = "setup" if mode != "replay" and i < len(game.intro) else mode
-                take(renderer, action, source)
+            if mode == "replay" and any(row.get("sample") for row in replay["frames"]):
+                # Mirror the original uninterrupted sequences. Keep only selected pictures
+                # after the camera closes. A standalone replay doesn't need its own movie.
+                scratch = resources.enter_context(tempfile.TemporaryDirectory(dir=directory))
+                renderer.start_film(Path(scratch))
+                for group in replay_groups(actions, replay["frames"]):
+                    for result in stream(
+                        renderer, directory, group, step_id=len(rows), tick=elapsed, watching=False
+                    ):
+                        take(renderer, result[0].action, mode, streamed=result)
+            else:
+                for i, action in enumerate(actions):
+                    source = "setup" if mode != "replay" and i < len(game.intro) else mode
+                    take(renderer, action, source)
             if mode in ("guided", "discover", "manual"):
                 for _ in range(steps):
                     previous = directory / rows[-1]["file"]

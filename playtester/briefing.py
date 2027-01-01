@@ -97,7 +97,9 @@ def next_step(directory: Path) -> dict:
             else "Use campaign resume, inspect the screen and continue."
         )
     elif session and session["running"] and left["play"]:
-        advice = f"Carry on in {session['session']}. Open {session['screen']}, then act"
+        advice = (
+            f"Carry on in {session['session']}. Inspect the inline picture or {session['screen']}, then act"
+        )
     elif left["play"]:
         advice = "Start a session and play. " + left["play"][0]
     elif mode != "targets" and campaign["phase"] in ("cold-start", "deep-explore"):
