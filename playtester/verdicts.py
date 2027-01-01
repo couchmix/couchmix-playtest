@@ -94,17 +94,20 @@ def _facts(sessions: dict) -> list[str]:
     return lines or ["- No sessions recorded."]
 
 
-def _targeted_context(directory: Path, base: Path, frame, pending: set[str]) -> list[str]:
+def _request_context(directory: Path, frame, pending: set[str], *, targeted: bool) -> list[str]:
     """Show the original request and evidence even in a later inventory-only packet."""
+    goals = state.active_goals(directory)
+    if not any(g.get("requested") for g in goals):
+        return []
     lines = [
         "### Requested boundaries",
         "",
         ("Check every request below, including earlier claims. Limit the inventory to these "
-        "boundaries. Moves tagged `--stage access` only establish how the player got there. "
-        "Verify that each test actually exercises the requested content."),
+         "boundaries. Moves tagged `--stage access` only establish how the player got there. "
+         "Verify that each test actually exercises the requested content."
+         if targeted else "This run expanded to Full. Check the original requests alongside the rest of the game."),
         "",
     ]
-    goals = state.active_goals(directory)
     children = {}
     for goal in goals:
         if goal.get("within"):
@@ -119,18 +122,27 @@ def _targeted_context(directory: Path, base: Path, frame, pending: set[str]) -> 
                 detail.extend(frame(p) for p in g.get("evidence", []))
                 if any(detail):
                     lines.append(f"{indent}  " + " · ".join(filter(None, detail)))
+    if not targeted:
+        return [*lines, ""]
     lines += [
         "",
         ("Compare each group with the maps, menus, unlocks, paths and text inside it. Refute "
         "the inventory for missing subtargets, unplayed options, unsupported exclusions or "
         "dismissed leads that could still matter. Check endings only where relevant."),
         "",
+    ]
+    return lines
+
+
+def _critique_context(directory: Path, base: Path, frame, *, targeted: bool) -> list[str]:
+    lines = [
         "### Look, Story and motion",
         "",
         ("Open the cited screens and strips. Check the visual critique, relevant dialogue and "
         "objectives, and motion in the requested content. Refute the inventory if relevant "
         "evidence is missing or an exclusion hides part of the request. Unrelated script and "
-        "film can be skipped. Leave judgments about fun to the player."),
+        "film can be skipped. Leave judgments about fun to the player."
+        if targeted else "Check the screens, motion strips and script against the whole game."),
         "",
     ]
     for look in state.load(directory, "looks", []):
@@ -140,7 +152,9 @@ def _targeted_context(directory: Path, base: Path, frame, pending: set[str]) -> 
         lines.append(" · ".join([f"- Look · {surface} · {look['note']}", *links]))
     script = state.load(directory, "script", None)
     if script is None:
-        lines.append("- Story · No script extracted. Check whether the request involves text.")
+        lines.append("- Story · No script extracted." + (
+            " Check whether the request involves text." if targeted else ""
+        ))
     else:
         lines.append("- Story · [Script, reading notes and sightings](../script.json)")
         for note in script.get("notes", []):
@@ -173,6 +187,8 @@ def packet(directory: Path) -> dict:
             sessions[session] = state.read_trace(directory, session)
         row = sessions[session]["frames"][number]
         picture = state.session_dir(directory, session) / row["file"]
+        if row.get("source") == "boot":
+            return f"[{place}]({_link(picture, folder)}) at boot"
         label = sample_label(row)
         timing = f"({label}) · input" if label else "after"
         stage = " (access prerequisite)" if state.is_access(row) else ""
@@ -220,16 +236,18 @@ def packet(directory: Path) -> dict:
             "Check the observation against the pictures. For numbered counts, verify distinct "
             "units in game order unless the request specifies otherwise."), "",
         ]
-        if mode == "targeted":
-            lines += _targeted_context(directory, folder, frame, {item["id"] for item in items})
-            lines += ["### Submit verdicts only for the following claims", ""]
-        elif mode == "full":
+        if mode == "full":
             lines += [
                 ("For the inventory, compare the entire list with the maps, mode and unlock "
                 "screens, endings and available script. Refute omitted paths, unplayed options "
                 "or unsupported exclusions, including dismissed leads. Confirm that the ending "
                 "really ends the game or the defined endless run."), "",
             ]
+        if mode in scope.SCOPES:
+            pending = {item["id"] for item in items}
+            lines += _request_context(directory, frame, pending, targeted=mode == "targeted")
+            lines += _critique_context(directory, folder, frame, targeted=mode == "targeted")
+            lines += ["### Submit verdicts only for the following claims", ""]
     earlier = state.load(directory, "reviews", [])
     for item in items:
         lines += _describe(directory, folder, item, earlier, frame)

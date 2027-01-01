@@ -114,11 +114,11 @@ def _goal_groups(route: dict | None, goals: list[dict]):
     yield "Campaign goals", [x for x in goals if not x.get("kind")]
 
 
-def _goal_text(goal: dict, scoped: bool) -> str:
+def _goal_text(goal: dict, scoped: bool, *, show_kind=False) -> str:
     if not scoped:
         return goal["text"]
     after = f" (after {goal['after']})" if goal.get("after") else ""
-    kind = ROUTE_LABELS.get(goal.get("kind")) if goal.get("within") else None
+    kind = ROUTE_LABELS.get(goal.get("kind")) if show_kind and goal.get("within") else None
     label = f"{kind} · " if kind else ""
     text = f"{goal['id']}{after} · {label}{goal['text']}"
     if goal.get("challenge") and goal["challenge"] != goal["text"]:
@@ -286,6 +286,14 @@ def _story_line(s: dict) -> str:
     return text + (f" The rest was left: {s['stopped']}" if s.get("stopped") else "")
 
 
+def _finding_context(f: dict) -> str:
+    if not f.get("seen_in_play"):
+        return "Found in the game's text or code. Not seen in play."
+    if frames := f.get("access_frames"):
+        return "Seen during prerequisite play at " + ", ".join(f"{f['session']}:{n}" for n in frames) + "."
+    return ""
+
+
 def _changed_severity(f: dict) -> str:
     before = f.get("author_severity")
     if before and before != f["severity"]:
@@ -305,7 +313,7 @@ def markdown(directory: Path, g: dict) -> str:
         if title:
             lines += [f"### {title}", ""]
         for x in goals:
-            text = f"- **{CLOSED[x['status']]}**: {_goal_text(x, scoped)}"
+            text = f"- **{CLOSED[x['status']]}**: {_goal_text(x, scoped, show_kind=g['targeted'])}"
             if note := _goal_note(x):
                 text += f" {note}"
             if x.get("evidence"):
@@ -321,8 +329,8 @@ def markdown(directory: Path, g: dict) -> str:
         lines += ["None confirmed.", ""]
     for f in g["confirmed"]:
         lines += [f"### {f['severity'].capitalize()}: {f['title']} ({f['id']}, {f['category']})", "", f["summary"], ""]
-        if not f.get("seen_in_play"):
-            lines.append("- Found in the game's text or code. Not seen in play.")
+        if context := _finding_context(f):
+            lines.append("- " + context)
         for label, key in (("For players", "player_impact"), ("Fix", "recommendation"), ("Source", "source_ref")):
             if f.get(key):
                 lines.append(f"- {label}: {f[key]}")
@@ -406,14 +414,14 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
                 note += '<br><span class="muted">Not checked by a second agent yet.</span>'
             body.append(
                 f'<div class="goal"><b class="{x["status"]}">{CLOSED[x["status"]]}</b>'
-                f"<div>{escape(_goal_text(x, scoped))} {links}{note}</div></div>"
+                f"<div>{escape(_goal_text(x, scoped, show_kind=g['targeted']))} {links}{note}</div></div>"
             )
         if title:
             body.append("</details>")
     body.append('<section id="problems"><h2>Problems</h2><div class="findings">')
     for f in g["confirmed"]:
-        extra = "" if f.get("seen_in_play") else "Found in the game's text or code. Not seen in play. "
-        body.append(card(directory, f, extra + _changed_severity(f)))
+        extra = " ".join(filter(None, (_finding_context(f), _changed_severity(f))))
+        body.append(card(directory, f, extra))
     body.append("</div>" if g["confirmed"] else '</div><p class="muted">None confirmed.</p>')
     body.append("</section>")
     script = ""

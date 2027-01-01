@@ -153,7 +153,9 @@ def is_access(frame: dict) -> bool:
     return (frame.get("stage_before") or "").strip().casefold() == "access"
 
 
-def live_frame(directory: Path, session: str, frame: int, *, timing_only=False) -> dict:
+def live_frame(
+    directory: Path, session: str, frame: int, *, timing_only=False, allow_access=False
+) -> dict:
     """A frame the agent reached by playing. Boot and replayed frames prove nothing new."""
     trace = read_trace(directory, session)
     campaign = load(directory, "campaign", {})
@@ -167,7 +169,7 @@ def live_frame(directory: Path, session: str, frame: int, *, timing_only=False) 
     row = frames[int(frame)]
     if row.get("source") != "live":
         raise ValueError(f"Frame {frame} of {session} was replayed or is the boot screen. Cite live play")
-    if is_access(row):
+    if is_access(row) and not allow_access:
         raise ValueError("Prerequisite access play cannot establish coverage. Cite the actual test")
     if not timing_only and row.get("sample", {}).get("step", frame) != frame:
         raise ValueError(

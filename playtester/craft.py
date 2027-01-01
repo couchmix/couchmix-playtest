@@ -47,8 +47,8 @@ def look(
         raise ValueError(f"Surface must be one of {', '.join(SURFACES)}")
     note = state.required(note, "what you saw")
     places = state.places(directory, at)
-    targeted = state.load(directory, "campaign", {}).get("scope") == "targeted"
-    if targeted:
+    mode = state.load(directory, "campaign", {}).get("scope")
+    if mode in scope.SCOPES:
         for session, frame in places:
             state.live_frame(directory, session, frame)
     files = []
@@ -81,7 +81,7 @@ def look(
     }
     rows.append(row)
     scope.save_critique(directory, "looks", rows)
-    remaining = missing(directory) if targeted else [s for s in SURFACES if s not in seen(directory)]
+    remaining = missing(directory) if mode == "targeted" else [s for s in SURFACES if s not in seen(directory)]
     return {"ok": True, "look": row, "remaining": remaining}
 
 

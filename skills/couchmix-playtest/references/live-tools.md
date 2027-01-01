@@ -42,7 +42,7 @@ Full is the default. Any selector implies Targeted. If you specify `--scope targ
   [--explored "..."] [--lead "..."] [--close-lead L01 tested --lead-note "..."] [--note "..."]
 
 ./playtest campaign goal <camp> list
-./playtest campaign goal <camp> add "Beat Smokestack"
+./playtest campaign route <camp> add main "Beat Smokestack"  # add --within for a request
 ./playtest campaign goal <camp> close G02 reached --at session:frame [--at session:frame] --reason "..." [--challenge "..."]
 ./playtest campaign goal <camp> close G05 not-applicable --reason "..." [--at session:frame]
 ./playtest campaign goal <camp> close G03 blocked --challenge "1-4" --reason "..."
@@ -60,7 +60,7 @@ Full is the default. Any selector implies Targeted. If you specify `--scope targ
 ./playtest campaign story <camp> extract|status|read [--note "..."] [--path src/levels]
 ./playtest campaign story <camp> read --repeat      # recover a pending batch after a handoff
 ./playtest campaign story <camp> saw T0012 --session <name> --frame <n>
-./playtest campaign story <camp> stop --reason "..."
+./playtest campaign story <camp> stop --reason "..." [--note "..." | --exclude-pending]
 
 ./playtest campaign finding <camp> add --title ... --category ... --severity ... --summary ... \
   [--impact ...] [--fix ...] [--session <name> --frames 5 6] [--evidence <file>...] [--repro <inputs>...] \
@@ -80,7 +80,7 @@ Full is the default. Any selector implies Targeted. If you specify `--scope targ
 
 In Targeted, use `--within` to attach a discovery to a requested goal. You may omit it for a single request. A broad `--target` needs at least one reached discovery. Close children before the request. Use `--after` for a route prerequisite. Keep access moves separate with `--stage access`. See the [route examples](full-game.md).
 
-Both scopes require a `campaign look`, resolved leads, a route audit with live evidence, and independent review. For Targeted, explain in `--reason` how you checked the requested content for omissions and what relevant visuals, motion and text you inspected. When extracting text, use `story <camp> read --path PATH` for the relevant sections. Use `story <camp> stop --reason "..."` if only unrelated text remains. Full requires all seven surfaces, all extracted text, and an audit explanation with `--absent` for each missing route kind.
+Both scopes require a `campaign look`, resolved leads, a route audit with live evidence, and independent review. For Targeted, explain in `--reason` how you checked the requested content for omissions and what relevant visuals, motion and text you inspected. When extracting text, use `story <camp> read --path PATH` for the relevant sections. Acknowledge a filtered batch with `read --note "..."` to stay on that path or add `--path NEXT` to switch files. When `path_done` is true you can select another file. Use `story <camp> stop --reason "..."` if only unrelated text remains. For a pending batch, add `--note` to record what you read or `--exclude-pending` to leave those unrelated lines unread. Full requires all seven surfaces, all extracted text, and an audit explanation with `--absent` for each missing route kind.
 
 Finding categories are `graphics`, `ui`, `dialogue`, `mission`, `balance`, `feel` and `crash`. Severities are `blocker`, `major`, `minor` and `polish`.
 

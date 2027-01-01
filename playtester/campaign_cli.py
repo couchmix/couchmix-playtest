@@ -124,6 +124,9 @@ def add_parsers(subs):
     a.add_argument("--session", required=True)
     a.add_argument("--frame", type=int, required=True)
     a = acts.add_parser("stop", help="Leave the rest unread")
+    batch = a.add_mutually_exclusive_group()
+    batch.add_argument("--note", help="Acknowledge the final batch before stopping")
+    batch.add_argument("--exclude-pending", action="store_true", help="Leave an unrelated batch unread")
     a.add_argument("--reason", required=True)
 
     p = subs.add_parser("review", help="Have a second agent check the claims")
@@ -226,7 +229,7 @@ def run(args) -> dict:
         if action == "saw":
             return story.saw(camp, args.line, args.session, args.frame)
         if action == "stop":
-            return story.stop(camp, args.reason)
+            return story.stop(camp, args.reason, note=args.note, exclude_pending=args.exclude_pending)
         return {"ok": True, **story.status(camp)}
     if command == "review":
         if action == "packet":

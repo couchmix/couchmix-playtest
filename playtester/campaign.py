@@ -410,10 +410,14 @@ def _finding_rules(directory: Path, entry: dict):
         raise ValueError(
             "Whether it's fun is for a person to say. Mark the stretch with campaign moment add"
         )
+    entry.pop("access_frames", None)
     if entry["session"]:
         entry["session"] = state.session_name(directory, entry["session"])
         for frame in entry["frames"]:
-            state.live_frame(directory, entry["session"], frame)
+            # A defect on the way to a target can be the reason the player never reached it.
+            row = state.live_frame(directory, entry["session"], frame, allow_access=True)
+            if state.is_access(row):
+                entry.setdefault("access_frames", []).append(frame)
     entry["seen_in_play"] = bool(entry["session"] and entry["frames"])
     known = {r["id"] for r in state.load(directory, "script", {}).get("rows", [])}
     unknown = [x for x in entry["lines"] if x not in known]

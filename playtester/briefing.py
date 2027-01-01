@@ -89,7 +89,7 @@ def next_step(directory: Path) -> dict:
             task = left["play"][0]
         elif queue:
             target = queue[0]
-            if target.get("requested") == "boundary":
+            if target.get("requested") == "boundary" and not target.get("counted"):
                 task = (
                     f"Check {target['id']} · {target['text']}. Discover and play each item with "
                     f"campaign route add ... --within {target['id']}, then close the request."

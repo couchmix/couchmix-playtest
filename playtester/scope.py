@@ -165,6 +165,8 @@ def add(
     mode, rows = _route(directory)
     if mode == "targeted" or within:
         requests = [g for g in rows if g.get("requested")]
+        if not requests:
+            raise ValueError("--within requires a requested target. Omit it for a Full route")
         if not within and len(requests) == 1:
             within = requests[0]["id"]
         if not within or not state.pick(rows, within, "requested target").get("requested"):
@@ -292,17 +294,18 @@ def check_evidence(directory, rows, item, places, frames, challenge, update):
     ):
         raise ValueError(f"Resolve {item['after']} first")
     members = [g for g in rows if g.get("within") == item["id"]]
-    if item.get("requested") == "boundary" or members:
+    request = None if item.get("counted") else item.get("requested")
+    if request == "boundary" or members:
         from .verdicts import fingerprint
 
-        if item.get("requested") == "boundary" and not any(g["status"] == "reached" for g in members):
+        if request == "boundary" and not any(g["status"] == "reached" for g in members):
             raise ValueError(
                 f"Discover and play the content first with campaign route add ... --within {item['id']}"
             )
         if any(g["status"] in ("open", "blocked") for g in members):
             raise ValueError(f"Finish the discoveries within {item['id']} first")
         update["members"] = {g["id"]: fingerprint(g) for g in members}
-    menus_count = item.get("kind") == "system" or item.get("requested") in ("focus", "boundary")
+    menus_count = item.get("kind") == "system" or request in ("focus", "boundary")
     fresh = {
         location
         for location, frame in zip(update["evidence"], frames, strict=True)

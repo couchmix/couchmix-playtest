@@ -323,7 +323,19 @@ def status(directory: Path) -> dict:
         "seen_in_play": sum(bool(r["seen"]) for r in lines),
         "flagged": [{k: r[k] for k in ("id", "text", "flags")} for r in script["rows"] if r["flags"]][:40],
         "stopped": script.get("stopped"),
+        **{k: script[k] for k in ("pending_path", "excluded_pending") if k in script},
     }
+
+
+def _acknowledge(script: dict, note: str | None) -> None:
+    """A note belongs to exactly the last batch, even when switching filters."""
+    text = state.required(note, "a --note on the last batch, or --repeat to see it again")
+    pending = script.pop("pending")
+    script.setdefault("notes", []).append({"lines": pending, "note": text, "at": state.now()})
+    wanted = set(pending)
+    for row in script["rows"]:
+        if row["id"] in wanted:
+            row["read"] = True
 
 
 @state.transaction
@@ -332,28 +344,35 @@ def read(directory: Path, *, note: str = "", path: str | None = None, repeat=Fal
     script = state.load(directory, "script", None)
     if script is None:
         raise ValueError("Run campaign story extract first")
-    if repeat and (note or path or not script.get("pending")):
+    if repeat and (note or path is not None or not script.get("pending")):
         raise ValueError("Use --repeat alone when a batch is pending")
+    targeted = state.load(directory, "campaign", {}).get("scope") == "targeted"
+    if targeted and path is None and script.get("pending"):
+        path = script.get("pending_path")
     if script.get("pending") and not repeat:
-        text = state.required(note, "a --note on the last batch, or --repeat to see it again")
-        script["notes"].append({"lines": script["pending"], "note": text, "at": state.now()})
-        wanted = set(script["pending"])
-        for row in script["rows"]:
-            row["read"] = row["read"] or row["id"] in wanted
+        _acknowledge(script, note)
     todo = [r for r in script["rows"] if r["kind"] == "line" and not r["read"]]
-    batch = [r for r in todo if path is None or r["path"].startswith(path)][:CHUNK]
+    selected = todo if path is None else [r for r in todo if r["path"].startswith(path)]
     if repeat:
         batch = [r for r in todo if r["id"] in script["pending"]]
     else:
+        batch = selected[:CHUNK]
         script.pop("stopped", None)
+        script.pop("excluded_pending", None)
+        script.pop("pending_path", None)
         script["pending"] = [r["id"] for r in batch]
+        if targeted and path is not None and batch:
+            script["pending_path"] = path
         scope.save_critique(directory, "script", script)
-    return {
+    result = {
         "ok": True,
         "lines": [f"{r['id']} {r['path']}:{r['line']} {r['text']}" for r in batch],
         "left": len(todo) - len(batch),
         "done": not todo,
     }
+    if targeted and path is not None:
+        result.update(path=path, path_left=len(selected) - len(batch), path_done=not selected)
+    return result
 
 
 @state.transaction
@@ -370,16 +389,35 @@ def saw(directory: Path, line_id: str, session: str, frame: int) -> dict:
 
 
 @state.transaction
-def stop(directory: Path, reason: str) -> dict:
+def stop(
+    directory: Path, reason: str, *, note: str | None = None, exclude_pending: bool = False
+) -> dict:
     """End the reading before the last line. The report says how much was left and why."""
     state.need_current(directory)
     _check_phase(directory)
     script = state.load(directory, "script", None)
     if script is None:
         raise ValueError("Run campaign story extract first")
-    if state.load(directory, "campaign", {}).get("scope") == "full":
+    mode = state.load(directory, "campaign", {}).get("scope")
+    if mode == "full":
         raise ValueError("Read the remaining text for a full campaign or use campaign end-early")
     script["stopped"] = state.required(reason, "why the rest won't be read")
+    if note is not None and exclude_pending:
+        raise ValueError("Choose either --note or --exclude-pending")
+    if script.get("pending"):
+        if note is not None:
+            _acknowledge(script, note)
+        elif exclude_pending or mode != "targeted":
+            # Legacy campaigns allowed a stop at any point. Keep excluded text unread.
+            script["excluded_pending"] = script["pending"]
+        else:
+            raise ValueError(
+                "Give --note for the pending batch or --exclude-pending if it is outside the target"
+            )
+    elif note is not None or exclude_pending:
+        raise ValueError("No pending batch. Use just --reason")
+    script["pending"] = []
+    script.pop("pending_path", None)
     scope.save_critique(directory, "script", script)
     return {"ok": True, **status(directory)}
 
