@@ -21,7 +21,7 @@ def now() -> str:
 
 
 @contextmanager
-def locked(directory: Path):
+def locked(directory: Path, *, read_only: bool = False):
     """Hold the campaign for one whole read-change-write. Safe to nest within a thread."""
     directory = Path(directory).resolve()
     if not (directory / "campaign.json").is_file():
@@ -34,7 +34,12 @@ def locked(directory: Path):
         finally:
             depths[directory] -= 1
         return
-    with (directory / ".lock").open("a") as handle:
+    # Inspecting a pristine or archived campaign must not add a file to its audit.
+    lock = directory / ".lock"
+    if read_only and not lock.exists():
+        yield directory
+        return
+    with lock.open("r" if read_only else "a") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         depths[directory] = 1
         try:

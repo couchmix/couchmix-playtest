@@ -48,7 +48,7 @@ When asked to continue, use `./playtest campaign next <camp>` first. To extend a
 
 Inspect the returned picture and `campaign goal <camp> list`. Use three perspectives during one campaign.
 
-1. **Blind Newcomer.** Start at `cold-start`. Before trying an unfamiliar object, icon, counter, upgrade or new objective, predict what will happen. Use the game's own teaching first. Record the outcome before probing untried buttons. Repeat on first encounters throughout blind play.
+1. **Blind Newcomer.** Start at `cold-start`. Use the game's own teaching first. Make a prediction when a new mechanic or screen is genuinely ambiguous, surprising or important to progress. Skip routine prompts and familiar actions. Record what happened before probing other controls.
 2. **Experienced Player.** During `deep-explore`, compare consecutive units and regions. Record which decisions, tactics and layouts changed, time spent repeating solved work, and what an optional detour paid off. Save clips of the best stretches and the drags. In `critique`, flag useful moves or mechanics the game never taught.
 3. **Mischievous Player.** Take short 30–60 second branches from named saves to ignore a mechanic, test a shortcut or compare two builds. Follow the [stress checks](references/adversarial.md) in Full and use relevant probes inside Targeted requests. Return to the main route after each check.
 
@@ -62,7 +62,7 @@ Record a prediction at the **current frozen frame**. Use the session name, frame
   --saw "The gate stayed shut and the bonus meter filled"
 ```
 
-New Full campaigns require an original prediction before critique. Entering critique ends blind play permanently. Resolve every prediction before the audit. For an ambiguous screen or a clarity fix, try a [fresh observer](references/live-tools.md#first-impressions).
+New Full campaigns require at least one original blind prediction before critique. If the game is clear, choose the first meaningful decision. Add another prediction only when it tests a different question about how the game teaches you. Entering critique ends blind play permanently. Resolve every prediction before the audit. For an ambiguous screen or a clarity fix, try a [fresh observer](references/live-tools.md#first-impressions).
 
 Close G01 with live evidence of play within scope, or the requested menu interaction for a menu check. Follow the [route and audit procedure](references/full-game.md) in both scopes.
 

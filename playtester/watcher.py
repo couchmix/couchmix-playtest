@@ -280,7 +280,7 @@ def prepare(directory: Path, *, sessions=None, chunk_seconds=90, overlap=5, out_
     return {**result, "pass_id": pass_id, "pass": record}
 
 
-@state.transaction
 def listing(directory):
-    state.need_current(directory)
-    return {"ok": True, **state.load(directory, "watch", {"passes": [], "observations": []})}
+    with state.locked(directory, read_only=True) as root:
+        state.need_current(root)
+        return {"ok": True, **state.load(root, "watch", {"passes": [], "observations": []})}

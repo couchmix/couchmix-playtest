@@ -99,7 +99,7 @@ Screens are numbered with at least three digits (`007.jpg`, `1000.jpg`), so sort
 
 ## First impressions
 
-Predict from the last exact screen of a running session **before the next input**. Try the interaction using the cues the game gave you. Inspect the result. Resolve the returned ID once, citing a later live frame with its own picture. Complete this sequence before trying a wider `live probe`.
+Choose a meaningful uncertainty, such as whether a price button opens details or spends currency immediately. Predict from the last exact screen of a running session **before the next input**. Try the interaction using the cues the game gave you. Resolve the returned ID once, citing a later live frame with its own picture. Complete this sequence before trying a wider `live probe`. Skip routine prompts.
 
 ```bash
 ./playtest campaign impression <camp> expect --at run:12 --subject "Arrow beside the price" \
@@ -248,7 +248,11 @@ Example `campaign_init` arguments for two broad requests
 {"target":"/path/to/game","directory":"/path/to/camp","targets":["Every boss","Crafting"]}
 ```
 
-With `campaign_command`, pass the words after `campaign`. Put the absolute campaign path before the action, as in `{"args":["impression","/path/to/camp","list"]}` and `{"args":["stress","/path/to/camp","list"]}`. The same order applies to `{"args":["route","/path/to/camp","add","main","Forest boss","--within","G02"]}`. For resume, use `{"args":["resume","/path/to/camp"]}`.
+Prefer `campaign_next` and `campaign_resume` with `{"campaign":"/path/to/camp"}`. The first includes the gate and the second includes the opening picture. Use `campaign_impression`, `campaign_goal` and `campaign_attempt` with the same campaign and an `action`. Use `campaign_look` with `surface`, `note` and evidence. The first cited picture appears inline.
+
+For remaining actions, pass the words after `campaign` to `campaign_command`. Put the absolute campaign path before the action, as in `{"args":["stress","/path/to/camp","list"]}` or `{"args":["route","/path/to/camp","add","main","Forest boss","--within","G02"]}`.
+
+With a pinned server, use only its existing campaign and recorded build. Use session names in campaign calls and absolute session paths in live calls. Omit `out_path` for generated previews or choose a new file under `<camp>/evidence/`. The blind player hands off before critique or story inspection. Players can request a review packet. A reviewer may inspect the campaign and evidence, list pending reviews with `review <camp> list` and submit verdicts. Reviewer previews are temporary, so omit `out_path`. Human votes stay outside MCP.
 
 `live_start`, `live_act`, `live_probe`, `live_strip`, `live_sheet` and `live_crop` return text JSON first and a JPEG image alongside it. Resume also includes a picture when it has a screen. Routine previews fit 640×360. Sheets, strips and crops fit 2048×2048. Inspect that picture in the same turn. For a missing preview, a text-only client or fine detail, open the path in the JSON. Never resend an input just to see its result.
 

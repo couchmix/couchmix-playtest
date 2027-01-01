@@ -43,7 +43,6 @@ from playtester.live import (
     strip_session,
     watch_session,
 )
-from playtester.mcp_server import main as run_mcp_server
 from playtester.report import index, pair_page, render
 from playtester.review import load_trace, review
 from playtester.session import run, source_id, write_json
@@ -393,7 +392,10 @@ def parser():
     cr = camp_subs.add_parser("report", help="Render summary.md and interactive offline index.html for a campaign")
     cr.add_argument("campaign", type=Path)
 
-    subs.add_parser("mcp", help="Run the zero-dependency stdio MCP server for agentic playtesting")
+    p = subs.add_parser("mcp", help="Run the stdio MCP server for agentic playtesting")
+    p.add_argument("--campaign", type=Path, help="Pin tools to this existing campaign")
+    p.add_argument("--role", choices=("blind-player", "player", "reviewer"), help="Restrict tools by role")
+    p.add_argument("--telemetry-log", type=Path, help="Append call results outside campaigns (PLAYTEST_TELEMETRY_LOG)")
     return root
 
 
@@ -686,7 +688,9 @@ def main(argv=None):
     elif args.command == "campaign":
         return run_campaign_cmd(args)
     elif args.command == "mcp":
-        run_mcp_server()
+        from playtester.mcp_server import main as run_mcp_server
+
+        run_mcp_server(args.campaign, args.role, args.telemetry_log)
     return 0
 
 

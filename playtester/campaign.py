@@ -300,10 +300,16 @@ def inspection_resolution(session: dict) -> str | None:
     return None
 
 
-@transaction
-def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
+def compute_coverage(directory: Path, *, sessions=None, visuals=True, persist=True) -> dict:
     """Aggregate visual novelty, control coverage, play time, FPS, and findings across all sessions."""
-    directory = directory.resolve()
+    with state.locked(directory, read_only=not (visuals and persist)) as root:
+        coverage = _coverage(root, sessions, visuals)
+        if visuals and persist:
+            write_json(root / "coverage.json", coverage)
+        return coverage
+
+
+def _coverage(directory, sessions, visuals):
     campaign, notebook, findings = load_campaign(directory)
     if campaign.get("format", 1) >= state.FORMAT:
         if sessions is None:
@@ -456,8 +462,6 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
             )
     if coverage["scope"] in ("targets", "targeted"):
         coverage["targets"] = [g for g in state.load(directory, "goals", []) if g.get("requested")]
-    if visuals:
-        write_json(directory / "coverage.json", coverage)
     return coverage
 
 

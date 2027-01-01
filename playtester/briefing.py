@@ -67,12 +67,13 @@ def gate(directory: Path, *, running=None) -> dict:
     return {"ok": True, "scope": mode, "done": not missing, "missing": missing, "by_part": parts}
 
 
-def next_step(directory: Path) -> dict:
+def next_step(directory: Path, *, include_gate: bool = False) -> dict:
     """A short briefing that lets an agent with no memory of the campaign carry on."""
     directory = Path(directory).resolve()
     everything = state.sessions(directory)
     running_names = _running(directory, everything)
-    left = gate(directory, running=running_names)["by_part"]
+    status = gate(directory, running=running_names)
+    left = dict(status["by_part"])
     campaign = state.load(directory, "campaign", {})
     coverage = compute_coverage(directory, sessions=everything, visuals=False)
     notebook = state.load(directory, "notebook", {})
@@ -193,6 +194,7 @@ def next_step(directory: Path) -> dict:
             reminders.append(f"Optional · {diagnostics.describe(visit)} Frames {frames}.")
     return {
         "ok": True,
+        **({"gate": status} if include_gate else {}),
         "scope": mode,
         "players": list(roster.default(campaign)),
         "recent_tries": [

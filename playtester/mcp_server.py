@@ -1,4 +1,4 @@
-"""Zero-dependency stdio MCP server exposing Couchmix live playtest & campaign tools."""
+"""Stdio MCP server exposing Couchmix live playtest & campaign tools."""
 
 from __future__ import annotations
 
@@ -6,12 +6,15 @@ import argparse
 import base64
 import io
 import json
+import os
 import sys
+import time
+from contextlib import closing
 from pathlib import Path
 
 from PIL import Image
 
-from . import audio, campaign_cli, reproduce, scope, snapshots
+from . import audio, campaign_cli, mcp_schema, mcp_typed, reproduce, scope, snapshots
 from .campaign import (
     CATEGORIES,
     CLAIMS,
@@ -37,6 +40,8 @@ from .live import (
     strip_session,
     watch_session,
 )
+from .mcp_policy import Access
+from .mcp_telemetry import Telemetry
 
 SERVER_INFO = {"name": "couchmix-playtest", "version": "1.0.0"}
 PROTOCOL_VERSION = "2024-11-05"
@@ -45,15 +50,32 @@ PROTOCOL_VERSION = "2024-11-05"
 FINDING_CATEGORIES = tuple(c for c in CATEGORIES if c != "fun")
 FINDING_SEVERITIES = tuple(s for s in SEVERITIES if s != "preserve")
 
-PLAYERS = {
-    "description": "Controller count or profiles in pad order, e.g. p2,guest. Only multi-profile games accept names.",
-    "oneOf": [{"type": "integer", "minimum": 1, "maximum": 4}, {"type": "string"}],
-}
+PLAYERS = mcp_typed.PLAYERS
+RESOLUTION = mcp_typed.RESOLUTION
 
-RESOLUTION = {
-    "type": "string",
-    "enum": list(campaign_cli.RESOLUTION_CHOICES),
-    "description": "Use 540p (default) or 1080p for close inspection. Replays inherit the source resolution.",
+_TEXT = {"type": "string", "minLength": 1}
+_TEXTS = {"type": "array", "items": _TEXT}
+_FRAMES = {"type": "array", "items": {"type": "integer", "minimum": 0}}
+_BOX = {**_FRAMES, "minItems": 4, "maxItems": 4}
+_FINDING_FIELDS = {
+    "campaign": _TEXT,
+    "title": _TEXT,
+    "category": {"type": "string", "enum": list(FINDING_CATEGORIES)},
+    "severity": {"type": "string", "enum": list(FINDING_SEVERITIES)},
+    "status": {"type": "string", "enum": list(STATUSES)},
+    "summary": _TEXT,
+    "player_impact": {"type": "string"},
+    "recommendation": {"type": "string"},
+    "verification": {"type": "string"},
+    "session": {"type": "string"},
+    "frames": _FRAMES,
+    "evidence_files": _TEXTS,
+    "repro_inputs": _TEXTS,
+    "source_ref": {"type": "string"},
+    "claim": {"type": "string", "enum": ["", *CLAIMS]},
+    "approach": {"type": "string", "description": "Dominant tactic used in three completed tries"},
+    "challenge": {"type": "string"},
+    "lines": _TEXTS,
 }
 
 TOOLS = [
@@ -62,34 +84,34 @@ TOOLS = [
         "description": "Initialize a persistent playtest campaign workspace for any Couchmix game path, archive, or slug.",
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
                 "players": PLAYERS,
-                "target": {"type": "string"},
-                "directory": {"type": "string"},
+                "target": _TEXT,
+                "directory": _TEXT,
                 "goal": {"type": "string", "description": "Extra context. Use selectors to limit scope."},
                 "scope": {
                     "type": "string",
                     "enum": list(scope.SCOPES),
                     "description": "Full by default. Selectors imply targeted.",
                 },
-                **{k: {"type": "array", "items": {"type": "string"}} for k in ("levels", "rooms", "missions")},
+                **dict.fromkeys(("levels", "rooms", "missions"), _TEXTS),
                 "focus": {
-                    "type": "array",
-                    "items": {"type": "string"},
+                    **_TEXTS,
                     "description": "Specific checks such as buying a shield. Use targets for broader requests.",
                 },
                 "targets": {
-                    "type": "array",
-                    "items": {"type": "string"},
+                    **_TEXTS,
                     "description": "Boundaries to discover and fully cover, e.g. every boss, chapters 2–4, or crafting.",
                 },
                 "count": {"type": "integer", "minimum": 1, "description": "Test the first N distinct units"},
-                "unit": {"type": "string", "description": "Singular unit for count, default level"},
-                "slug": {"type": "string"},
-                "build_dir": {"type": "string"},
+                "unit": {**_TEXT, "description": "Singular unit for count, default level"},
+                "slug": _TEXT,
+                "build_dir": _TEXT,
                 "build": {"type": "boolean"},
             },
             "required": ["target", "directory"],
+            "dependentRequired": {"unit": ["count"]},
         },
     },
     {
@@ -97,10 +119,14 @@ TOOLS = [
         "description": "List named saves with campaign only. Give name, session and note to stop the session and capture its save.",
         "inputSchema": {
             "type": "object",
-            "properties": {
-                key: {"type": "string"} for key in ("campaign", "name", "session", "note")
-            },
+            "additionalProperties": False,
+            "properties": dict.fromkeys(("campaign", "name", "session", "note"), _TEXT),
             "required": ["campaign"],
+            "dependentRequired": {
+                "name": ["session", "note"],
+                "session": ["name", "note"],
+                "note": ["name", "session"],
+            },
         },
     },
     {
@@ -108,13 +134,14 @@ TOOLS = [
         "description": "Start independent live sessions from the same named save. Stop each when done.",
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
                 "players": PLAYERS,
                 "resolution": RESOLUTION,
                 "no_audio": {"type": "boolean"},
                 "no_virtual_clock": {"type": "boolean"},
-                "campaign": {"type": "string"},
-                "name": {"type": "string"},
+                "campaign": _TEXT,
+                "name": _TEXT,
                 "count": {"type": "integer", "minimum": 1, "default": 1},
             },
             "required": ["campaign", "name"],
@@ -128,11 +155,11 @@ TOOLS = [
         ),
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
-                **{
-                    key: {"type": "string"}
-                    for key in ("campaign", "finding", "session", "snapshot", "target", "build_dir")
-                },
+                **dict.fromkeys(
+                    ("campaign", "finding", "session", "snapshot", "target", "build_dir"), _TEXT
+                ),
                 "no_audio": {"type": "boolean"},
                 "no_virtual_clock": {"type": "boolean"},
                 "from": {
@@ -142,14 +169,17 @@ TOOLS = [
                 },
                 "to": {"type": "integer", "minimum": 1, "description": "Outcome frame"},
                 "box": {
-                    "type": "array",
-                    "items": {"type": "integer"},
-                    "minItems": 4,
-                    "maxItems": 4,
+                    **_BOX,
                     "description": "Outcome crop [left, top, right, bottom] at the recorded session resolution.",
                 },
             },
             "required": ["campaign"],
+            "if": {"required": ["finding"]},
+            "then": {
+                "not": {"anyOf": [{"required": [key]} for key in ("session", "from", "to")]},
+                "description": "Choose a finding or a session range (session, from, to).",
+            },
+            "else": {"required": ["session", "from", "to"]},
         },
     },
     {
@@ -157,16 +187,22 @@ TOOLS = [
         "description": "Update persistent campaign notebook: phase, discovered controls, explored areas, leads, or notes.",
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
-                "campaign": {"type": "string"},
+                "campaign": _TEXT,
                 "phase": {"type": "string", "enum": list(PHASES)},
-                "discovered_controls": {"type": "object", "additionalProperties": {"type": "string"}},
-                "explored": {"type": "array", "items": {"type": "string"}},
-                "add_leads": {"type": "array", "items": {"type": "string"}},
+                "discovered_controls": {
+                    "type": "object",
+                    "propertyNames": {**_TEXT, "pattern": r"\S"},
+                    "additionalProperties": {**_TEXT, "pattern": r"\S"},
+                },
+                "explored": _TEXTS,
+                "add_leads": _TEXTS,
                 "close_lead": {
                     "type": "object",
+                    "additionalProperties": False,
                     "properties": {
-                        "id": {"type": "string"},
+                        "id": _TEXT,
                         "status": {"type": "string", "enum": ["open", "tested", "wontfix"]},
                         "note": {"type": "string"},
                     },
@@ -182,7 +218,8 @@ TOOLS = [
         "description": "Compute cross-session visual novelty, control coverage, play time, FPS, errors, and open leads.",
         "inputSchema": {
             "type": "object",
-            "properties": {"campaign": {"type": "string"}},
+            "additionalProperties": False,
+            "properties": {"campaign": _TEXT},
             "required": ["campaign"],
         },
     },
@@ -194,26 +231,8 @@ TOOLS = [
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "campaign": {"type": "string"},
-                "title": {"type": "string"},
-                "category": {"type": "string", "enum": list(FINDING_CATEGORIES)},
-                "severity": {"type": "string", "enum": list(FINDING_SEVERITIES)},
-                "status": {"type": "string", "enum": list(STATUSES)},
-                "summary": {"type": "string"},
-                "player_impact": {"type": "string"},
-                "recommendation": {"type": "string"},
-                "verification": {"type": "string"},
-                "session": {"type": "string"},
-                "frames": {"type": "array", "items": {"type": "integer"}},
-                "evidence_files": {"type": "array", "items": {"type": "string"}},
-                "repro_inputs": {"type": "array", "items": {"type": "string"}},
-                "source_ref": {"type": "string"},
-                "claim": {"type": "string", "enum": ["", *CLAIMS]},
-                "approach": {"type": "string", "description": "Dominant tactic used in three completed tries"},
-                "challenge": {"type": "string"},
-                "lines": {"type": "array", "items": {"type": "string"}},
-            },
+            "additionalProperties": False,
+            "properties": _FINDING_FIELDS,
             "required": ["campaign", "title", "category", "severity", "summary"],
         },
     },
@@ -222,27 +241,11 @@ TOOLS = [
         "description": "Update an existing finding's status (hypothesis/confirmed/dropped), severity, evidence, or fix.",
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
-                "campaign": {"type": "string"},
-                "finding_id": {"type": "string"},
-                "status": {"type": "string", "enum": list(STATUSES)},
-                "severity": {"type": "string", "enum": list(FINDING_SEVERITIES)},
-                "category": {"type": "string", "enum": list(FINDING_CATEGORIES)},
-                "title": {"type": "string"},
-                "summary": {"type": "string"},
-                "player_impact": {"type": "string"},
-                "recommendation": {"type": "string"},
-                "verification": {"type": "string"},
-                "evidence_files": {"type": "array", "items": {"type": "string"}},
-                "repro_inputs": {"type": "array", "items": {"type": "string"}},
-                "source_ref": {"type": "string"},
-                "claim": {"type": "string", "enum": ["", *CLAIMS]},
-                "approach": {"type": "string"},
-                "challenge": {"type": "string"},
-                "lines": {"type": "array", "items": {"type": "string"}},
-                "session": {"type": "string"},
-                "frames": {"type": "array", "items": {"type": "integer"}},
-                "drop_evidence": {"type": "array", "items": {"type": "string"}},
+                **_FINDING_FIELDS,
+                "finding_id": _TEXT,
+                "drop_evidence": _TEXTS,
             },
             "required": ["campaign", "finding_id"],
         },
@@ -252,8 +255,9 @@ TOOLS = [
         "description": "List campaign findings filtered by optional category, severity, or status.",
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
-                "campaign": {"type": "string"},
+                "campaign": _TEXT,
                 "category": {"type": "string", "enum": list(CATEGORIES)},
                 "severity": {"type": "string", "enum": list(SEVERITIES)},
                 "status": {"type": "string", "enum": list(STATUSES)},
@@ -266,7 +270,8 @@ TOOLS = [
         "description": "Generate summary.md and interactive offline index.html for a campaign.",
         "inputSchema": {
             "type": "object",
-            "properties": {"campaign": {"type": "string"}},
+            "additionalProperties": False,
+            "properties": {"campaign": _TEXT},
             "required": ["campaign"],
         },
     },
@@ -275,22 +280,24 @@ TOOLS = [
         "description": "Start a frozen-between-turns Couchmix session and return its opening screen inline.",
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
                 "players": PLAYERS,
                 "resolution": RESOLUTION,
                 "no_audio": {"type": "boolean"},
                 "no_virtual_clock": {"type": "boolean"},
-                "target": {"type": "string"},
-                "directory": {"type": "string"},
-                "slug": {"type": "string"},
-                "build_dir": {"type": "string"},
-                "replay_from": {"type": "string"},
-                "until": {"type": "integer"},
-                "save_from": {"type": "string"},
-                "boot": {"type": "integer"},
-                "idle_timeout": {"type": "number"},
+                "target": _TEXT,
+                "directory": _TEXT,
+                "slug": _TEXT,
+                "build_dir": _TEXT,
+                "replay_from": _TEXT,
+                "until": {"type": "integer", "minimum": 0},
+                "save_from": _TEXT,
+                "boot": {"type": "integer", "minimum": 1, "maximum": 600},
+                "idle_timeout": {"type": "number", "exclusiveMinimum": 0},
             },
             "required": ["target", "directory"],
+            "dependentRequired": {"until": ["replay_from"]},
         },
     },
     {
@@ -301,12 +308,13 @@ TOOLS = [
         ),
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
-                "session": {"type": "string"},
-                "commands": {"type": "array", "items": {"type": "string"}},
+                "session": _TEXT,
+                "commands": {**_TEXTS, "minItems": 1},
                 "note": {"type": "string"},
-                "stage": {"type": "string", "description": "Use access for prerequisite moves outside the requested test."},
-                "burst": {"type": "integer"},
+                "stage": {**_TEXT, "description": "Use access for prerequisite moves outside the requested test."},
+                "burst": {"type": "integer", "minimum": 1, "maximum": 12},
                 "each": {"type": "boolean"},
                 "stop_on_change": {
                     "type": "boolean",
@@ -327,13 +335,14 @@ TOOLS = [
         "description": "Systematically test untried or specified gamepad controls to discover mechanics or break out of a stall.",
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
                 "pad": {"type": "integer", "minimum": 1, "maximum": 4, "default": 1},
-                "session": {"type": "string"},
-                "controls": {"type": "array", "items": {"type": "string"}},
-                "stage": {"type": "string", "description": "Use access for probes outside the requested test."},
-                "hold": {"type": "integer"},
-                "rest": {"type": "integer"},
+                "session": _TEXT,
+                "controls": {**_TEXTS, "minItems": 1},
+                "stage": {**_TEXT, "description": "Use access for probes outside the requested test."},
+                "hold": {"type": "integer", "minimum": 1, "maximum": 120},
+                "rest": {"type": "integer", "minimum": 0, "maximum": 180},
                 "stop_on_change": {"type": "boolean"},
             },
             "required": ["session"],
@@ -344,7 +353,8 @@ TOOLS = [
         "description": "Check live session status, frame count, unique screens, controls tried/untried, and errors.",
         "inputSchema": {
             "type": "object",
-            "properties": {"session": {"type": "string"}},
+            "additionalProperties": False,
+            "properties": {"session": _TEXT},
             "required": ["session"],
         },
     },
@@ -356,9 +366,10 @@ TOOLS = [
         ),
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
-                "session": {"type": "string"},
-                "boxes": {"type": "array", "items": {"type": "string"}},
+                "session": _TEXT,
+                "boxes": _TEXTS,
                 "clear": {"type": "boolean"},
             },
             "required": ["session"],
@@ -369,11 +380,12 @@ TOOLS = [
         "description": "Export a WAV between two frame numbers for direct listening. Excludes frozen time.",
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
-                "session": {"type": "string"},
-                "from": {"type": "integer"},
-                "to": {"type": "integer"},
-                "out_path": {"type": "string"},
+                "session": _TEXT,
+                "from": {"type": "integer", "minimum": 0},
+                "to": {"type": "integer", "minimum": 1},
+                "out_path": _TEXT,
             },
             "required": ["session", "from", "to"],
         },
@@ -383,12 +395,13 @@ TOOLS = [
         "description": "Lay the session's film between two frames out on one PNG, to judge motion, clipping and effects.",
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
-                "session": {"type": "string"},
-                "from": {"type": "integer"},
-                "to": {"type": "integer"},
-                "count": {"type": "integer"},
-                "out_path": {"type": "string"},
+                "session": _TEXT,
+                "from": {"type": "integer", "minimum": 0},
+                "to": {"type": "integer", "minimum": 1},
+                "count": {"type": "integer", "minimum": 2, "maximum": 24},
+                "out_path": _TEXT,
             },
             "required": ["session", "from", "to"],
         },
@@ -396,14 +409,15 @@ TOOLS = [
     {
         "name": "campaign_command",
         "description": (
-            "Run next, gate, resume, checkpoint, expand, route, end-early, goal, attempt, look, "
-            "story, review, moment, watch, difficulty, stress or impression with campaign CLI arguments. "
+            "Prefer campaign_next, campaign_resume, campaign_goal, campaign_attempt, campaign_look "
+            "and campaign_impression. Use this fallback with campaign CLI arguments for gate, "
+            "checkpoint, expand, route, end-early, story, review, moment, watch, difficulty or stress. "
             "Use difficulty CAMPAIGN run --attempt A01 --success-box L T R B for timing margin, "
             "or difficulty CAMPAIGN list or remove ID --reason TEXT. "
             "Use reel CAMPAIGN --export-mp4 PATH for a movie. Start a voting server in the CLI. "
             "Use stress CAMPAIGN add lazy|shortcut|progression with --what and --result and "
             "attempt IDs or play spans. Use stress CAMPAIGN list for gaps. Use route CAMPAIGN add "
-            "--within G02 for discoveries. Before acting, use impression CAMPAIGN expect "
+            "--within G02 for discoveries. For ambiguous decisions, use impression CAMPAIGN expect "
             "--at SESSION:FRAME --subject TEXT --expect TEXT. Reserve --fresh-eyes LABEL "
             "for a new observer with no prior context. After acting, use impression CAMPAIGN "
             "observe ID --at SESSION:FRAME --saw TEXT --clarity clear|surprising|unclear. "
@@ -412,7 +426,8 @@ TOOLS = [
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"args": {"type": "array", "items": {"type": "string"}}},
+            "additionalProperties": False,
+            "properties": {"args": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
             "required": ["args"],
         },
     },
@@ -421,7 +436,8 @@ TOOLS = [
         "description": "Cleanly stop a live Couchmix session, capture wlproxy FPS stats, save snapshot, and render report.html.",
         "inputSchema": {
             "type": "object",
-            "properties": {"session": {"type": "string"}},
+            "additionalProperties": False,
+            "properties": {"session": _TEXT},
             "required": ["session"],
         },
     },
@@ -430,12 +446,13 @@ TOOLS = [
         "description": "Build an annotated contact sheet PNG of all, novel, or selected frames from a session.",
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
-                "session": {"type": "string"},
-                "frames": {"type": "array", "items": {"type": "integer"}},
+                "session": _TEXT,
+                "frames": {**_FRAMES, "minItems": 1},
                 "novel_only": {"type": "boolean"},
-                "columns": {"type": "integer"},
-                "out_path": {"type": "string"},
+                "columns": {"type": "integer", "minimum": 1},
+                "out_path": _TEXT,
             },
             "required": ["session"],
         },
@@ -448,11 +465,12 @@ TOOLS = [
         ),
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
-                "source": {"type": "string"},
-                "box": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4},
-                "scale": {"type": "integer"},
-                "out_path": {"type": "string"},
+                "source": _TEXT,
+                "box": _BOX,
+                "scale": {"type": "integer", "minimum": 1},
+                "out_path": _TEXT,
             },
             "required": ["source", "box"],
         },
@@ -460,7 +478,16 @@ TOOLS = [
 ]
 
 
+TOOLS.extend(mcp_typed.TOOLS)
+TYPED = {tool["name"] for tool in mcp_typed.TOOLS}
+VALIDATORS = mcp_schema.validators(TOOLS)
+
+
 class _Parser(argparse.ArgumentParser):
+    def print_help(self, file=None):
+        # Keep argparse output off the JSON-RPC stream, including subparser help.
+        raise ValueError(self.format_help())
+
     def error(self, message):
         # The default exits the process, which would take the whole server down.
         raise ValueError(message)
@@ -475,7 +502,18 @@ def _campaign_arguments(words: list[str]):
     return parser.parse_args(campaign_cli.normalize_order(words))
 
 
-def dispatch_tool(name: str, args: dict) -> dict:
+def dispatch_tool(name: str, args: dict, access: Access | None = None) -> dict:
+    mcp_schema.validate(VALIDATORS, name, args)
+    access = access or Access()
+    args = args.copy()
+    options = _campaign_arguments(args["args"]) if name == "campaign_command" else None
+    access.check(name, args, options)
+    if options is not None:
+        if options.camp_cmd == "reel" and options.export_mp4 is None:
+            raise ValueError("Start the interactive reel from the CLI or use --export-mp4 here")
+        return campaign_cli.run(options)
+    if name in TYPED:
+        return mcp_typed.dispatch(name, args)
     if name == "campaign_init":
         return init_campaign(
             args["target"],
@@ -523,7 +561,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             note=args.get("note"),
         )
     if name == "campaign_coverage":
-        return compute_coverage(Path(args["campaign"]))
+        return compute_coverage(Path(args["campaign"]), persist=access.role != "reviewer")
     if name == "campaign_finding_add":
         return add_finding(
             Path(args["campaign"]),
@@ -630,11 +668,6 @@ def dispatch_tool(name: str, args: dict) -> dict:
             count=int(args.get("count", 9)),
             out_path=Path(args["out_path"]) if args.get("out_path") else None,
         )
-    if name == "campaign_command":
-        options = _campaign_arguments(args["args"])
-        if options.camp_cmd == "reel" and options.export_mp4 is None:
-            raise ValueError("Start the interactive reel from the CLI or use --export-mp4 here")
-        return campaign_cli.run(options)
     if name == "live_stop":
         return stop_session(Path(args["session"]))
     if name == "live_sheet":
@@ -658,15 +691,17 @@ def dispatch_tool(name: str, args: dict) -> dict:
     raise ValueError(f"Unknown tool {name!r}")
 
 
-def _content(name: str, payload: dict) -> list[dict]:
+def _content(name: str, payload: dict, access: Access | None = None) -> list[dict]:
     """Keep the original JSON first. The preview never replaces the recorded evidence."""
     blocks = [{"type": "text", "text": json.dumps(payload, indent=2)}]
     if name in ("live_act", "live_probe"):
         key = next((k for k in ("sheet", "strip", "screen") if payload.get(k)), None)
     elif name in ("campaign_reproduce", "campaign_branch", "campaign_snapshot", "campaign_command"):
         key = "sheet" if payload.get("sheet") else "screen"
-    elif name == "live_start":
+    elif name in ("live_start", "campaign_resume"):
         key = "screen"
+    elif name == "campaign_look":
+        key = "image"
     else:
         key = {"live_strip": "strip", "live_sheet": "sheet", "live_crop": "crop"}.get(name)
     if not key or not payload.get(key):
@@ -674,6 +709,8 @@ def _content(name: str, payload: dict) -> list[dict]:
 
     routine = key == "screen"
     try:
+        if access:
+            access.check_preview(Path(payload[key]))
         with Image.open(payload[key]) as image:
             image.thumbnail((640, 360) if routine else (2048, 2048), Image.Resampling.LANCZOS)
             data = io.BytesIO()
@@ -688,7 +725,10 @@ def _content(name: str, payload: dict) -> list[dict]:
     return blocks
 
 
-def handle_message(msg: dict) -> dict | None:
+def handle_message(msg: dict, access: Access | None = None, telemetry: Telemetry | None = None) -> dict | None:
+    access = access or Access()
+    if not isinstance(msg, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid request"}}
     method = msg.get("method")
     msg_id = msg.get("id")
     if method == "initialize":
@@ -706,31 +746,54 @@ def handle_message(msg: dict) -> dict | None:
     if method == "ping":
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
+        tools = [tool for tool in TOOLS if access.visible(tool["name"])]
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": tools}}
     if method == "tools/call":
-        params = msg.get("params") or {}
-        name = params.get("name", "")
-        arguments = params.get("arguments") or {}
+        started = time.perf_counter()
+        error = None
+        name = ""
         try:
-            payload = dispatch_tool(name, arguments)
+            params = msg.get("params")
+            if not isinstance(params, dict):
+                raise TypeError("tools/call params must be an object")
+            name = params.get("name", "")
+            arguments = params.get("arguments", {})
+            if telemetry and name == "campaign_init" and access.visible(name):
+                mcp_schema.validate(VALIDATORS, name, arguments)
+                # Don't create even an error log inside a valid init destination.
+                if telemetry.path.is_relative_to(Path(arguments["directory"]).resolve()):
+                    telemetry = None
+                    raise ValueError("Telemetry log must be outside the campaign directory")
+            payload = dispatch_tool(name, arguments, access)
             return {
                 "jsonrpc": "2.0",
                 "id": msg_id,
                 "result": {
-                    "content": _content(name, payload),
+                    "content": _content(name, payload, access),
                     "isError": False,
                 },
             }
         except Exception as exc:  # noqa: BLE001
             # One bad call must not take the server down.
+            error = str(exc)
             return {
                 "jsonrpc": "2.0",
                 "id": msg_id,
                 "result": {
-                    "content": [{"type": "text", "text": json.dumps({"ok": False, "error": str(exc)})}],
+                    "content": [{"type": "text", "text": json.dumps({"ok": False, "error": error})}],
                     "isError": True,
                 },
             }
+        finally:
+            if telemetry:
+                try:
+                    telemetry.record(
+                        role=access.role or "interactive", tool=name if isinstance(name, str) else "",
+                        duration_ms=round((time.perf_counter() - started) * 1000, 3), error=error,
+                    )
+                except (ValueError, OSError) as exc:
+                    # The tool may already have committed a mutation. Avoid inviting a retry.
+                    print(f"MCP telemetry failed: {exc}", file=sys.stderr)
     if msg_id is None:
         return None
     return {
@@ -740,7 +803,14 @@ def handle_message(msg: dict) -> dict | None:
     }
 
 
-def main():
+def main(campaign: Path | None = None, role: str | None = None, telemetry_log: Path | None = None):
+    with closing(Access(campaign, role)) as access:
+        log = telemetry_log or os.environ.get("PLAYTEST_TELEMETRY_LOG")
+        telemetry = Telemetry(Path(log), access.campaign) if log else None
+        _serve(access, telemetry)
+
+
+def _serve(access, telemetry):
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
@@ -754,7 +824,7 @@ def main():
                 "error": {"code": -32700, "message": f"Parse error: {exc}"},
             }
         else:
-            reply = handle_message(msg)
+            reply = handle_message(msg, access, telemetry)
         if reply is not None:
             sys.stdout.write(json.dumps(reply) + "\n")
             sys.stdout.flush()

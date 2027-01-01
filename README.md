@@ -41,6 +41,18 @@ When available, Playtester records each game's audio in isolation and keeps film
 
 Connect your agent to `./playtest mcp` over stdio. The `live_act` tool returns the next picture with its JSON. Familiar moves can use a fast vision model or lower effort. Use high effort and the original evidence for recovery and critique.
 
+For a dedicated player, initialize the campaign first and pin the server to it.
+
+```bash
+./playtest mcp --campaign "$PWD/runs/trial" --role blind-player --telemetry-log "$PWD/runs/trial-calls.jsonl"
+```
+
+Start with `campaign_next` for the briefing and completion gate, then `campaign_resume` to play. Record meaningful predictions with `campaign_impression`, tries with `campaign_attempt`, progress with `campaign_goal` and visual or listening notes with `campaign_look`. The remaining campaign actions are available through `campaign_command` subject to the same permissions.
+
+Use `blind-player` for first impressions, `player` for critique and `reviewer` for independent inspection and verdicts. Neither player role can submit reviews. Human voting and importing answers always require the CLI or voting UI. These permissions apply to this MCP server only. For a blind run, also withhold shell access, source files and other unrestricted tools from the agent.
+
+Optional telemetry records call times, role, tool name and full errors. Use `--telemetry-log` or `PLAYTEST_TELEMETRY_LOG` with a private path outside all campaigns. Error messages can include submitted text and paths.
+
 ```bash
 ./playtest live act <session> ls-right:72 ls-up:45 --stage play --stop-on-change --stop-on-stall
 ```
@@ -134,7 +146,7 @@ Open the printed `summary.md`, `report.html`, or `index.html` directly. All view
 | `playtest campaign ...` | Goals, tries, findings, second-agent review, script reading and clips for one long playtest. Writes `summary.md` and `index.html`. |
 | `playtest live audio SESSION --from A --to B --out CLIP.wav` | Export a [listening clip](skills/couchmix-playtest/references/live-tools.md#audio-clips) between two recorded frames, excluding time frozen between inputs. |
 | `playtest live start\|act\|probe\|watch\|strip\|status\|stop\|sheet\|crop` | Persistent interactive Couchmix game daemon frozen between turns: supports `--burst N` motion strips, systematic control probing, `--replay-from ... --until N` state branching, `--save-from` save carry-over, novel contact sheets, and zoomed crops. |
-| `playtest mcp` | Zero-dependency stdio JSON-RPC 2.0 MCP server exposing `campaign_*` and `live_*` tools to any MCP client. |
+| `playtest mcp` | Stdio JSON-RPC 2.0 MCP server with validated `campaign_*` and `live_*` tools, optional campaign pinning and role restrictions. |
 | `playtest list` | Scans `--games-root` (default `~/Code`) for `couchmix.json` manifests and reports each game’s slug, package kind (`native`/`web`), players, and entry point. |
 | `playtest run TARGET ... --mode discover` | Default. Cold-start AI playtest from the opening screen using only the `couchmix.json` title/description, standard Couchmix P1 gamepad layout, and screenshots. |
 | `playtest run TARGET ... --mode idle` | Launches the game and keeps P1 neutral for `--steps` seconds to reveal splash screens, attract loops, or passive behavior. |

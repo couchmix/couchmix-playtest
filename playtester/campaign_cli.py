@@ -327,6 +327,7 @@ def add_parsers(subs):
     p.add_argument("campaign", type=Path)
     acts = p.add_subparsers(dest="action", required=True)
     acts.add_parser("packet", help="Write what the reviewer needs")
+    acts.add_parser("list", help="Read verdicts and items still awaiting review")
     a = acts.add_parser("submit", help="Record one verdict")
     a.add_argument("item", help="A finding or goal, such as F01 or G03")
     a.add_argument("--reviewer", required=True)
@@ -546,6 +547,10 @@ def run(args) -> dict:
             reason=args.reason,
         )
     if command == "review":
+        if action == "list":
+            state.need_current(camp)
+            return {"ok": True, "reviews": state.load(camp, "reviews", []),
+                    "pending": [r["id"] for r in verdicts.waiting(camp)]}
         if action == "packet":
             return verdicts.packet(camp)
         return verdicts.submit(
