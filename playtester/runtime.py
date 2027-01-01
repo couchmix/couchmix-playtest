@@ -29,7 +29,7 @@ from PIL import Image, ImageStat
 
 from . import roster
 from .film import Filmer
-from .game import FPS, HEIGHT, WIDTH, Game, Step
+from .game import FPS, HEIGHT, WIDTH, Game, Step, parse_resolution
 from .proxy import CONSOLE, RUNTIME, Proxy, awaiting_read
 
 WEB_RUNTIME_CACHE = Path.home() / ".cache/couchmix/runtimes/web"
@@ -229,8 +229,10 @@ class CouchmixRuntime:
         players: tuple[str, ...] | None = None,
         save_seed: Path | None = None,
         save_export: Path | None = None,
+        resolution: tuple[int, int] = (WIDTH, HEIGHT),
     ):
         self.game = game
+        self.width, self.height = parse_resolution(resolution)
         self.directory = directory
         self.work = work
         self.proxy = proxy
@@ -324,7 +326,10 @@ class CouchmixRuntime:
             raise TimeoutError("Timed out waiting for headless labwc Wayland socket")
         self.wl_env = {**env, "WAYLAND_DISPLAY": "wayland-0"}
         subprocess.run(
-            ["wlr-randr", "--output", "HEADLESS-1", "--custom-mode", f"{WIDTH}x{HEIGHT}@60Hz"],
+            [
+                "wlr-randr", "--output", "HEADLESS-1", "--custom-mode",
+                f"{self.width}x{self.height}@60Hz",
+            ],
             env=self.wl_env,
             check=True,
             capture_output=True,
@@ -479,6 +484,11 @@ class CouchmixRuntime:
 
         self.notify = self.jail.proxy.take_notification()
         self._wait_for_map(timeout=60.0)
+        self._focus_game()
+        self.proxy.wait_for_client(timeout=3.0)
+        self.proxy.check_axes()
+
+    def _focus_game(self):
         if shutil.which("wlrctl"):
             subprocess.run(
                 ["wlrctl", "toplevel", "focus", "app_id:couchmix-game"],
@@ -487,13 +497,11 @@ class CouchmixRuntime:
                 capture_output=True,
             )
             subprocess.run(
-                ["wlrctl", "pointer", "move", str(WIDTH // 2), str(HEIGHT // 2)],
+                ["wlrctl", "pointer", "move", str(self.width // 2), str(self.height // 2)],
                 env=self.wl_env,
                 check=False,
                 capture_output=True,
             )
-        self.proxy.wait_for_client(timeout=3.0)
-        self.proxy.check_axes()
 
     def _wait_for_map(self, timeout: float):
         deadline = time.monotonic() + timeout
@@ -548,8 +556,8 @@ class CouchmixRuntime:
             raise RuntimeError(f"Screen capture failed: {detail}")
         with Image.open(BytesIO(result.stdout)) as img:
             rgb = img.convert("RGB")
-            if rgb.size != (WIDTH, HEIGHT):
-                rgb = rgb.resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+            if rgb.size != (self.width, self.height):
+                rgb = rgb.resize((self.width, self.height), Image.Resampling.LANCZOS)
             return rgb
 
     @staticmethod
@@ -851,6 +859,7 @@ def launch(
     players: tuple[str, ...] | None = None,
     save_seed: Path | None = None,
     save_export: Path | None = None,
+    resolution: tuple[int, int] = (WIDTH, HEIGHT),
 ):
     with (
         tempfile.TemporaryDirectory(prefix="couchmix-playtest-") as tmp,
@@ -872,6 +881,7 @@ def launch(
             players=players,
             save_seed=save_seed,
             save_export=save_export,
+            resolution=resolution,
         )
         stack.callback(renderer.close)
         renderer.start()

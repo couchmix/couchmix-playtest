@@ -165,10 +165,8 @@ def crop_image(
     left, top, right, bottom = box
     with Image.open(source) as img:
         w, h = img.size
-        left = max(0, min(w - 1, left))
-        top = max(0, min(h - 1, top))
-        right = max(left + 1, min(w, right))
-        bottom = max(top + 1, min(h, bottom))
+        if not (0 <= left < right <= w and 0 <= top < bottom <= h):
+            raise ValueError(f"Crop box must be inside the {w}x{h} source image. Check the frame size")
         cropped = img.convert("RGB").crop((left, top, right, bottom))
         if scale > 1:
             cropped = cropped.resize(

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import live, resume, roster, runtime, state
+from .game import parse_resolution
 from .session import write_json
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
@@ -180,10 +181,12 @@ def capture(directory: Path, name: str, session: str, note: str) -> dict:
     return {"ok": True, "snapshot": info, "screen": str(path / "screen.jpg")}
 
 
-def branch(directory: Path, name: str, *, count: int = 1, players=None) -> dict:
+def branch(directory: Path, name: str, *, count: int = 1, players=None, resolution=None) -> dict:
     """Start independent sessions in parallel. A failed launch stops its siblings."""
     if type(count) is not int or count < 1:
         raise ValueError("Choose a positive integer for the number of branches")
+    if resolution is not None:
+        parse_resolution(resolution)
     with resume.session_lock(directory) as camp:
         seed = resolve(camp, name)
         campaign = state.load(camp, "campaign", {})
@@ -194,7 +197,14 @@ def branch(directory: Path, name: str, *, count: int = 1, players=None) -> dict:
         try:
             with ThreadPoolExecutor() as pool:
                 for path in destinations:
-                    jobs[path] = pool.submit(resume.start, campaign["game"], path, seed, players=players)
+                    jobs[path] = pool.submit(
+                        resume.start,
+                        campaign["game"],
+                        path,
+                        seed,
+                        players=players,
+                        resolution=resolution,
+                    )
                 started = [job.result() for job in jobs.values()]
         except BaseException as exc:
             # The pool has settled. A sibling can finish booting after the first failure.

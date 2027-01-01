@@ -19,7 +19,7 @@ from PIL import Image, ImageChops, ImageStat
 from . import roster
 from .batching import replay_groups, stream
 from .controls import PAD_PROTOCOL
-from .game import FPS, HEIGHT, WIDTH, Game, Step
+from .game import FPS, HEIGHT, WIDTH, Game, Step, parse_resolution
 from .player import decide
 from .proxy import fingerprint
 from .runtime import launch
@@ -163,6 +163,7 @@ def run(
         raise ValueError("Guided mode requires --controls (use discover mode for zero-config play)")
     rng = random.Random(seed)
     tokens = roster.parse(None, game)
+    resolution = (WIDTH, HEIGHT)
     launch_options = {}
     provenance = {}
     if mode == "replay":
@@ -170,6 +171,10 @@ def run(
             raise ValueError("Replay tick rate must match this runtime")
         game = replace(game, boot=replay["game"]["boot"])
         actions = replay_actions(replay, game)
+        if game.device == "gamepad":
+            resolution = parse_resolution((replay.get("runtime") or {}).get("resolution"))
+            if resolution != (WIDTH, HEIGHT):
+                launch_options["resolution"] = resolution
         tokens = roster.parse(roster.selector(roster.signature(replay)), game)
         if tokens != roster.parse(None, game):
             launch_options["players"] = tokens
@@ -213,7 +218,7 @@ def run(
             "capture": "grim",
             "sandbox": "bwrap+seccomp+wlproxy",
             "kind": game.kind,
-            "resolution": [WIDTH, HEIGHT],
+            "resolution": list(resolution),
             "audio": {"captured": False, "driver": "dummy"},
         },
         "frames": [],

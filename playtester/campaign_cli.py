@@ -25,6 +25,7 @@ COMMANDS = {
     "next", "resume", "expand", "checkpoint", "route", "gate", "end-early", "goal", "attempt", "look", "story", "review", "moment",
 }  # fmt: skip
 AT = "Where it shows, as session:frame (repeatable)"
+RESOLUTION_CHOICES = ("540p", "1080p")
 
 
 def _pairs(items, *, kinds=False) -> dict[str, str]:
@@ -45,6 +46,11 @@ def add_parsers(subs):
     p.add_argument("campaign", type=Path)
     choice = p.add_mutually_exclusive_group()
     p.add_argument("--players", help="1–4 or a roster. Use --save-from or --fresh to change players")
+    p.add_argument(
+        "--resolution",
+        choices=RESOLUTION_CHOICES,
+        help="Launch at this resolution or attach to a matching session. New sessions default to 540p.",
+    )
     choice.add_argument("--save-from", help="Name of a stopped session in this campaign")
     choice.add_argument("--fresh", action="store_true", help="Start a separate fresh run")
 
@@ -59,6 +65,11 @@ def add_parsers(subs):
     p.add_argument("name", help="Snapshot name")
     p.add_argument("--count", type=int, default=1, help="Number of parallel sessions")
     p.add_argument("--players", help="Override the snapshot roster with 1–4 or e.g. p2,guest")
+    p.add_argument(
+        "--resolution",
+        choices=RESOLUTION_CHOICES,
+        help="Branch at 540p (default) or 1080p for inspection.",
+    )
 
     p = subs.add_parser("reproduce", help="Replay a finding or range from its original save")
     p.add_argument("campaign", type=Path)
@@ -78,7 +89,7 @@ def add_parsers(subs):
         type=int,
         nargs=4,
         metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"),
-        help="Compare just this part of the outcome screen",
+        help="Compare this part of the outcome in pixels at the recorded session resolution.",
     )
 
     p = subs.add_parser("checkpoint", help="Prefer this save and its descendants over detours")
@@ -246,11 +257,19 @@ def run(args) -> dict:
     if command == "next":
         return briefing.next_step(camp)
     if command == "resume":
-        return resume.resume(camp, save_from=args.save_from, fresh=args.fresh, players=args.players)
+        return resume.resume(
+            camp,
+            save_from=args.save_from,
+            fresh=args.fresh,
+            players=args.players,
+            resolution=args.resolution,
+        )
     if command == "snapshot":
         return snapshot(camp, args.name, args.session, args.note)
     if command == "branch":
-        return snapshots.branch(camp, args.name, count=args.count, players=args.players)
+        return snapshots.branch(
+            camp, args.name, count=args.count, players=args.players, resolution=args.resolution
+        )
     if command == "reproduce":
         return reproduce.reproduce(
             camp, args.finding, session=args.session, start=args.start, end=args.end,

@@ -16,7 +16,7 @@ from .analysis import aggregate, analyze, condition, inspect_first, opening_cycl
 from .anchors import cue_responses, resolve, rule_id
 from .batching import sample_label
 from .comparison import QUESTIONS, check_summary, vote_summary
-from .game import PROFILES, Step
+from .game import HEIGHT, PROFILES, WIDTH, Step, parse_resolution
 from .review import DIMENSIONS, digest, load_trace, undelivered
 from .session import write_json
 
@@ -222,6 +222,9 @@ def input_evidence(summary, trace=None):
     if runtime.get("backend") == "couchmix":
         kind = runtime.get("kind", "game")
         extra = f" · {runtime['web_runtime']}" if runtime.get("web_runtime") else ""
+        width, height = parse_resolution(runtime.get("resolution"))
+        if (width, height) != (WIDTH, HEIGHT):
+            extra += f" · {width}×{height}"
         pads = ", ".join(f"P{pad}" for pad in summary.get("pads", [1]))
         note = (
             f'<p class="muted">Universal Couchmix runtime ({escape(kind)}{escape(extra)}) · '

@@ -19,6 +19,7 @@ from . import (
     verdicts,
 )
 from .campaign import STOPPED, compute_coverage
+from .game import parse_resolution
 from .live import status_session
 
 
@@ -96,6 +97,7 @@ def next_step(directory: Path) -> dict:
             "session": str(folder),
             "running": running,
             "players": list(roster.signature(trace)),
+            "resolution": list(parse_resolution((trace.get("runtime") or {}).get("resolution"))),
             "pads_live": trace.get("controller", {}).get("pads_live"),
             "snapshot": trace.get("snapshot"),
             "frame": frame["id"] if frame else None,
@@ -195,7 +197,12 @@ def next_step(directory: Path) -> dict:
             {k: s[k] for k in ("name", "note", "session", "frame", "parent", "players") if k in s} for s in library[-8:]
         ],
         "running_sessions": [
-            {"session": name, "snapshot": trace.get("snapshot"), "players": list(roster.signature(trace))}
+            {
+                "session": name,
+                "snapshot": trace.get("snapshot"),
+                "players": list(roster.signature(trace)),
+                "resolution": list(parse_resolution((trace.get("runtime") or {}).get("resolution"))),
+            }
             for name, trace in everything
             if name in running_names
         ],

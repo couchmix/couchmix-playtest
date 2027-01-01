@@ -11,7 +11,7 @@ from PIL import Image
 from . import live, roster, snapshots, state
 from .batching import sample_label
 from .film import FILM_FPS, changed_fraction
-from .game import FPS, HEIGHT, WIDTH, Step, archive_path
+from .game import FPS, Step, archive_path, parse_resolution
 from .review import load_trace
 from .session import write_json
 from .visuals import SAME_SCREEN_HAMMING, dhash, hamming, make_contact_sheet
@@ -127,11 +127,36 @@ def _play(run, trace, end):
     return None
 
 
+def _validate_box(folder, trace, cited, box):
+    width, height = parse_resolution((trace.get("runtime") or {}).get("resolution"))
+    if box is None:
+        return
+    if (
+        not isinstance(box, (list, tuple))
+        or len(box) != 4
+        or any(type(n) is not int for n in box)
+        or not 0 <= box[0] < box[2] <= width
+        or not 0 <= box[1] < box[3] <= height
+    ):
+        raise ValueError(f"Give a screen box as left top right bottom inside {width}x{height}")
+    # Pillow pads crops outside the actual image with black, which could make
+    # two bad crops appear identical. Film samples are never compared pixelwise.
+    for n in cited:
+        frame = trace["frames"][n]
+        if not frame.get("sample"):
+            with Image.open(folder / frame["file"]) as screen:
+                if screen.size != (width, height):
+                    raise ValueError(
+                        f"Frame {n} is {screen.width}x{screen.height}, "
+                        f"but the session recorded {width}x{height}"
+                    )
+
+
 def _screen(before, after, box=None):
     with Image.open(before) as a, Image.open(after) as b:
         left, right = a.convert("RGB"), b.convert("RGB")
     if left.size != right.size:
-        return {"match": False, "reason": "Screen sizes differ"}
+        return {"match": None, "reason": "Screen sizes differ"}
     if box:
         left, right = left.crop(box), right.crop(box)
     distance = hamming(dhash(left), dhash(right))
@@ -311,14 +336,8 @@ def reproduce(
 ) -> dict:
     """Replay only this session. The requested range is the observation window, not a seek."""
     directory = directory.resolve()
-    if box is not None and (
-        len(box) != 4
-        or any(type(n) is not int for n in box)
-        or not 0 <= box[0] < box[2] <= WIDTH
-        or not 0 <= box[1] < box[3] <= HEIGHT
-    ):
-        raise ValueError("Give a screen box as left top right bottom inside 960x540")
     folder, trace, start, end, cited = _source(directory, finding, session, start, end)
+    _validate_box(folder, trace, cited, box)
     game = trace["game"]
     seed = snapshots.resolve(directory, snapshot) if snapshot is not None else None
     if not target and not build_dir and not game.get("archive"):
@@ -368,6 +387,7 @@ def reproduce(
         "from": start,
         "to": end,
         "tail_seconds": round(trace["frames"][end]["ticks"] / FPS, 2),
+        "resolution": list(parse_resolution((trace.get("runtime") or {}).get("resolution"))),
         "players": list(roster.signature(trace)),
         "snapshot": replay.get("snapshot"),
         "save_from": replay.get("save_from"),

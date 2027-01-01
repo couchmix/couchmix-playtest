@@ -45,7 +45,7 @@ class Watch:
     only: str | None = None
 
     @classmethod
-    def parse(cls, spec: str) -> Watch:
+    def parse(cls, spec: str, *, size: tuple[int, int] = (WIDTH, HEIGHT)) -> Watch:
         """Read name=left,top,right,bottom[@threshold][:darker|:brighter]."""
         usage = f"Use name=left,top,right,bottom[@threshold][:darker], got {spec!r}"
         name, sep, rest = spec.partition("=")
@@ -61,8 +61,9 @@ class Watch:
         if not sep or not name.strip() or len(box) != 4:
             raise ValueError(usage)
         left, top, right, bottom = box
-        if not (0 <= left < right <= WIDTH and 0 <= top < bottom <= HEIGHT):
-            raise ValueError(f"Watch box {box} must lie inside {WIDTH}x{HEIGHT}")
+        width, height = size
+        if not (0 <= left < right <= width and 0 <= top < bottom <= height):
+            raise ValueError(f"Watch box {box} must lie inside {width}x{height}")
         if not 0 < threshold <= 1:
             raise ValueError("Watch threshold is a fraction of the box between 0 and 1")
         return cls(name.strip(), box, threshold, only or None)

@@ -11,7 +11,7 @@ from textwrap import indent
 
 from . import attempts, scope, state
 from .batching import sample_label
-from .campaign import session_inputs
+from .campaign import inspection_resolution, session_inputs
 from .game import FPS, ROOT
 from .live import REPLAYED, live_ticks
 
@@ -98,6 +98,8 @@ def _facts(sessions: dict) -> list[str]:
         if trace.get("save_from") and Path(trace["save_from"]).name != trace.get("snapshot"):
             text += f", continues the save from {Path(trace['save_from']).name}"
         details = session_inputs(trace, live)
+        if size := inspection_resolution(details):
+            text += f", display {size}"
         fps = details["active_fps"]
         rate = f"{fps:g} active FPS" if fps is not None else "active FPS unavailable"
         if details["roster_requested_only"]:

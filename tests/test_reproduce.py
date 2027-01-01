@@ -162,6 +162,75 @@ def test_crop_detects_an_outcome_hidden_by_a_similar_screen(recorded, replay, mo
     assert info["result"] == "mixed"
 
 
+@pytest.mark.parametrize("change", ["same", "altered", "smaller"])
+def test_hd_reproduction_uses_source_pixels_and_restores_hd_watches(
+    recorded, replay, monkeypatch, change
+):
+    camp, folder, trace = recorded
+    box = [1860, 1000, 1920, 1080]
+    trace["runtime"] = {"resolution": [1920, 1080]}
+    for frame in trace["frames"]:
+        if not frame.get("sample"):
+            Image.new("RGB", (1920, 1080), "blue").save(folder / frame["file"])
+        if watch := frame.get("watch_config"):
+            watch["watches"][0]["box"] = box
+    write_json(folder / "trace.json", trace)
+
+    def stop(run):
+        path = run / "screens/004.jpg"
+        if change == "altered":
+            image = Image.new("RGB", (1920, 1080), "blue")
+            image.paste("red", box)
+            image.save(path)
+        elif change == "smaller":
+            Image.new("RGB", (960, 540), "blue").save(path)
+
+    monkeypatch.setattr(live, "stop_session", stop)
+    result = reproduce.reproduce(camp, "F01", box=box)
+    assert replay[0][2]["replay_from"] == folder
+    assert replay[2][1] == ["hp=1860,1000,1920,1080@0.2:darker"]
+    assert result["resolution"] == [1920, 1080]
+    assert result["visual"]["box"] == box
+    assert (
+        result["visual"]["status"]
+        == {
+            "same": "matched",
+            "altered": "different",
+            "smaller": "inconclusive",
+        }[change]
+    )
+
+
+def test_box_is_checked_before_reserving_or_launching_a_replay(recorded, replay):
+    camp, folder, trace = recorded
+    box = [1200, 720, 1920, 1080]
+    with pytest.raises(ValueError, match="inside 960x540"):
+        reproduce.reproduce(camp, "F01", box=box)  # Legacy trace, no runtime size.
+    trace["runtime"] = {"resolution": [1920, 1080]}
+    write_json(folder / "trace.json", trace)
+    for bad in ([1200, 720, 1921, 1080], [0, 0, 960, 1081], [False, 0, 10, 10], [1, 2]):
+        with pytest.raises(ValueError, match="inside 1920x1080"):
+            reproduce.reproduce(camp, "F01", box=bad)
+    # A trace claiming HD with 540p originals cannot match a crop of padded black.
+    with pytest.raises(ValueError, match="Frame 3 is 960x540"):
+        reproduce.reproduce(camp, "F01", box=box)
+    trace["runtime"] = {"resolution": [1920, 540]}
+    write_json(folder / "trace.json", trace)
+    with pytest.raises(ValueError, match="resolution"):
+        reproduce.reproduce(camp, "F01")
+    assert not replay and not (camp / "reproductions").exists()
+
+
+def test_hd_box_cannot_confirm_a_downscaled_film_sample(recorded, replay):
+    camp, folder, trace = recorded
+    trace["runtime"] = {"resolution": [1920, 1080]}
+    Image.new("RGB", (1920, 1080)).save(folder / "screens/000.jpg")
+    write_json(folder / "trace.json", trace)
+    result = reproduce.reproduce(camp, session="visit", start=0, end=1, box=[960, 540, 1920, 1080])
+    assert result["visual"]["status"] == "inconclusive"
+    assert "Approximate timing" in result["visual"]["frames"][0]["reason"]
+
+
 def test_mcp_and_cli_reject_ambiguous_or_missing_sources(recorded, replay):
     camp, folder, trace = recorded
     names = {t["name"] for t in TOOLS}

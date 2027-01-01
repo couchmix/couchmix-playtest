@@ -8,6 +8,7 @@ from itertools import count
 from pathlib import Path
 
 from . import live, roster, runtime, state
+from .game import parse_resolution
 
 
 def has_save(directory: Path, name: str) -> bool:
@@ -82,6 +83,7 @@ def plan(
     save_from: str | None = None,
     fresh: bool = False,
     players: int | str | None = None,
+    resolution=None,
 ) -> dict:
     """Use the same choice in the campaign briefing and at the point of launch."""
     if fresh and save_from is not None:
@@ -105,6 +107,7 @@ def plan(
     pin = (state.load(directory, "notebook", {}).get("checkpoint") or {}).get("session")
     main = roster.signature(traces[pin]) if pin in traces else roster.default(campaign)
     requested = roster.parse(players, campaign["game"]) if players is not None else main
+    size = parse_resolution(resolution) if resolution is not None else None
     active = [name for name in newest if name in running]
     if active:
         if fresh or save_from is not None:
@@ -119,6 +122,18 @@ def plan(
                 raise ValueError(reason)
             return {"action": "choose", "session": None, "running": active, "reason": reason}
         active = matching
+        if size is not None:
+            matching = [
+                name
+                for name in active
+                if parse_resolution((traces[name].get("runtime") or {}).get("resolution")) == size
+            ]
+            if not matching:
+                raise ValueError(
+                    f"No running session for these players at resolution {size[0]}x{size[1]}. "
+                    f"Use live stop on {', '.join(active)} before changing resolution."
+                )
+            active = matching
         if len(active) > 1:
             on_line = [name for name in active if _on_line(root, traces, name, pin)]
             if len(on_line) != 1:
@@ -202,7 +217,9 @@ def reserve(root: Path) -> Path:
         return destination
 
 
-def start(game: dict, destination: Path, save_from: Path | None, *, players=None) -> dict:
+def start(
+    game: dict, destination: Path, save_from: Path | None, *, players=None, resolution=None
+) -> dict:
     """Use the same build and isolated save handling for resumes and named branches."""
     return live.start_session(
         game.get("archive") or game["repo"],
@@ -211,6 +228,7 @@ def start(game: dict, destination: Path, save_from: Path | None, *, players=None
         build_dir=None if game.get("archive") else Path(game["app_root"]),
         save_from=save_from,
         **({"players": players} if players is not None else {}),
+        **({"resolution": resolution} if resolution is not None else {}),
     )
 
 
@@ -226,7 +244,14 @@ def session_lock(directory: Path):
         yield folder
 
 
-def resume(directory: Path, *, save_from: str | None = None, fresh: bool = False, players=None) -> dict:
+def resume(
+    directory: Path,
+    *,
+    save_from: str | None = None,
+    fresh: bool = False,
+    players=None,
+    resolution=None,
+) -> dict:
     """Reattach without sending input, or reserve and launch one new session."""
     with session_lock(directory) as folder:
         with state.locked(folder):
@@ -237,17 +262,41 @@ def resume(directory: Path, *, save_from: str | None = None, fresh: bool = False
                 raise ValueError("Expected sessions inside this campaign")
             sessions = state.sessions(folder)
             running = _running(root, sessions, game["slug"])
-            choice = plan(folder, sessions, list(running), save_from=save_from, fresh=fresh, players=players)
+            choice = plan(
+                folder,
+                sessions,
+                list(running),
+                save_from=save_from,
+                fresh=fresh,
+                players=players,
+                resolution=resolution,
+            )
             if choice["action"] == "choose":
                 raise ValueError(choice["reason"])
             name = choice["session"]
 
         if choice["action"] == "attach":
             result = running[name]
+            if (
+                resolution is not None
+                and "resolution" in result
+                and (parse_resolution(result["resolution"]) != parse_resolution(resolution))
+            ):
+                raise ValueError(f"The running resolution doesn't match the recording for {name}")
         else:
-            if not name and players is None and roster.default(campaign) != roster.parse(None, game):
+            if (
+                not name
+                and players is None
+                and roster.default(campaign) != roster.parse(None, game)
+            ):
                 players = roster.selector(roster.default(campaign))
-            result = start(game, reserve(root), root / name if name else None, players=players)
+            result = start(
+                game,
+                reserve(root),
+                root / name if name else None,
+                players=players,
+                resolution=resolution,
+            )
         if campaign.get("phase") == "stopped-early":
             _clear_stop(folder, campaign.get("stopped"))
         return {**result, "resume": choice}

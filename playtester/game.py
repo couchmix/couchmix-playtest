@@ -17,6 +17,12 @@ from .controls import CONTROLS, State, control
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = ROOT / "profiles"  # Optional rules dir; not required for universal playtesting.
 WIDTH, HEIGHT = 960, 540
+RESOLUTIONS = {
+    "540p": (WIDTH, HEIGHT),
+    "960x540": (WIDTH, HEIGHT),
+    "1080p": (1920, 1080),
+    "1920x1080": (1920, 1080),
+}
 FPS = 60
 DEFAULT_BOOT = 90
 DEFAULT_QUESTION = (
@@ -41,6 +47,23 @@ LABELS = {
     "shift": "Shift",
     **{c: c.upper() for c in string.ascii_lowercase + string.digits},
 }
+
+
+def parse_resolution(value: str | tuple[int, int] | list[int] | None = None) -> tuple[int, int]:
+    """Accept a preset or a recorded pixel size. Older sessions were always 540p."""
+    if value is None:
+        return WIDTH, HEIGHT
+    if isinstance(value, str):
+        if size := RESOLUTIONS.get(value.lower().strip()):
+            return size
+    elif (
+        isinstance(value, (list, tuple))
+        and len(value) == 2
+        and all(type(n) is int for n in value)
+        and tuple(value) in RESOLUTIONS.values()
+    ):
+        return value[0], value[1]
+    raise ValueError("Choose resolution 540p (960x540) or 1080p (1920x1080)")
 
 
 @dataclass(frozen=True, init=False)

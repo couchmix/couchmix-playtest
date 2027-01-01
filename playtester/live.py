@@ -30,7 +30,7 @@ from .batching import replay_groups, sample_label, stream
 from .controls import AXES, BUTTONS, PAD_PROTOCOL
 from .film import FILM_FPS, Watch, finish
 from .film import strip as film_strip
-from .game import FPS, HEIGHT, ROOT, WIDTH, Game, Step, load_game
+from .game import FPS, ROOT, Game, Step, load_game, parse_resolution
 from .report import render
 from .runtime import launch, validate_save_tree
 from .session import _extract_runtime_errors, replay_actions, source_id, visual_change, write_json
@@ -327,12 +327,15 @@ def _serve(config_path: Path):
     )
 
     tokens = tuple(cfg["players"])
+    resolution = cfg.get("resolution")
     replay_from = Path(cfg["replay_from"]).resolve() if cfg.get("replay_from") else None
     until = cfg.get("until")
     save_seed = Path(cfg["save_seed"]) if cfg.get("save_seed") else None
     branch_actions: list[Step] = []
     if replay_from:
         base_trace = json.loads((replay_from / "trace.json").read_text())
+        if resolution is None:
+            resolution = (base_trace.get("runtime") or {}).get("resolution")
         if base_trace["ticks_per_second"] != FPS:
             raise ValueError("Branch replay tick rate must match this runtime")
         game = replace(game, boot=base_trace["game"]["boot"])
@@ -344,6 +347,7 @@ def _serve(config_path: Path):
         else:
             branch_actions = all_actions
 
+    size = parse_resolution(resolution)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "screens").mkdir(exist_ok=True)
     (directory / "clips").mkdir(exist_ok=True)
@@ -369,7 +373,7 @@ def _serve(config_path: Path):
             "capture": "grim",
             "sandbox": "bwrap+seccomp+wlproxy",
             "kind": game.kind,
-            "resolution": [WIDTH, HEIGHT],
+            "resolution": list(size),
             "audio": {"captured": False, "driver": "dummy"},
         },
         "controller": roster.controller(tokens),
@@ -407,10 +411,11 @@ def _serve(config_path: Path):
     signal.signal(signal.SIGTERM, handle_sig)
     signal.signal(signal.SIGINT, handle_sig)
 
-    def pad_status():
+    def session_status():
         controller = trace["controller"]
         return {
             "players": list(tokens),
+            "resolution": list(size),
             **{k: controller[k] for k in ("pads_live", "stalled_drops") if k in controller},
         }
 
@@ -426,7 +431,7 @@ def _serve(config_path: Path):
             "frame_id": rows[-1]["id"] if rows else -1,
             "screen": str(directory / rows[-1]["file"]) if rows else None,
             **{k: trace[k] for k in ("save_from", "snapshot") if k in trace},
-            **pad_status(),
+            **session_status(),
             **extra,
         }
         write_json(meta_path, payload)
@@ -625,6 +630,7 @@ def _serve(config_path: Path):
             game,
             directory,
             players=tokens,
+            resolution=size,
             save_seed=save_seed,
             save_export=directory / "save-snapshot",
         ) as renderer:
@@ -852,9 +858,10 @@ def _serve(config_path: Path):
                             )
                         elif cmd == "watch":
                             watches = renderer.film.watches
+                            parsed = [Watch.parse(s, size=size) for s in req.get("specs") or []]
                             if req.get("clear"):
                                 watches.clear()
-                            for item in [Watch.parse(s) for s in req.get("specs") or []]:
+                            for item in parsed:
                                 watches[item.name] = item
                             renderer.film.forget()
                             trace["watches"] = [w.serializable() for w in watches.values()]
@@ -873,7 +880,7 @@ def _serve(config_path: Path):
                     except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
                         resp = {"ok": False, "error": str(exc) or type(exc).__name__}
                     if resp.get("ok") and cmd in ("status", "act", "probe"):
-                        resp.update(pad_status())
+                        resp.update(session_status())
                     last_activity = time.monotonic()
                     with contextlib.suppress(OSError):
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
@@ -959,12 +966,14 @@ def start_session(
     until: int | None = None,
     save_from: Path | None = None,
     players: int | str | None = None,
+    resolution: str | tuple[int, int] | list[int] | None = None,
     idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
 ) -> dict:
     """Launch a persistent frozen-between-turns Couchmix live session daemon."""
     directory = directory.resolve()
     if (directory / "trace.json").exists():
         raise ValueError(f"Session directory already contains a recording: {directory}")
+    size = parse_resolution(resolution)
     # Validate target (and optionally run build) synchronously so failures surface cleanly.
     game = load_game(
         target,
@@ -981,6 +990,8 @@ def start_session(
     extra_time = 0
     if replay_from:
         replay = json.loads((replay_from / "trace.json").read_text())
+        if resolution is None:
+            size = parse_resolution((replay.get("runtime") or {}).get("resolution"))
         inherited = roster.signature(replay)
         if players is not None and tokens != inherited:
             raise ValueError("Replay must use the same players in the same order")
@@ -1001,6 +1012,7 @@ def start_session(
     cfg = {
         "target": str(game.archive or game.repo),
         "players": list(tokens),
+        "resolution": list(size),
         "directory": str(directory),
         "socket": str(sock_path),
         "slug": game.slug,
@@ -1044,6 +1056,7 @@ def start_session(
                     "game": meta["game"],
                     "title": meta["title"],
                     "kind": meta["kind"],
+                    "resolution": meta.get("resolution", list(size)),
                     "frame_id": meta["frame_id"],
                     "screen": meta["screen"],
                     "dhash": meta.get("dhash"),
@@ -1142,9 +1155,10 @@ def probe_session(
 
 def watch_session(directory: Path, specs: list[str] | None = None, *, clear: bool = False) -> dict:
     """Mark screen boxes (usually health or lives) whose change should end an action early."""
-    for spec in specs or ():
-        Watch.parse(spec)
     meta = _read_meta(directory)
+    size = parse_resolution(meta.get("resolution"))
+    for spec in specs or ():
+        Watch.parse(spec, size=size)
     sock = Path(meta["socket"])
     if not sock.exists():
         raise RuntimeError(f"Live session at {directory} is not running")
@@ -1159,7 +1173,10 @@ def status_session(directory: Path) -> dict:
     sock = Path(meta["socket"])
     if sock.exists() and _pid_alive(meta.get("pid")):
         try:
-            return _send_rpc(sock, {"cmd": "status"}, timeout=15.0)
+            result = _send_rpc(sock, {"cmd": "status"}, timeout=15.0)
+            if result.get("ok") and "resolution" not in result:
+                result["resolution"] = list(parse_resolution(meta.get("resolution")))
+            return result
         except OSError:
             pass
     return {
@@ -1169,6 +1186,7 @@ def status_session(directory: Path) -> dict:
         "game": meta.get("game"),
         "title": meta.get("title"),
         "state": meta.get("state", "stopped"),
+        "resolution": list(parse_resolution(meta.get("resolution"))),
         **{k: meta[k] for k in ("save_from", "snapshot", "players", "pads_live", "stalled_drops") if k in meta},
         "frame_id": meta.get("frame_id"),
         "screen": meta.get("screen"),

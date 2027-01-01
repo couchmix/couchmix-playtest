@@ -12,7 +12,7 @@ from PIL import Image
 from . import goals as goal_book
 from . import impressions, roster, state
 from . import scope as scopes
-from .game import FPS, load_game
+from .game import FPS, HEIGHT, WIDTH, load_game, parse_resolution
 from .live import PRIMARY_CONTROLS, REPLAYED, _controls_by_pad
 from .session import source_id, write_json
 from .state import transaction
@@ -272,7 +272,8 @@ def session_inputs(trace: dict, played: list[dict]) -> dict:
     controller = trace.get("controller") or {}
     players = roster.signature(trace)
     controls = _controls_by_pad(played)
-    fs = (trace.get("runtime") or {}).get("frame_summary") or {}
+    runtime = trace.get("runtime") or {}
+    fs = runtime.get("frame_summary") or {}
     fps = None
     if fs.get("active_frames") and fs.get("active_ms"):
         fps = round(1000 * fs["active_frames"] / fs["active_ms"], 1)
@@ -286,7 +287,16 @@ def session_inputs(trace: dict, played: list[dict]) -> dict:
             str(p): sorted(controls.get(str(p), ())) for p in range(1, len(players) + 1)
         },
         "active_fps": fps,
+        "resolution": list(parse_resolution(runtime.get("resolution"))),
     }
+
+
+def inspection_resolution(session: dict) -> str | None:
+    """Highlight non-default display sizes without changing older reports."""
+    width, height = session.get("resolution") or (WIDTH, HEIGHT)
+    if (width, height) != (WIDTH, HEIGHT):
+        return f"{width}×{height}"
+    return None
 
 
 @transaction

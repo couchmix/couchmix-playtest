@@ -49,6 +49,12 @@ PLAYERS = {
     "oneOf": [{"type": "integer", "minimum": 1, "maximum": 4}, {"type": "string"}],
 }
 
+RESOLUTION = {
+    "type": "string",
+    "enum": list(campaign_cli.RESOLUTION_CHOICES),
+    "description": "Use 540p (default) or 1080p for close inspection. Replays inherit the source resolution.",
+}
+
 TOOLS = [
     {
         "name": "campaign_init",
@@ -103,6 +109,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "players": PLAYERS,
+                "resolution": RESOLUTION,
                 "campaign": {"type": "string"},
                 "name": {"type": "string"},
                 "count": {"type": "integer", "minimum": 1, "default": 1},
@@ -134,7 +141,7 @@ TOOLS = [
                     "items": {"type": "integer"},
                     "minItems": 4,
                     "maxItems": 4,
-                    "description": "Optional outcome crop [left, top, right, bottom]",
+                    "description": "Outcome crop [left, top, right, bottom] at the recorded session resolution.",
                 },
             },
             "required": ["campaign"],
@@ -263,6 +270,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "players": PLAYERS,
+                "resolution": RESOLUTION,
                 "target": {"type": "string"},
                 "directory": {"type": "string"},
                 "slug": {"type": "string"},
@@ -333,7 +341,10 @@ TOOLS = [
     },
     {
         "name": "live_watch",
-        "description": "Mark HUD boxes (name=left,top,right,bottom) such as health. An action ends early when one changes.",
+        "description": (
+            "Mark HUD boxes (name=left,top,right,bottom) in pixels at the session resolution. "
+            "An action ends early when a box changes."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -368,7 +379,8 @@ TOOLS = [
             "--at SESSION:FRAME --subject TEXT --expect TEXT. Reserve --fresh-eyes LABEL "
             "for a new observer with no prior context. After acting, use impression "
             "observe CAMPAIGN ID --at SESSION:FRAME --saw TEXT --clarity clear|surprising|unclear. "
-            "Use impression list CAMPAIGN to check pending predictions."
+            "Use impression list CAMPAIGN to check pending predictions. To resume at a specific "
+            "resolution, use resume CAMPAIGN --resolution 540p or 1080p."
         ),
         "inputSchema": {
             "type": "object",
@@ -402,7 +414,10 @@ TOOLS = [
     },
     {
         "name": "live_crop",
-        "description": "Crop and upscale a region [left, top, right, bottom] of a screenshot for close-up inspection.",
+        "description": (
+            "Crop [left, top, right, bottom] in source pixels. Exact screenshots use the session "
+            "resolution. Film samples use 540p. Ignore preview scaling."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -449,7 +464,13 @@ def dispatch_tool(name: str, args: dict) -> dict:
             Path(args["campaign"]).resolve(), args.get("name"), args.get("session"), args.get("note")
         )
     if name == "campaign_branch":
-        return snapshots.branch(Path(args["campaign"]), args["name"], count=args.get("count", 1), players=args.get("players"))
+        return snapshots.branch(
+            Path(args["campaign"]),
+            args["name"],
+            count=args.get("count", 1),
+            players=args.get("players"),
+            resolution=args.get("resolution"),
+        )
     if name == "campaign_reproduce":
         return reproduce.reproduce(
             Path(args["campaign"]), args.get("finding"), session=args.get("session"),
@@ -527,6 +548,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             slug=args.get("slug"),
             build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
             players=args.get("players"),
+            resolution=args.get("resolution"),
             replay_from=Path(args["replay_from"]) if args.get("replay_from") else None,
             until=args.get("until"),
             save_from=Path(args["save_from"]) if args.get("save_from") else None,

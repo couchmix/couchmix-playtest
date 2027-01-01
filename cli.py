@@ -215,6 +215,11 @@ def parser():
     ls.add_argument("--replay-from", type=Path, help="Replay a session from its original starting save")
     ls.add_argument("--until", type=int, help="Replay frames 1..N from --replay-from before taking over live")
     ls.add_argument("--players", help="1–4 or profiles in pad order, e.g. p1,guest")
+    ls.add_argument(
+        "--resolution",
+        choices=campaign_cli.RESOLUTION_CHOICES,
+        help="Use 540p (default) or 1080p for inspection. Replays inherit the source resolution.",
+    )
     ls.add_argument("--save-from", type=Path, help="Load a session or snapshot directory, overriding any inherited seed")
     ls.add_argument("--boot", type=int, help="Optional post-map settle time in 60 Hz ticks")
     ls.add_argument("--brief", help="Optional session brief")
@@ -252,7 +257,11 @@ def parser():
         "watch", help="End an action early when a HUD box changes, such as health"
     )
     lw.add_argument("session", type=Path)
-    lw.add_argument("boxes", nargs="*", help="name=left,top,right,bottom[@changed fraction]")
+    lw.add_argument(
+        "boxes",
+        nargs="*",
+        help="name=left,top,right,bottom[@changed fraction] in pixels at the session resolution",
+    )
     lw.add_argument("--clear", action="store_true", help="Remove the current boxes first")
 
     lsp = live_subs.add_parser("strip", help="Lay film between two frames out on one PNG")
@@ -271,7 +280,14 @@ def parser():
 
     lcr = live_subs.add_parser("crop", help="Crop and upscale a screenshot region for close-up QA")
     lcr.add_argument("source", type=Path)
-    lcr.add_argument("box", type=int, nargs=4, metavar=("X", "Y", "RIGHT", "BOTTOM"))
+    lcr.add_argument(
+        "box",
+        type=int,
+        nargs=4,
+        metavar="COORD",
+        help="Left, top, right, bottom in source pixels. Exact screenshots use the session "
+        "resolution. Film samples use 540p.",
+    )
     lcr.add_argument("--scale", type=int, default=2)
     lcr.add_argument("--out", type=Path)
 
@@ -675,6 +691,7 @@ def run_live_cmd(args):
             until=args.until,
             save_from=args.save_from,
             players=args.players,
+            resolution=args.resolution,
             idle_timeout=args.idle_timeout,
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))

@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import attempts, briefing, craft, moments, snapshots, state, story, verdicts
-from .campaign import SEVERITY_RANK, STOPPED
+from .campaign import SEVERITY_RANK, STOPPED, inspection_resolution
 
 STYLE = """
 .banner{padding:14px 18px;border-radius:12px;margin:16px 0;background:#fff4e5;border:1px solid #f0c48a}
@@ -327,6 +327,17 @@ def _bookmarks(g):
         priority = {"unclear": 0, "surprising": 0, "clear": 2}
         rows = sorted(g["impressions"], key=lambda row: priority.get(row.get("clarity"), 1))
         yield "First impressions", [_impression(row) for row in rows]
+    inspections = []
+    for session in g["coverage"]["sessions"]:
+        if size := inspection_resolution(session):
+            label = f"{session['name']} · {size}"
+            players = f"{session['players']}P"
+            if session["roster_requested_only"]:
+                players += " requested only"
+            detail = f"{players} · {session['state']}"
+            inspections.append((label, detail, [("Trace", f"{session['path']}/trace.json")]))
+    if inspections:
+        yield "Inspection sessions", inspections
     multiplayer = [s for s in g["coverage"]["sessions"] if s.get("players", 1) > 1]
     if multiplayer:
         items = []
