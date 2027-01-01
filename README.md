@@ -41,6 +41,20 @@ An independent reviewer checks the evidence and sets severity. See [how campaign
 
 When available, Playtester records each game's audio in isolation and keeps film and moment clips in sync with play. Reports separate [signal measurements and listening notes](docs/persistent-campaigns.md#audio). If nobody can listen, the report says so.
 
+### Run unattended
+
+Use `campaign autopilot` with a playable build and a fresh output directory. It accepts the same scope and player selectors as `campaign init`. Omit selectors for the whole game.
+
+```bash
+./playtest campaign autopilot <game> --out runs/first --levels 1,4,5 --dry-run
+./playtest campaign autopilot <game> --out runs/first --levels 1,4,5
+./playtest campaign autopilot <game> --out runs/first --resume --max-wall-minutes 240
+```
+
+The default uses signed-in Claude for play, critique and independent review in separate processes. An optional `agy` viewer checks exported clips after a timing test. Use `--skip-watch` to omit that step. These stages send prompts and game evidence to the configured providers and can use paid quota.
+
+Plan for up to six blind play sessions of 20 minutes each within a 120-minute total budget. Adjust `--max-slices`, `--slice-minutes` and `--max-wall-minutes` together to leave time for critique and review. Completion follows the existing campaign gate. Check `summary.md` and `index.html` for unfinished work. Keep the private sibling directory (here `runs/first.autopilot`) to resume. It holds logs and checkpoints and may contain game images.
+
 ### Play in fewer turns
 
 Connect your agent to `./playtest mcp` over stdio. The `live_act` tool returns the next picture with its JSON. Familiar moves can use a fast vision model or lower effort. Use high effort and the original evidence for recovery and critique.

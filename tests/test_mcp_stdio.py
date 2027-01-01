@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -90,6 +91,46 @@ def test_stdio_uses_telemetry_environment_variable(camp, tmp_path, monkeypatch):
     assert process.returncode == 0, process.stderr
     row = json.loads(log.read_text())
     assert row["tool"] == "campaign_next" and not row["ok"] and "campaign" in row["error"]
+
+
+def test_actor_countdown_is_ephemeral_and_optional(camp, monkeypatch):
+    call = {"name": "campaign_next", "arguments": {"campaign": str(camp)}}
+
+    def payload():
+        result = json.loads(serve(camp, [call]).stdout)["result"]
+        return json.loads(result["content"][0]["text"])
+
+    monkeypatch.setenv("PLAYTEST_SLICE_DEADLINE", str(time.monotonic() + 60))
+    assert 0 < payload()["slice_seconds_left"] <= 60
+    monkeypatch.setenv("PLAYTEST_SLICE_DEADLINE", "bad")
+    assert "slice_seconds_left" not in payload()
+    monkeypatch.delenv("PLAYTEST_SLICE_DEADLINE")
+    assert "slice_seconds_left" not in payload()
+    assert all("slice_seconds_left" not in p.read_text() for p in camp.glob("*.json"))
+
+
+def test_timing_batches_cannot_outlive_a_slice(camp, monkeypatch):
+    args = [
+        "difficulty",
+        str(camp),
+        "run",
+        "--attempt",
+        "A01",
+        "--success-box",
+        "1",
+        "2",
+        "10",
+        "10",
+    ]
+    call = {"name": "campaign_command", "arguments": {"args": args}}
+    monkeypatch.setenv("PLAYTEST_SLICE_DEADLINE", str(time.monotonic() + 60))
+    result = json.loads(serve(camp, [call]).stdout)["result"]
+    assert (
+        result["isError"]
+        and "Run difficulty measurements separately" in result["content"][0]["text"]
+    )
+    args[2:] = ["list"]
+    assert not json.loads(serve(camp, [call]).stdout)["result"]["isError"]
 
 
 def test_stdio_rejects_local_telemetry_at_startup_without_writing(camp, monkeypatch):

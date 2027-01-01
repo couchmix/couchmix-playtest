@@ -65,7 +65,7 @@ def vision_args(p):
     )
 
 
-def location(p):
+def location(p, *, build=True):
     p.add_argument(
         "--games-root",
         type=Path,
@@ -75,11 +75,36 @@ def location(p):
     p.add_argument("--game", help="Select one game slug in a multi-game couchmix.json")
     p.add_argument("--dir", dest="build_dir", type=Path, help="Subdirectory holding the built game")
     p.add_argument("--repo", type=Path, help="Explicit game directory or archive override")
+    if not build:
+        p.set_defaults(build=False)
+        return
     p.add_argument(
         "--build",
         action="store_true",
         help="Run the game's couchmix-dev.json / package.json build command before playing",
     )
+
+
+def campaign_options(ci, *, unattended=False):
+    ci.add_argument("target", metavar="game", nargs="?", help="Couchmix game directory, .tar.gz archive, or slug")
+    ci.add_argument("--out", type=Path, required=unattended, help="Campaign directory" if unattended else "Campaign directory (default: runs/campaigns/<slug>-<ts>)")
+    ci.add_argument("--goal", help="Extra context for the player. Use a selector to limit scope.")
+    ci.add_argument("--players", help="Default count or roster for campaign resume, e.g. p2,guest")
+    ci.add_argument("--scope", choices=scope.SCOPES, help="Full by default. Selectors imply targeted.")
+    ci.add_argument(
+        "--level", "--levels", dest="levels", nargs="+", action="extend",
+        help="Quoted names or IDs, e.g. 1 4 5 or 1,4,5. Put the game first for named lists.",
+    )
+    ci.add_argument("--room", dest="rooms", action="append", help="Room name or number (repeatable)")
+    ci.add_argument("--mission", dest="missions", action="append", help="Mission name or number (repeatable)")
+    ci.add_argument("--focus", action="append", help="Any specific test, e.g. 'Buy and equip a shield' (repeatable)")
+    ci.add_argument(
+        "--target", dest="targets", action="append", metavar="BOUNDARY",
+        help="Discover and cover everything in a boundary, e.g. 'Every boss' (repeatable)",
+    )
+    ci.add_argument("--count", type=int, help="Play this many distinct units, starting from the first")
+    ci.add_argument("--unit", help="Singular unit for --count, e.g. room or race (default level)")
+    location(ci, build=not unattended)
 
 
 def analysis_options(p):
@@ -338,25 +363,12 @@ def parser():
     camp_subs = camp_p.add_subparsers(dest="camp_cmd", required=True)
 
     ci = camp_subs.add_parser("init", help="Initialize a new campaign workspace for any Couchmix game")
-    ci.add_argument("target", metavar="game", nargs="?", help="Couchmix game directory, .tar.gz archive, or slug")
-    ci.add_argument("--out", type=Path, help="Campaign directory (default: runs/campaigns/<slug>-<ts>)")
-    ci.add_argument("--goal", help="Extra context for the player. Use a selector to limit scope.")
-    ci.add_argument("--players", help="Default count or roster for campaign resume, e.g. p2,guest")
-    ci.add_argument("--scope", choices=scope.SCOPES, help="Full by default. Selectors imply targeted.")
-    ci.add_argument(
-        "--level", "--levels", dest="levels", nargs="+", action="extend",
-        help="Quoted names or IDs, e.g. 1 4 5 or 1,4,5. Put the game first for named lists.",
-    )
-    ci.add_argument("--room", dest="rooms", action="append", help="Room name or number (repeatable)")
-    ci.add_argument("--mission", dest="missions", action="append", help="Mission name or number (repeatable)")
-    ci.add_argument("--focus", action="append", help="Any specific test, e.g. 'Buy and equip a shield' (repeatable)")
-    ci.add_argument(
-        "--target", dest="targets", action="append", metavar="BOUNDARY",
-        help="Discover and cover everything in a boundary, e.g. 'Every boss' (repeatable)",
-    )
-    ci.add_argument("--count", type=int, help="Play this many distinct units, starting from the first")
-    ci.add_argument("--unit", help="Singular unit for --count, e.g. room or race (default level)")
-    location(ci)
+    campaign_options(ci)
+    from playtester import autopilot
+
+    auto = camp_subs.add_parser("autopilot", help="Run or resume a bounded, unattended campaign")
+    campaign_options(auto, unattended=True)
+    autopilot.options(auto)
 
     cn = camp_subs.add_parser("note", help="Update campaign notebook (phase, discovered controls, explored areas, leads)")
     cn.add_argument("campaign", type=Path)
@@ -863,11 +875,13 @@ def run_campaign_cmd(args):
         from playtester.calibration import summarize
 
         print(json.dumps(summarize(args.campaigns), indent=2, ensure_ascii=False))
-    elif cmd == "init":
+    elif cmd in ("init", "autopilot"):
+        if args.repo and args.target is None:
+            args.target = args.repo
         # A trailing positional game immediately after --levels is consumed by nargs="+".
         if args.target is None:
             if len(args.levels or []) < 2:
-                raise ValueError("Specify a game with campaign init <game> [--levels ...]")
+                raise ValueError(f"Specify a game with campaign {cmd} <game> [--levels ...]")
             args.target = args.levels.pop()
         levels = []
         for name in args.levels or []:
@@ -885,24 +899,29 @@ def run_campaign_cmd(args):
             out_dir = (
                 ROOT / "runs/campaigns" / f"{g.slug}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
             )
-        res = init_campaign(
-            target,
-            out_dir,
-            goal=args.goal,
-            scope=args.scope,
-            players=args.players,
-            levels=levels,
-            rooms=args.rooms,
-            missions=args.missions,
-            focus=args.focus,
-            targets=args.targets,
-            count=args.count,
-            unit=args.unit,
-            games_root=args.games_root,
-            slug=args.game,
-            build_dir=args.build_dir,
-            build=build_now,
-        )
+        kwargs = {
+            "goal": args.goal,
+            "scope": args.scope,
+            "players": args.players,
+            "levels": levels or None,
+            "rooms": args.rooms,
+            "missions": args.missions,
+            "focus": args.focus,
+            "targets": args.targets,
+            "count": args.count,
+            "unit": args.unit,
+            "games_root": args.games_root,
+            "slug": args.game,
+            "build_dir": args.build_dir,
+            "build": build_now,
+        }
+        if cmd == "autopilot":
+            from playtester import autopilot
+
+            res = autopilot.run(args, target, out_dir, **kwargs)
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0 if res.get("dry_run") or res["done"] else 1
+        res = init_campaign(target, out_dir, **kwargs)
         print(json.dumps(res, indent=2, ensure_ascii=False))
     elif cmd == "note":
         discovered = {}

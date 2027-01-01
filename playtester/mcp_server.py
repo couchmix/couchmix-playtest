@@ -9,7 +9,7 @@ import json
 import os
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 from PIL import Image
@@ -556,6 +556,13 @@ def dispatch_tool(name: str, args: dict, access: Access | None = None) -> dict:
     options = _campaign_arguments(args["args"]) if name == "campaign_command" else None
     access.check(name, args, options)
     if options is not None:
+        if (
+            options.camp_cmd == "difficulty" and options.action == "run"
+            and access.role and os.getenv("PLAYTEST_SLICE_DEADLINE")
+        ):
+            # Parallel timing replays must finish their worker teardown. They
+            # cannot safely be killed at a model slice boundary.
+            raise ValueError("Run difficulty measurements separately after unattended play")
         if options.camp_cmd == "reel" and options.export_mp4 is None:
             raise ValueError("Start the interactive reel from the CLI or use --export-mp4 here")
         return campaign_cli.run(options)
@@ -824,6 +831,13 @@ def handle_message(msg: dict, access: Access | None = None, telemetry: Telemetry
                     telemetry = None
                     raise ValueError("Telemetry log must be outside the campaign directory")
             payload = dispatch_tool(name, arguments, access)
+            # A confined actor has no shell clock. Keep the countdown out of
+            # stored campaign evidence and ordinary interactive tool replies.
+            deadline = os.getenv("PLAYTEST_SLICE_DEADLINE")
+            if deadline and access.role and isinstance(payload, dict):
+                with suppress(ValueError, OverflowError):
+                    left = max(0, int(float(deadline) - time.monotonic()))
+                    payload = {**payload, "slice_seconds_left": left}
             return {
                 "jsonrpc": "2.0",
                 "id": msg_id,

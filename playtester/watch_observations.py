@@ -105,7 +105,8 @@ def _nearby(session, frames, first, last, findings, moments):
     return ids
 
 
-def _ground(item, clips, traces, findings, moments):
+def validate_observation(item, clips):
+    """Check field names, timing, and available modalities before using a viewer response."""
     if not isinstance(item, dict) or item.keys() != _FIELDS:
         raise ValueError("Give exactly clip, start_s, end_s, kind, confidence and summary")
     name, kind = item["clip"], item["kind"]
@@ -123,6 +124,14 @@ def _ground(item, clips, traces, findings, moments):
     duration = (limit - offset) / FPS
     if any(type(t) not in (float, int) for t in (start, end)) or not 0 <= start < end <= duration:
         raise ValueError(f"For {name} use 0 <= start_s < end_s <= {duration:g}")
+
+
+def _ground(item, clips, traces, findings, moments):
+    validate_observation(item, clips)
+    name = item["clip"]
+    clip = clips[name]
+    kind, start, end = item["kind"], item["start_s"], item["end_s"]
+    offset, limit = clip["start_tick"], clip["end_tick"]
     # Round out to the ticks touched, allowing for float error at exact tick boundaries.
     start_tick, end_tick = round(start * FPS, 9), round(end * FPS, 9)
     first = min(limit - 1, offset + math.floor(start_tick))
@@ -249,6 +258,16 @@ def save_watch(directory, data, *, stage=None, target=None):
 
 
 @state.transaction
+def skip_prepared(directory: Path, pass_id: str):
+    """Retire a discarded export unless its submission already committed."""
+    data = state.load(directory, "watch", {})
+    watch = state.pick(data.get("passes", []), pass_id, "watch pass")
+    if watch["status"] == "prepared":
+        watch["status"] = "skipped"
+        save_watch(directory, data)
+
+
+@state.transaction
 def submit(directory: Path, pass_id: str, *, watcher, relation, observations) -> dict:
     """Accept one complete JSON array from an independent watcher."""
     state.need_current(directory)
@@ -260,6 +279,8 @@ def submit(directory: Path, pass_id: str, *, watcher, relation, observations) ->
         raise ValueError("Submit a JSON array of observations")
     data = state.load(directory, "watch", {})
     watch = state.pick(data.get("passes", []), pass_id, "watch pass")
+    if watch["status"] == "skipped":
+        raise ValueError(f"Watch pass {pass_id} was skipped. Prepare a new watch")
     if watch["status"] != "prepared":
         raise ValueError(f"Watch pass {pass_id} has already been submitted")
     folder, clips, frames = _timeline(directory, watch)

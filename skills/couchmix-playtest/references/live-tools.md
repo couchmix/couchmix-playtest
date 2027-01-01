@@ -97,6 +97,17 @@ Finding categories are `graphics`, `ui`, `dialogue`, `mission`, `balance`, `feel
 
 Screens are numbered with at least three digits (`007.jpg`, `1000.jpg`), so sort them by number.
 
+## Unattended campaigns
+
+`campaign autopilot` runs only from the CLI. Start it from outside the game with a playable target and `--out <new-camp>`. Add any scope selectors above. Use `--dry-run` to check the plan before running providers. It makes no model calls.
+
+- The player starts blind. The driver checks play and impressions after each slice, stops that campaign's live sessions and hands off the notebook. A cold watcher receives only numbered film clips and a rubric. The driver discloses a failed calibration and skips the film pass. Watch leads can trigger one follow-up before critique.
+- Critique opens only when the ordinary campaign rules permit. A separate reviewer checks evidence through a pinned MCP server. Unfinished goals, missing evidence or an unclear verdict can trigger one repair and another review. Human votes stay outside this workflow.
+- Run difficulty measurements separately after unattended play so a slice timeout cannot interrupt a batch of replays.
+- Use `--player-runner` and `--reviewer-runner` with `claude`, `agy` or `cmd`. The watcher accepts `agy`, `cmd` or `none`. Set model names with `--player-model`, `--reviewer-model` or `--watcher-model`. Each process starts fresh. The default runners require a local login and send evidence to the configured providers.
+- For a trusted wrapper, set the matching `--player-cmd`, `--reviewer-cmd` or `--watcher-cmd` to a quoted command using absolute paths. The driver splits arguments without a shell and sends the prompt on stdin. An actor gets a temporary `PLAYTEST_MCP_CONFIG` path. The viewer works in its private directory and writes `observations.json`. Wrappers run with your account's access. They must enforce their own tool restrictions.
+- Keep `--state-dir` private, outside games and campaign directories. By default it is `<camp>.autopilot`. It stores `autopilot.json`, tool telemetry and stage logs. Resume an interrupted stage with the original target and output plus `--resume`. Omit selectors or repeat the original request. The driver remembers runner choices and budgets. Supply trusted wrapper commands again. Increase limits to extend the remaining budget. A partial report returns exit status 1. After the final review, use `campaign next` to continue any remaining work manually.
+
 ## First impressions
 
 Choose a meaningful uncertainty, such as whether a price button opens details or spends currency immediately. Predict from the last exact screen of a running session **before the next input**. Try the interaction using the cues the game gave you. Resolve the returned ID once, citing a later live frame with its own picture. Complete this sequence before trying a wider `live probe`. Skip routine prompts.

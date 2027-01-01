@@ -62,7 +62,7 @@ def _observation(row: dict) -> Bookmark:
 
 
 def bookmarks(directory: Path) -> list[Bookmark]:
-    """Keep prepared exports distinct from submitted passes, even with zero observations."""
+    """Distinguish pending and skipped exports from submissions with zero observations."""
     ledger = state.load(directory, "watch", {})
     groups = defaultdict(list)
     for row in ledger.get("observations", []):
@@ -80,6 +80,8 @@ def bookmarks(directory: Path) -> list[Bookmark]:
             count = sum(row["status"] == "open" for row in rows)
             detail = f"{entry['watcher']} ({entry['relation']}) · {detail}"
             detail += f" · {len(rows)} observation{'s' if len(rows) != 1 else ''}, {count} open"
+        elif entry["status"] == "skipped":
+            detail += " · Film review incomplete. No submission received."
         else:
             detail += " · Awaiting submission"
         if entry.get("skipped"):
