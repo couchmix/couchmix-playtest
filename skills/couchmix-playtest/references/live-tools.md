@@ -88,6 +88,23 @@ Finding categories are `graphics`, `ui`, `dialogue`, `mission`, `balance`, `feel
 
 Screens are numbered with at least three digits (`007.jpg`, `1000.jpg`), so sort them by number.
 
+## Named saves and reproduction
+
+```bash
+./playtest campaign snapshot <camp> dock --session session-01 --note "Before boarding the boat"
+./playtest campaign snapshot <camp>                     # list names, notes, screens and parents
+./playtest campaign branch <camp> dock [--count 2]       # defaults to one live session
+./playtest campaign reproduce <camp> F01 [--target /path/to/updated.tar.gz]
+./playtest campaign reproduce <camp> --session session-02 --from 6 --to 12 [--box 40 15 110 40]
+```
+
+- Save inside the game first. A snapshot **stops** the chosen session to flush the game's files. It stores the last screen and private copies of `/save` and any `/shared` data. Use a new name starting with a letter or digit, up to 80 characters using letters, digits, hyphens, underscores and dots. Existing names stay intact. Verify the restored progress in the game.
+- Branches boot in parallel when requested. Each entry in `branches` gives its own `session` and `screen`. The inline preview is for the first branch. Inspect the others before choosing moves. Use `live act` and `live stop` on each path. Pin a stopped session with `campaign checkpoint` to make it the preferred continuation.
+- For balance trials, record the variants on the same challenge with `attempt add --variant character=NAME`. Declare `--from-start` only for a complete live try with evidence of the start. A partial try from a snapshot stays assisted.
+- Reproduction accepts a finding with recorded frames or a session range. Pick the nearest meaningful save **before recording** the issue. The player must rebuild the state from the session's initial save. For frames 6–12, inputs 1–6 set up the check and 7–12 are tested. A whole session recorded from cold boot still needs its original prefix. Use `--snapshot NAME` to deliberately override the initial save. Never substitute the final save of a session for its starting state.
+- Supply `--target` for a repository or updated cart with the same game slug, or `--dir` for a different unpacked build. Inspect `sheet` and `diagnostics`. A screen match, watch event, and runtime error are separate observations. Check the full-size pictures when the affected area is small. For a divergent starting screen or interrupted replay, correct the route before evaluating a fix. Legacy sessions may lack per-move errors or watch settings.
+- MCP equivalents are `campaign_snapshot` with `campaign` alone to list, or with `name`, `session` and `note` to capture, `campaign_branch` with `campaign`, `name` and optional `count`, and `campaign_reproduce` with `campaign` plus `finding` or `session`, `from` and `to`. Optional reproduction arguments are `snapshot`, `target`, `build_dir` and `box`.
+
 ## Prefer inline MCP images for live play
 
 Use the `couchmix-playtest` stdio server (`/home/criccomini/Code/couchmix-playtest/playtest mcp`). Pass absolute paths. For `campaign_init`, singular `target` identifies the game. Omit selectors for Full. Targeted accepts arrays of strings in `levels`, `rooms`, `missions`, `focus` and `targets`, plus an integer `count` with optional singular `unit`. Explicit `scope` values are `full` and `targeted`.
@@ -119,7 +136,7 @@ Example `live_act` arguments for a known safe corridor
 # Start a fresh live session inside a campaign (game stays frozen between calls!)
 ./playtest live start <target> --campaign <camp> --name cold-start
 
-# Branch from frame N of an earlier session (replays exact inputs 1..N, then hands over live control)
+# Replay 1..N from the original starting save. Add --save-from DIR to override it.
 ./playtest live start <target> --campaign <camp> --name branch-alt \
   --replay-from <camp>/sessions/cold-start --until 8
 

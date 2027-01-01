@@ -29,9 +29,9 @@ from .batching import replay_groups, sample_label, stream
 from .controls import AXES, BUTTONS, PAD_PROTOCOL
 from .film import FILM_FPS, Watch, finish
 from .film import strip as film_strip
-from .game import FPS, HEIGHT, ROOT, WIDTH, Step, load_game
+from .game import FPS, HEIGHT, ROOT, WIDTH, Game, Step, load_game
 from .report import render
-from .runtime import launch
+from .runtime import launch, validate_save_tree
 from .session import _extract_runtime_errors, replay_actions, source_id, visual_change, write_json
 from .visuals import (
     SAME_SCREEN_HAMMING,
@@ -242,6 +242,58 @@ def _save_burst(
     return strip_rel, saved_rel
 
 
+def resolve_seed(
+    game: Game, save_from: Path | None = None, *, replay: dict | None = None
+) -> tuple[Path | None, dict]:
+    """Return the initial save tree and provenance, never a replay's final save."""
+    inherit = save_from is None and replay is not None
+    if inherit and replay.get("save_from"):
+        save_from = Path(replay["save_from"])
+    if save_from is None:
+        if inherit and replay.get("snapshot"):
+            raise ValueError("Recording is missing its initial save. Supply --save-from explicitly")
+        return None, {}
+    if save_from.is_symlink():
+        raise ValueError(f"Refusing a linked save directory: {save_from}")
+    origin = save_from.resolve()
+    info = {"save_from": str(origin)}
+    if (origin / "snapshot.json").is_file() or (
+        origin.parent.name == "snapshots" and (origin.parent.parent / "campaign.json").is_file()
+    ):
+        from .snapshots import validate
+
+        data = validate(origin, game.slug)
+        seed = origin
+        info["snapshot"] = data["name"]
+        info["snapshot_source"] = {"session": data["session"], "frame": data["frame"]}
+    else:
+        session = (
+            origin.parent
+            if origin.name == "save-snapshot" and not (origin / "trace.json").is_file()
+            else origin
+        )
+        trace = session / "trace.json"
+        if trace.is_symlink():
+            raise ValueError("Save session metadata cannot be a link")
+        seed = origin
+        if trace.is_file() or (session / "save-snapshot").is_dir():
+            seed = session / "save-snapshot"
+        data = json.loads(trace.read_text()) if trace.is_file() else {}
+        if data.get("state") == "running" or data.get("save_export", {}).get("clean") is False:
+            raise ValueError(f"No clean save export from {session}. Stop the game cleanly first")
+        for key in ("snapshot", "snapshot_source"):
+            if key in data:
+                info[key] = data[key]
+        if not (seed / "save").is_dir() or not validate_save_tree(seed):
+            raise ValueError(f"No usable save snapshot in {origin}. Supply --save-from explicitly")
+    source = data.get("game")
+    if source and (source.get("slug") != game.slug or source.get("device", game.device) != game.device):
+        raise ValueError(f"Save at {origin} is for a different game or input device")
+    if inherit and replay.get("snapshot") and info.get("snapshot") != replay["snapshot"]:
+        raise ValueError("Recording's initial snapshot changed. Supply --save-from explicitly")
+    return seed, info
+
+
 def _serve(config_path: Path):
     cfg = json.loads(config_path.read_text())
     directory = Path(cfg["directory"]).resolve()
@@ -262,7 +314,7 @@ def _serve(config_path: Path):
 
     replay_from = Path(cfg["replay_from"]).resolve() if cfg.get("replay_from") else None
     until = cfg.get("until")
-    save_from = Path(cfg["save_from"]).resolve() if cfg.get("save_from") else None
+    save_seed = Path(cfg["save_seed"]) if cfg.get("save_seed") else None
     branch_actions: list[Step] = []
     if replay_from:
         base_trace = json.loads((replay_from / "trace.json").read_text())
@@ -277,13 +329,6 @@ def _serve(config_path: Path):
         else:
             branch_actions = all_actions
 
-    save_seed: Path | None = None
-    if save_from:
-        candidate = save_from / "save-snapshot" if (save_from / "save-snapshot").is_dir() else save_from
-        if not (candidate / "save").is_dir():
-            raise ValueError(f"No save snapshot found in {save_from}")
-        save_seed = candidate
-
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "screens").mkdir(exist_ok=True)
     (directory / "clips").mkdir(exist_ok=True)
@@ -296,6 +341,8 @@ def _serve(config_path: Path):
         "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "mode": "live",
         "model": "agent",
+        "watch_history": True,
+        "frame_errors": True,
         "seed": 0,
         "jitter": 0.0,
         "ticks_per_second": FPS,
@@ -325,8 +372,9 @@ def _serve(config_path: Path):
             "session": str(replay_from),
             "until": len(branch_actions),
         }
-    if save_seed:
-        trace["save_from"] = str(save_from)
+    for key in ("save_from", "snapshot", "snapshot_source"):
+        if key in cfg:
+            trace[key] = cfg[key]
     recording = _LiveRecording(directory, trace)
     recording.save()
 
@@ -357,6 +405,7 @@ def _serve(config_path: Path):
             "started": trace["created"],
             "frame_id": rows[-1]["id"] if rows else -1,
             "screen": str(directory / rows[-1]["file"]) if rows else None,
+            **{k: trace[k] for k in ("save_from", "snapshot") if k in trace},
             **extra,
         }
         write_json(meta_path, payload)
@@ -374,6 +423,7 @@ def _serve(config_path: Path):
         cue="",
         sample=None,
         trip=None,
+        watch_config=None,
     ) -> dict:
         nonlocal prev_thumb, prev_hash, elapsed, stuck_streak
         row_id = len(rows)
@@ -426,6 +476,10 @@ def _serve(config_path: Path):
             row["burst_files"] = burst_rel
         if sample:
             row["sample"] = sample
+        if new_errors:
+            row["new_errors"] = new_errors
+        if watch_config:
+            row["watch_config"] = watch_config
         if trip:
             row["watch_event"] = trip
         recording.append(row)
@@ -493,6 +547,18 @@ def _serve(config_path: Path):
         --each asks for a freeze per command instead. All modes retain per-command readbacks.
         """
         results = []
+        watch_config = None
+        if source == "live":
+            watches = trace.get("watches", []) if stage != "menu" else []
+            if watches or stop_on_change or stop_on_stall:
+                watch_config = {
+                    "watches": watches,
+                    "stop_on_change": stop_on_change,
+                    "stop_on_stall": stop_on_stall,
+                    "each": each,
+                    "first": len(rows),
+                    "revision": trace.get("watch_revision", 0),
+                }
         batches = ([a] for a in actions) if each else (actions,)
         try:
             for group in batches:
@@ -520,6 +586,7 @@ def _serve(config_path: Path):
                         cue=note if not results else "",
                         sample=sample,
                         trip=None if sample else renderer.film.trip,
+                        watch_config=watch_config,
                     )
                     results.append(info)
                 if results[-1]["watch_event"]:
@@ -616,6 +683,7 @@ def _serve(config_path: Path):
                                 "game": game.slug,
                                 "title": game.title,
                                 "kind": game.kind,
+                                **{k: trace[k] for k in ("save_from", "snapshot") if k in trace},
                                 "frame_id": rows[-1]["id"],
                                 "screen": str(directory / rows[-1]["file"]),
                                 "dhash": rows[-1].get("dhash"),
@@ -763,6 +831,7 @@ def _serve(config_path: Path):
                                 watches[item.name] = item
                             renderer.film.forget()
                             trace["watches"] = [w.serializable() for w in watches.values()]
+                            trace["watch_revision"] = trace.get("watch_revision", 0) + 1
                             recording.save()
                             resp = {
                                 "ok": True,
@@ -795,6 +864,8 @@ def _serve(config_path: Path):
                 sock_path.unlink()
         if renderer_ref and getattr(renderer_ref, "frame_summary", None):
             trace["runtime"]["frame_summary"] = renderer_ref.frame_summary
+        if renderer_ref and getattr(renderer_ref, "save_status", None):
+            trace["save_export"] = renderer_ref.save_status
         trace["runtime_errors"] = _extract_runtime_errors(directory / "game.log")
         write_json(directory / "trace.json", trace)
         if renderer_ref and renderer_ref.film:
@@ -817,6 +888,7 @@ def _serve(config_path: Path):
             state=trace["state"],
             frame_summary=trace["runtime"].get("frame_summary"),
             runtime_errors=trace["runtime_errors"],
+            save_export=trace.get("save_export"),
             stats=recording.stats(),
             report=str(directory / "report.html") if (directory / "report.html").is_file() else None,
         )
@@ -853,6 +925,18 @@ def start_session(
         boot=boot,
         build=build,
     )
+    replay = None
+    extra_time = 0
+    if replay_from:
+        replay = json.loads((replay_from / "trace.json").read_text())
+        rows = replay["frames"]
+        # Pin the input boundary even if another player continues the source session.
+        if until is None:
+            until = len(rows) - 1
+        if not 0 <= until < len(rows):
+            raise ValueError(f"--until must be between 0 and {len(rows) - 1}")
+        extra_time = 1.5 * rows[until]["ticks"] / FPS + 0.5 * until
+    seed, provenance = resolve_seed(game, save_from, replay=replay)
     directory.mkdir(parents=True, exist_ok=True)
     sock_path = _socket_path(directory)
     cfg_path = directory / ".live-config.json"
@@ -861,13 +945,14 @@ def start_session(
         "directory": str(directory),
         "socket": str(sock_path),
         "slug": game.slug,
-        "build_dir": str(build_dir) if build_dir else None,
+        "build_dir": str(build_dir.resolve()) if build_dir else None,
         "brief": brief,
         "controls": controls,
         "boot": boot,
         "replay_from": str(replay_from.resolve()) if replay_from else None,
         "until": until,
-        "save_from": str(save_from.resolve()) if save_from else None,
+        "save_seed": str(seed) if seed else None,
+        **provenance,
         "idle_timeout": idle_timeout,
     }
     write_json(cfg_path, cfg)
@@ -885,12 +970,7 @@ def start_session(
         )
 
     meta_path = directory / "live.json"
-    deadline = time.monotonic() + 120.0
-    if replay_from:
-        # Allow real-time play plus headroom for freezes in older recordings.
-        rows = json.loads((replay_from / "trace.json").read_text())["frames"]
-        last = rows[min(until, len(rows) - 1) if until is not None else -1]
-        deadline += 1.5 * last["ticks"] / FPS + 0.5 * last["id"]
+    deadline = time.monotonic() + 120.0 + extra_time
     while time.monotonic() < deadline:
         if meta_path.is_file():
             try:
@@ -911,6 +991,7 @@ def start_session(
                     "pad_opened": meta.get("pad_opened", False),
                     "branch_drift": meta.get("branch_drift"),
                     "branch_reference": meta.get("branch_reference"),
+                    **provenance,
                     "stats": meta.get("stats", {}),
                 }
             if meta.get("error"):
@@ -1027,10 +1108,12 @@ def status_session(directory: Path) -> dict:
         "game": meta.get("game"),
         "title": meta.get("title"),
         "state": meta.get("state", "stopped"),
+        **{k: meta[k] for k in ("save_from", "snapshot") if k in meta},
         "frame_id": meta.get("frame_id"),
         "screen": meta.get("screen"),
         "frame_summary": meta.get("frame_summary"),
         "runtime_errors": meta.get("runtime_errors", []),
+        "save_export": meta.get("save_export"),
         "stats": meta.get("stats", {}),
         "report": meta.get("report"),
     }

@@ -3,32 +3,23 @@
 from __future__ import annotations
 
 import fcntl
+from contextlib import contextmanager
 from itertools import count
 from pathlib import Path
 
-from . import live, state
+from . import live, runtime, state
 
 
 def has_save(directory: Path, name: str) -> bool:
     """A game can leave empty save folders, or keep its progress in the shared profile."""
     root = directory.resolve() / "sessions"
     snapshot = root / name / "save-snapshot"
-    if (
-        not snapshot.resolve().is_relative_to(root)
-        or snapshot.resolve() != snapshot
-        or not (snapshot / "save").is_dir()
-    ):
+    if not snapshot.is_relative_to(root) or snapshot.resolve() != snapshot:
         return False
-    found = False
-    for folder in (snapshot / "save", snapshot / "shared"):
-        # The runtime copies the whole tree and follows links. Stay inside this snapshot.
-        if folder.is_symlink():
-            return False
-        for path in folder.rglob("*"):
-            if path.is_symlink():
-                return False
-            found |= path.is_file()
-    return found
+    try:
+        return runtime.validate_save_tree(snapshot)
+    except (ValueError, OSError):
+        return False
 
 
 def _on_line(root: Path, traces: dict, name: str, checkpoint: str | None) -> bool:
@@ -37,12 +28,13 @@ def _on_line(root: Path, traces: dict, name: str, checkpoint: str | None) -> boo
     while name != checkpoint:
         if name in seen or name not in traces:
             return False
-        if traces[name].get("branched_from"):
-            # A replay is a detour. Explicitly loading its save starts a new line, but
-            # cannot connect that line to a checkpoint before the replay.
+        parent = traces[name].get("save_from")
+        named = traces[name].get("snapshot") and not (parent and Path(parent).is_relative_to(root))
+        if named or traces[name].get("branched_from"):
+            # A named branch or replay is a detour. Explicitly loading its save
+            # starts a new line, but cannot connect it to a pin before the fork.
             return checkpoint is None and bool(seen)
         seen.add(name)
-        parent = traces[name].get("save_from")
         if not parent or not Path(parent).is_relative_to(root):
             return not checkpoint
         name = Path(parent).relative_to(root).as_posix()
@@ -61,6 +53,7 @@ def _require_save(directory: Path, session: str) -> str:
         trace.get("mode") != "live"
         or trace.get("game", {}).get("slug") != slug
         or trace.get("state") == "running"
+        or trace.get("save_export", {}).get("clean") is False
         or not has_save(directory, name)
     ):
         raise ValueError(
@@ -107,23 +100,34 @@ def plan(
         return traces[name].get("created", ""), path.stat().st_mtime_ns
 
     newest = sorted(traces, key=recorded, reverse=True)
-    for name in newest:
-        if name in running:
-            if fresh or save_from is not None:
-                raise ValueError(f"Stop {name} with live stop before switching saves")
-            return {"action": "attach", "session": name, "reason": "Continue the running game."}
+    pin = (state.load(directory, "notebook", {}).get("checkpoint") or {}).get("session")
+    active = [name for name in newest if name in running]
+    if active:
+        if fresh or save_from is not None:
+            raise ValueError(f"Stop {', '.join(active)} with live stop before switching saves")
+        if len(active) > 1:
+            main = [name for name in active if _on_line(root, traces, name, pin)]
+            if len(main) != 1:
+                return {
+                    "action": "choose",
+                    "session": None,
+                    "running": active,
+                    "reason": f"Multiple sessions running. Use live act on one of {', '.join(active)}.",
+                }
+            active = main
+        return {"action": "attach", "session": active[0], "reason": "Continue the running game."}
     if fresh:
         return {"action": "fresh", "session": None, "reason": "A fresh start was requested."}
     if save_from is not None:
         name = _require_save(directory, save_from)
         return {"action": "save", "session": name, "reason": "Use the selected save."}
 
-    pin = (state.load(directory, "notebook", {}).get("checkpoint") or {}).get("session")
     if not pin and not sessions and not any(root.rglob("trace.json")):
         return {"action": "fresh", "session": None, "reason": "No sessions have been recorded."}
     for name in newest:
         if (
             traces[name].get("state") != "running"
+            and traces[name].get("save_export", {}).get("clean") is not False
             and _on_line(root, traces, name, pin)
             and has_save(directory, name)
         ):
@@ -172,7 +176,9 @@ def _running(root: Path, sessions: list[tuple[str, dict]], slug: str) -> dict:
     return running
 
 
-def _reserve(root: Path) -> Path:
+def reserve(root: Path) -> Path:
+    if root.is_symlink():
+        raise ValueError("Expected sessions inside this campaign")
     for index in count(1):
         destination = root / f"session-{index:02}"
         try:
@@ -182,14 +188,32 @@ def _reserve(root: Path) -> Path:
         return destination
 
 
-def resume(directory: Path, *, save_from: str | None = None, fresh: bool = False) -> dict:
-    """Reattach without sending input, or reserve and launch one new session."""
+def start(game: dict, destination: Path, save_from: Path | None) -> dict:
+    """Use the same build and isolated save handling for resumes and named branches."""
+    return live.start_session(
+        game.get("archive") or game["repo"],
+        destination,
+        slug=game["slug"],
+        build_dir=None if game.get("archive") else Path(game["app_root"]),
+        save_from=save_from,
+    )
+
+
+@contextmanager
+def session_lock(directory: Path):
+    """Serialize session selection, capture and startup, without blocking campaign notes."""
     with state.locked(directory) as folder:
         state.need_current(folder)
     # Another resume must see the daemon after startup. Notebook and report updates
     # can proceed while the game boots. Never wait for this lock under state.locked.
     with (folder / ".resume.lock").open("a") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield folder
+
+
+def resume(directory: Path, *, save_from: str | None = None, fresh: bool = False) -> dict:
+    """Reattach without sending input, or reserve and launch one new session."""
+    with session_lock(directory) as folder:
         with state.locked(folder):
             campaign = state.load(folder, "campaign", {})
             game = campaign["game"]
@@ -206,13 +230,7 @@ def resume(directory: Path, *, save_from: str | None = None, fresh: bool = False
         if choice["action"] == "attach":
             result = running[name]
         else:
-            result = live.start_session(
-                game.get("archive") or game["repo"],
-                _reserve(root),
-                slug=game["slug"],
-                build_dir=None if game.get("archive") else Path(game["app_root"]),
-                save_from=root / name if name else None,
-            )
+            result = start(game, reserve(root), root / name if name else None)
         if campaign.get("phase") == "stopped-early":
             _clear_stop(folder, campaign.get("stopped"))
         return {**result, "resume": choice}

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import campaign_cli, scope
+from . import campaign_cli, reproduce, scope, snapshots
 from .campaign import (
     CATEGORIES,
     PHASES,
@@ -73,6 +73,60 @@ TOOLS = [
                 "build": {"type": "boolean"},
             },
             "required": ["target", "directory"],
+        },
+    },
+    {
+        "name": "campaign_snapshot",
+        "description": "List named saves with campaign only. Give name, session and note to stop the session and capture its save.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                key: {"type": "string"} for key in ("campaign", "name", "session", "note")
+            },
+            "required": ["campaign"],
+        },
+    },
+    {
+        "name": "campaign_branch",
+        "description": "Start independent live sessions from the same named save. Stop each when done.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "campaign": {"type": "string"},
+                "name": {"type": "string"},
+                "count": {"type": "integer", "minimum": 1, "default": 1},
+            },
+            "required": ["campaign", "name"],
+        },
+    },
+    {
+        "name": "campaign_reproduce",
+        "description": (
+            "Give finding or session + from + to. Replay from the original save. Optionally supply a named snapshot "
+            "or updated game path/cart. Compare screens, watches and runtime errors, without scoring play."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **{
+                    key: {"type": "string"}
+                    for key in ("campaign", "finding", "session", "snapshot", "target", "build_dir")
+                },
+                "from": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Frame before the check. Earlier inputs still run.",
+                },
+                "to": {"type": "integer", "minimum": 1, "description": "Outcome frame"},
+                "box": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "Optional outcome crop [left, top, right, bottom]",
+                },
+            },
+            "required": ["campaign"],
         },
     },
     {
@@ -369,6 +423,19 @@ def dispatch_tool(name: str, args: dict) -> dict:
             build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
             build=bool(args.get("build", False)),
         )
+    if name == "campaign_snapshot":
+        return campaign_cli.snapshot(
+            Path(args["campaign"]).resolve(), args.get("name"), args.get("session"), args.get("note")
+        )
+    if name == "campaign_branch":
+        return snapshots.branch(Path(args["campaign"]), args["name"], count=args.get("count", 1))
+    if name == "campaign_reproduce":
+        return reproduce.reproduce(
+            Path(args["campaign"]), args.get("finding"), session=args.get("session"),
+            start=args.get("from"), end=args.get("to"), snapshot=args.get("snapshot"),
+            target=args.get("target"), build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
+            box=args.get("box"),
+        )
     if name == "campaign_note":
         close = args.get("close_lead")
         close_tuple = (close["id"], close["status"], close.get("note", "")) if close else None
@@ -508,7 +575,9 @@ def _content(name: str, payload: dict) -> list[dict]:
     blocks = [{"type": "text", "text": json.dumps(payload, indent=2)}]
     if name in ("live_act", "live_probe"):
         key = next((k for k in ("sheet", "strip", "screen") if payload.get(k)), None)
-    elif name == "live_start" or (name == "campaign_command" and "resume" in payload):
+    elif name in ("campaign_reproduce", "campaign_branch", "campaign_snapshot", "campaign_command"):
+        key = "sheet" if payload.get("sheet") else "screen"
+    elif name == "live_start":
         key = "screen"
     else:
         key = {"live_strip": "strip", "live_sheet": "sheet", "live_crop": "crop"}.get(name)

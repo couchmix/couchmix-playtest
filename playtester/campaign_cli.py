@@ -4,9 +4,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import attempts, briefing, craft, goals, moments, resume, scope, state, story, verdicts
+from . import (
+    attempts,
+    briefing,
+    craft,
+    goals,
+    moments,
+    reproduce,
+    resume,
+    scope,
+    snapshots,
+    state,
+    story,
+    verdicts,
+)
 
 COMMANDS = {
+    "snapshot", "branch", "reproduce",
     "next", "resume", "expand", "checkpoint", "route", "gate", "end-early", "goal", "attempt", "look", "story", "review", "moment",
 }  # fmt: skip
 AT = "Where it shows, as session:frame (repeatable)"
@@ -31,6 +45,38 @@ def add_parsers(subs):
     choice = p.add_mutually_exclusive_group()
     choice.add_argument("--save-from", help="Name of a stopped session in this campaign")
     choice.add_argument("--fresh", action="store_true", help="Start a separate fresh run")
+
+    p = subs.add_parser("snapshot", help="List named saves or stop a session and bookmark its save")
+    p.add_argument("campaign", type=Path)
+    p.add_argument("name", nargs="?", help="New snapshot name. Omit to list named saves.")
+    p.add_argument("--session", help="Session name to stop and capture")
+    p.add_argument("--note", help="What was saved and where to continue")
+
+    p = subs.add_parser("branch", help="Start isolated live sessions from a named snapshot")
+    p.add_argument("campaign", type=Path)
+    p.add_argument("name", help="Snapshot name")
+    p.add_argument("--count", type=int, default=1, help="Number of parallel sessions")
+
+    p = subs.add_parser("reproduce", help="Replay a finding or range from its original save")
+    p.add_argument("campaign", type=Path)
+    p.add_argument("finding", nargs="?", help="Finding ID with cited session frames")
+    p.add_argument("--session", help="Recorded session name for a range")
+    p.add_argument(
+        "--from", dest="start", type=int, help="Frame before the check. Earlier inputs still run."
+    )
+    p.add_argument("--to", dest="end", type=int, help="Outcome frame")
+    p.add_argument(
+        "--snapshot", help="Override the recording's starting save with this named snapshot"
+    )
+    p.add_argument("--target", help="Updated game repository or cart with the same slug")
+    p.add_argument("--dir", dest="build_dir", type=Path, help="Unpacked build directory")
+    p.add_argument(
+        "--box",
+        type=int,
+        nargs=4,
+        metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"),
+        help="Compare just this part of the outcome screen",
+    )
 
     p = subs.add_parser("checkpoint", help="Prefer this save and its descendants over detours")
     p.add_argument("campaign", type=Path)
@@ -96,7 +142,7 @@ def add_parsers(subs):
     a.add_argument(
         "--from-start",
         action="store_true",
-        help="In a branched session: the replay ended at the very start of this challenge",
+        help="Attest that the entire challenge was played after the snapshot or replay",
     )
     a = acts.add_parser("remove", help="Take back a wrongly recorded attempt")
     a.add_argument("attempt")
@@ -163,6 +209,15 @@ def add_parsers(subs):
     a.add_argument("file", type=Path)
 
 
+def snapshot(camp, name=None, session=None, note=None):
+    if name is None and session is None and note is None:
+        state.need_current(camp)
+        return {"ok": True, "snapshots": snapshots.list_snapshots(camp)}
+    if not name or not session or not note:
+        raise ValueError("Give a snapshot name, --session and --note, or omit all three to list")
+    return snapshots.capture(camp, name, session, note)
+
+
 def run(args) -> dict:
     camp, command = args.campaign.resolve(), args.camp_cmd
     action = getattr(args, "action", None)
@@ -170,6 +225,15 @@ def run(args) -> dict:
         return briefing.next_step(camp)
     if command == "resume":
         return resume.resume(camp, save_from=args.save_from, fresh=args.fresh)
+    if command == "snapshot":
+        return snapshot(camp, args.name, args.session, args.note)
+    if command == "branch":
+        return snapshots.branch(camp, args.name, count=args.count)
+    if command == "reproduce":
+        return reproduce.reproduce(
+            camp, args.finding, session=args.session, start=args.start, end=args.end,
+            snapshot=args.snapshot, target=args.target, build_dir=args.build_dir, box=args.box,
+        )
     if command == "checkpoint":
         return resume.checkpoint(camp, args.session, args.note)
     if command == "expand":

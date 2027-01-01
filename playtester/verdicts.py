@@ -88,10 +88,39 @@ def _facts(sessions: dict) -> list[str]:
             text += " (the replay drifted from the original)"
         if trace.get("branch_reference"):
             text += f" (drift unverified, reference was a {trace['branch_reference']})"
-        if trace.get("save_from"):
+        if trace.get("snapshot"):
+            text += f", named snapshot `{trace['snapshot']}`"
+        if trace.get("save_from") and Path(trace["save_from"]).name != trace.get("snapshot"):
             text += f", continues the save from {Path(trace['save_from']).name}"
         lines.append(text)
     return lines or ["- No sessions recorded."]
+
+
+def _snapshot_attempts(directory: Path, frame) -> list[str]:
+    """Give the reviewer both ends of a claimed fresh start on a saved branch."""
+    rows = [a for a in state.load(directory, "attempts", []) if a.get("snapshot")]
+    if not rows:
+        return []
+    lines = [
+        "### Attempts from named saves",
+        "",
+        ("Check the start of each counted attempt. Refute claims that count a partial challenge "
+        "as a complete try, even if the player declared `--from-start`."),
+        "",
+    ]
+    for a in rows:
+        status = "counted" if a["outcome"] != "abandoned" else "abandoned, excluded"
+        if a["assisted"]:
+            status = "assisted, excluded"
+        if a.get("from_start"):
+            status += ", declared `--from-start`"
+        start = frame(f"{a['session']}:{a['start']}")
+        end = frame(f"{a['session']}:{a['end']}")
+        lines.append(
+            f"- {a['id']} · {a['challenge']} · `{a['snapshot']}` · {a['outcome']} ({status}) "
+            f"from {start} to {end}"
+        )
+    return [*lines, ""]
 
 
 def _request_context(directory: Path, frame, pending: set[str], *, targeted: bool) -> list[str]:
@@ -226,6 +255,7 @@ def packet(directory: Path) -> dict:
         "",
         *_facts(sessions),
         "",
+        *_snapshot_attempts(directory, frame),
     ]
     mode = campaign.get("scope")
     if mode in ("full", "targeted", "targets"):

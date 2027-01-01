@@ -27,18 +27,36 @@ def _branch_point(trace: dict) -> int:
 def _assisted(
     directory: Path, rows, trace: dict, challenge: str, start: int, from_start: bool
 ) -> bool:
-    """Did a replay carry the player past the beginning of this challenge?"""
+    """Did a named save or replay carry the player partway through this challenge?"""
     branch = trace.get("branched_from")
-    if not branch or start > _branch_point(trace):
+    replay_end = _branch_point(trace) if branch else 0
+    # A session can spend many moves navigating after loading a partial save.
+    # Keep its descendants subject to the same check, including after a replay.
+    if not trace.get("snapshot") and (not branch or start > replay_end):
         return False
-    parent = Path(branch["session"]).resolve()
-    if parent.is_relative_to(directory / "sessions"):
-        name = parent.relative_to(directory / "sessions").as_posix()
-        for row in rows:
-            inside = row["session"] == name and row["start"] < branch["until"] < row["end"]
-            if inside and row["challenge"].casefold() == challenge.casefold():
-                return True
-    return not from_start
+    if not from_start or start < replay_end:
+        return True
+    # A reused image can show the approach even after the challenge has started.
+    if trace["frames"][start].get("sample", {}).get("step", start) != start:
+        return True
+
+    def mid_attempt(name: str, frame: int) -> bool:
+        return any(
+            row["session"] == name
+            and row["start"] < frame < row["end"]
+            and row["challenge"].casefold() == challenge.casefold()
+            for row in rows
+        )
+
+    source = trace.get("snapshot_source")
+    if source and mid_attempt(source["session"], source["frame"]):
+        return True
+    if branch:
+        parent = Path(branch["session"]).resolve()
+        if parent.is_relative_to(directory / "sessions"):
+            name = parent.relative_to(directory / "sessions").as_posix()
+            return mid_attempt(name, branch["until"])
+    return False
 
 
 def _nested(row: dict, challenge: str, start: int, end: int) -> bool:
@@ -136,6 +154,8 @@ def add(
         "assisted": _assisted(directory, rows, trace, " ".join(challenge.split()), start, from_start),
         "created": state.now(),
     }
+    if trace.get("snapshot"):
+        row.update(snapshot=trace["snapshot"], from_start=from_start)
     _measure(row, rows, frames)
     rows.append(row)
     _remeasure_around(row, rows, frames)
@@ -200,10 +220,19 @@ def assess(directory: Path, challenge: str | None = None) -> list[dict]:
                 label = ", ".join(f"{k} {v}" for k, v in sorted(r["variant"].items()))
                 variants.setdefault(label, []).append(r)
         parts = {k: _summary(v) for k, v in variants.items()}
+        snapshots = {}
+        for r in group:
+            if name := r.get("snapshot"):
+                counts = snapshots.setdefault(name, {"assisted": 0, "finished": 0})
+                if r["assisted"]:
+                    counts["assisted"] += 1
+                elif r["outcome"] != "abandoned":
+                    counts["finished"] += 1
         out.append(
             {
                 "challenge": group[0]["challenge"],
                 **_summary(fair),
+                **({"snapshots": snapshots} if snapshots else {}),
                 "assisted": sum(r["assisted"] for r in group),
                 "abandoned": sum(r["outcome"] == "abandoned" for r in group),
                 "variants": parts,

@@ -324,7 +324,7 @@ def check_evidence(directory, rows, item, places, frames, challenge, update):
             and not a["assisted"]
         ]
         if len(matches) != 1:
-            raise ValueError("Cite the end frame of one recorded win or score for this challenge")
+            raise ValueError("Cite the end frame of one unassisted win or score for this challenge")
         attempt = matches[0]
         trace = state.read_trace(directory, attempt["session"])
         moves = trace["frames"][attempt["start"] + 1 : attempt["end"] + 1]

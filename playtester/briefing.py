@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import attempts, craft, goals, moments, resume, scope, state, story, verdicts
+from . import attempts, craft, goals, moments, resume, scope, snapshots, state, story, verdicts
 from .campaign import STOPPED, compute_coverage
 from .live import status_session
 
@@ -64,7 +64,13 @@ def next_step(directory: Path) -> dict:
     mode = campaign.get("scope", "chapter")
     plan = resume.plan(directory, everything, running_names)
     last = max(
-        everything, key=lambda x: (x[0] in running_names, x[1].get("created", "")), default=None
+        everything,
+        key=lambda x: (
+            plan["action"] == "attach" and x[0] == plan["session"],
+            x[0] in running_names,
+            x[1].get("created", ""),
+        ),
+        default=None,
     )
     session = None
     if last:
@@ -75,6 +81,7 @@ def next_step(directory: Path) -> dict:
         session = {
             "session": str(folder),
             "running": running,
+            "snapshot": trace.get("snapshot"),
             "frame": frame["id"] if frame else None,
             "screen": str(folder / frame["file"]) if frame else None,
             "last_note": next((r["cue"] for r in reversed(trace["frames"]) if r.get("cue")), ""),
@@ -135,16 +142,40 @@ def next_step(directory: Path) -> dict:
         )
         parts = parts[-8:]
     recent = state.load(directory, "attempts", [])[-4:]
+    library = snapshots.list_snapshots(directory)
     return {
         "ok": True,
         "scope": mode,
         "recent_tries": [
-            {k: a[k] for k in ("challenge", "approach", "outcome", "cause", "session", "end")}
+            {
+                k: a[k]
+                for k in (
+                    "challenge",
+                    "approach",
+                    "outcome",
+                    "cause",
+                    "session",
+                    "end",
+                    "snapshot",
+                    "assisted",
+                )
+                if k in a
+            }
             for a in recent
         ],
         "goal": campaign["goal"],
         "resume": plan,
         "checkpoint": notebook.get("checkpoint"),
+        "snapshot_count": len(library),
+        "snapshots": [
+            {k: s[k] for k in ("name", "note", "session", "frame", "parent")} for s in library[-8:]
+        ],
+        "running_sessions": [
+            {"session": name, "snapshot": trace.get("snapshot")}
+            for name, trace in everything
+            if name in running_names
+        ],
+        "recent_reproductions": state.load(directory, "reproductions", [])[-4:],
         "next_target": queue[0] if queue else None,
         "access_seconds": coverage.get("access_seconds", 0),
         "route": coverage.get("route"),

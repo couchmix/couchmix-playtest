@@ -131,6 +131,30 @@ def _extract_archive(archive: Path, dest: Path) -> Path:
     raise RuntimeError(f"Archive {archive} does not contain a root couchmix.json")
 
 
+def validate_save_tree(root: Path) -> bool:
+    """Check the two game-writable directories without following links. Return whether populated."""
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f"Expected a save directory, not a link or missing path: {root}")
+    populated = False
+    pending = [root / "save"]
+    shared = root / "shared"
+    if shared.exists() or shared.is_symlink():
+        pending.append(shared)
+    while pending:
+        folder = pending.pop()
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError(f"Expected a regular save directory: {folder}")
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    populated = True
+                else:
+                    raise ValueError(f"Save contains a link or special file: {entry.path}")
+    return populated
+
+
 @dataclass
 class ExecutedStep:
     """One command as delivered, including any early stop during its hold or release."""
@@ -165,6 +189,7 @@ class CouchmixRuntime:
         self.proxy = proxy
         self.save_seed = save_seed
         self.save_export = save_export
+        self.save_status = {"clean": False, "reason": "The session did not finish exporting saves"}
         self.save_dir: Path | None = None
         self.shared_save: Path | None = None
         self.log = directory / "game.log"
@@ -277,8 +302,9 @@ class CouchmixRuntime:
             self.web_runtime = ensure_web_runtime()
 
         save_dir = self.work / "save"
-        if self.save_seed and (self.save_seed / "save").is_dir():
-            shutil.copytree(self.save_seed / "save", save_dir)
+        if self.save_seed:
+            validate_save_tree(self.save_seed)
+            shutil.copytree(self.save_seed / "save", save_dir, symlinks=True)
         else:
             save_dir.mkdir()
         self.save_dir = save_dir
@@ -293,7 +319,7 @@ class CouchmixRuntime:
         if man.multi_profile:
             shared_save = self.work / "shared"
             if self.save_seed and (self.save_seed / "shared").is_dir():
-                shutil.copytree(self.save_seed / "shared", shared_save)
+                shutil.copytree(self.save_seed / "shared", shared_save, symlinks=True)
             else:
                 shared_save.mkdir()
             self.shared_save = shared_save
@@ -304,6 +330,9 @@ class CouchmixRuntime:
                 shared_save_dir=str(shared_save),
                 session=session.snapshot(),
             )
+
+        if self.save_seed:
+            validate_save_tree(self.work)
 
         self.jail = jail_mod.Jail(
             str(app_root),
@@ -700,20 +729,24 @@ class CouchmixRuntime:
         try:
             if self.film:
                 self.film.close()
+            forced = False
             if self.proc:
                 self._unfreeze()
                 if self.proc.poll() is None:
                     if shutil.which("wlrctl"):
-                        subprocess.run(
-                            ["wlrctl", "toplevel", "close", "app_id:couchmix-game"],
-                            env=self.wl_env,
-                            check=False,
-                            capture_output=True,
-                            timeout=1.0,
-                        )
+                        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                            subprocess.run(
+                                ["wlrctl", "toplevel", "close", "app_id:couchmix-game"],
+                                env=self.wl_env,
+                                check=False,
+                                capture_output=True,
+                                timeout=1.0,
+                            )
                     try:
-                        self.proc.wait(timeout=2.0)
+                        # The web runtime drains outstanding storage requests on window close.
+                        self.proc.wait(timeout=8.0 if self.save_export else 2.0)
                     except subprocess.TimeoutExpired:
+                        forced = True
                         _signal_tree(self.proc.pid, signal.SIGTERM, self.children_fn)
                         try:
                             self.proc.wait(timeout=2.0)
@@ -725,7 +758,11 @@ class CouchmixRuntime:
                 self.jail = None
             self._drain_frame_summary()
             if self.save_export:
-                self._export_saves()
+                if forced or not self.proc or self.proc.returncode != 0:
+                    self.save_status["reason"] = "Game did not exit cleanly. Save flush unconfirmed"
+                else:
+                    self._export_saves()
+                    self.save_status = {"clean": True}
         finally:
             if self.notify:
                 with contextlib.suppress(OSError):
@@ -744,17 +781,19 @@ class CouchmixRuntime:
                         self.labwc.wait()
                 self.labwc = None
 
-
     def _export_saves(self):
-        if not self.save_export:
-            return
-        self.save_export.mkdir(parents=True, exist_ok=True)
-        for name, src in (("save", self.save_dir), ("shared", self.shared_save)):
-            if src and src.is_dir():
-                dst = self.save_export / name
-                if dst.exists():
-                    shutil.rmtree(dst)
-                shutil.copytree(src, dst)
+        """Only publish a complete, validated copy after the game has stopped writing."""
+        validate_save_tree(self.work)
+        dest = self.save_export
+        if dest.exists() or dest.is_symlink():
+            raise ValueError(f"Save export already exists: {dest}")
+        with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+            stage = Path(temp) / "export"
+            for name, src in (("save", self.save_dir), ("shared", self.shared_save)):
+                if src:
+                    shutil.copytree(src, stage / name, symlinks=True)
+            validate_save_tree(stage)
+            stage.rename(dest)
 
 
 @contextlib.contextmanager

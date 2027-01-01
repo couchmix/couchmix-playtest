@@ -63,9 +63,9 @@ def _check_reached(directory: Path, rows: list[dict], goal: dict, places: list[t
             if any(s == session and f <= frame for s, f in places):
                 raise ValueError(f"Cite a later moment than {earlier['id']} ({session}:{frame})")
     if key == "setback" and not any(
-        a["outcome"] == "loss" for a in state.load(directory, "attempts", [])
+        a["outcome"] == "loss" and not a["assisted"] for a in state.load(directory, "attempts", [])
     ):
-        raise ValueError("Record the failure first: campaign attempt add ... --outcome loss")
+        raise ValueError("Record the unassisted failure first: campaign attempt add ... --outcome loss")
     if key == "breadth" and len(set(places)) < 2:
         raise ValueError("Cite play with at least two different choices, as two session:frame places")
     if key == "save" and not any(state.read_trace(directory, s).get("save_from") for s, _ in places):

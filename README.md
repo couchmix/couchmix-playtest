@@ -68,6 +68,20 @@ The agent tags prerequisite play with `--stage access` and reports it separately
 
 The agent drives play throughout. Initialization records the request. Resume returns a live session to control. Neither command starts an unattended model. Progress survives agent handoffs in the campaign directory. Checkpoints use the game's own save support.
 
+### Try another route or recheck a finding
+
+Save in the game first. Capturing a named save stops that session so buffered writes can finish. Each branch boots with its own copy of the saved progress. Check where the game actually resumes.
+
+```bash
+./playtest campaign snapshot <camp> gate --session session-01 --note "At the fork before choosing a side"
+./playtest campaign snapshot <camp>                   # list named saves
+./playtest campaign branch <camp> gate --count 2     # two independent live sessions
+./playtest campaign reproduce <camp> F01             # replay a finding from its initial save
+./playtest campaign reproduce <camp> F01 --target /path/to/updated.tar.gz
+```
+
+[Save and replay details](docs/persistent-campaigns.md#named-saves-and-reproduction) cover assistance, ranges and diagnostic evidence. A replay leaves the original claim and campaign coverage unchanged.
+
 ### 2. Local automated quick probe (Inkling-2-Mini via Lemonade)
 
 ```sh

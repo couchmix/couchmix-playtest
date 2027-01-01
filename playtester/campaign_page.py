@@ -7,7 +7,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
-from . import attempts, briefing, craft, moments, state, story, verdicts
+from . import attempts, briefing, craft, moments, snapshots, state, story, verdicts
 from .campaign import SEVERITY_RANK, STOPPED
 
 STYLE = """
@@ -224,6 +224,8 @@ def gather(directory: Path, coverage: dict) -> dict:
         "titles": {f["id"]: f["title"] for f in findings} | {g["id"]: g["text"] for g in goal_rows},
         "moments": state.load(directory, "moments", []),
         "balance": attempts.assess(directory),
+        "snapshots": snapshots.list_snapshots(directory),
+        "reproductions": state.load(directory, "reproductions", []),
         "observations": _observations(directory, targeted),
         "coverage": coverage,
     }
@@ -276,7 +278,41 @@ def _balance_line(part: dict) -> str:
         text += f", {part['median_hits']:g} hits taken"
     if part["median_score"] is not None:
         text += f", median score {part['median_score']:g}"
+    for name, counts in part.get("snapshots", {}).items():
+        text += f". From {name}, {counts['finished']} fair finishes and {counts['assisted']} assisted tries"
     return text
+
+
+def _bookmarks(g):
+    """Share link destinations and evidence labels between both reports."""
+    if g["snapshots"]:
+        items = []
+        for item in g["snapshots"]:
+            parent = f" from {item['parent']}" if item.get("parent") else ""
+            place = f"{item['session']}:{item['frame']}"
+            items.append(
+                (item["name"], f"{place}{parent} · {item['note']}", [("Screen", item["screen"])])
+            )
+        yield "Named saves", items
+    if g["reproductions"]:
+        items = []
+        for check in g["reproductions"]:
+            key = check["id"]
+            path = f"reproductions/{key}"
+            label = f"{key} · {check['finding'] or check['session']} · {check['result']}"
+            detail = f"{check['session']} frames {check['from']}–{check['to']}"
+            if check.get("snapshot"):
+                detail += f" from {check['snapshot']}"
+            if check.get("build_changed"):
+                detail += " · different build"
+            if check["drift"]:
+                detail += " · replay drift or interruption"
+            detail += f" · screen {check['visual']} · watch {check['watch']} · error {check['runtime_error']}"
+            links = [("Diagnostics", f"{path}/result.json")]
+            if check.get("comparison"):
+                links.append(("Screens", f"{path}/comparison.png"))
+            items.append((label, detail, links))
+        yield "Reproduction checks", items
 
 
 def _story_line(s: dict) -> str:
@@ -324,6 +360,11 @@ def markdown(directory: Path, g: dict) -> str:
             lines.append(text)
         if title and goals:
             lines.append("")
+    for title, items in _bookmarks(g):
+        lines += ["", f"## {title}", ""]
+        for label, detail, links in items:
+            refs = " · ".join(f"[{name}]({quote(path)})" for name, path in links)
+            lines.append(f"- **{label}** · {detail} · {refs}")
     lines += ["", "## Problems", ""]
     if not g["confirmed"]:
         lines += ["None confirmed.", ""]
@@ -418,6 +459,12 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
             )
         if title:
             body.append("</details>")
+    for title, items in _bookmarks(g):
+        body.append(f"<h2>{title}</h2><ul>")
+        for label, detail, links in items:
+            refs = " · ".join(f'<a href="{quote(path)}">{name}</a>' for name, path in links)
+            body.append(f"<li><b>{escape(label)}</b> · {escape(detail)} · {refs}</li>")
+        body.append("</ul>")
     body.append('<section id="problems"><h2>Problems</h2><div class="findings">')
     for f in g["confirmed"]:
         extra = " ".join(filter(None, (_finding_context(f), _changed_severity(f))))

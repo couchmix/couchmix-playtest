@@ -69,6 +69,12 @@ Inspect the returned picture and `campaign goal <camp> list`. Close G01 with liv
 - At a lasting unlock or before taking a detour, reach an in-game save, `live stop <session>` and `campaign checkpoint <camp> <name> --note "where to resume, unlocks, next tactic"`. Use `campaign resume <camp>` to reattach or follow the saved progress. Verify it on screen. A snapshot might contain settings alone. A branch with `branch_reference` ends at an intermediate input whose exact original screen is unknown. If a game lacks saves, stay live and use replay when needed. Check for drift.
 - For a locked or stubborn goal, inspect the approach and failure frames, vary timing and route, change character or equipment, seek a missing unlock, then branch from a safe save. After exhausting blind options, move to critique for clues and return to live play. Use `campaign route <camp> defer G08 --note "take upper door with key"` to work another reachable target first. Return to deferred goals with the next tactic. Never grind unchanged inputs indefinitely.
 
+### Return to a save or reproduce a defect
+
+Choose a useful in-game save yourself when you want to try alternate paths or repeat a short sequence. Use [named saves and reproduction](references/live-tools.md#named-saves-and-reproduction). Capturing a running session stops it. Branch from the named save to keep playing. Inspect the new screen before acting. Control each branch separately and stop every session when done.
+
+A branch from a named save and its descendants default to assisted. Record `--from-start` only when you can show you played the whole challenge live from its beginning. Keep partial retries out of difficulty and progression claims. For a finding, replay from the original save with `campaign reproduce <camp> F01`. Check the old and new pictures, watches, log messages and drift. Reproduce again against an updated build when asked. Leave confirmation to independent review.
+
 Use an exact screen for goal results whenever possible. A film sample can show something visible during a move. A prior image cannot prove what the move did.
 
 **Record every real try** at a level, race, boss or puzzle within scope, won or lost, as you go. Keep notes about unrelated access attempts separately.

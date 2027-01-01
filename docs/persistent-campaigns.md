@@ -48,11 +48,30 @@ Tag unrelated prerequisite play with `--stage access`. Reaching a locked area ca
 
 Use `campaign expand` to extend a shorter run to Full while retaining its evidence, saves and review history. Check the updated goals and account for the rest of the game.
 
+### Named saves and reproduction
+
+Use `campaign checkpoint` to choose a preferred continuation. Use `campaign snapshot` to keep several independent places to return to. Pick these points yourself when the game has saved meaningful progress. A profile may contain settings alone. Check the loaded game before drawing conclusions.
+
+1. Run `campaign snapshot <camp> dock --session session-01 --note "Boat unlocked before the fork"`. This stops a running session and leaves it stopped. A completed older session can also supply a save. The runtime waits for shutdown before publishing the finished save tree. A forced exit, an empty tree or unsafe links prevent a new snapshot. Older completed runs have no shutdown marker, so verify their progress on screen.
+2. Reuse the immutable name with `campaign branch <camp> dock --count 2`. Each returned session has a private copy of the player's `/save` and, when present, `/shared`. The game chooses the screen and progress it restores. The reference image records the last view before quitting. New snapshots remember their source session, frame and parent. Use `campaign snapshot <camp>` to list all of them.
+3. Drive each branch by its returned session path. Stop each with `live stop` when done. Ordinary resume favors a running main route and asks you to choose if several branches are active with no clear main route. Pin a stopped branch with `campaign checkpoint` to continue along it. An experiment does not replace the main save automatically.
+4. For short replays, begin a session from the closest useful save, then play through the issue. `live start --replay-from SESSION --until N` inherits the **starting** save of SESSION, even across replay generations. Override with `--save-from DIR` when deliberately trying another save. Standalone replay and sweep inherit the original starting save too.
+5. Recheck a recorded finding with `campaign reproduce <camp> F01` or a range with `campaign reproduce <camp> --session session-02 --from 6 --to 12`. In the latter case, moves 1–6 establish the state. Moves 7–12 form the test. Each replay starts at the recorded session's boot and stops at the outcome. Only inputs in this session are needed, including any replay prefix it recorded. A missing save fails explicitly. Supply `--snapshot NAME` to substitute a named starting save. It must make sense for the same input sequence.
+
+Use `--target /path/to/game` or `--target /path/to/cart.tar.gz` for another build of the same game, or `--dir PATH` for an unpacked build under the original manifest. Compare a small HUD element with `--box LEFT TOP RIGHT BOTTOM` in 960×540 screen coordinates. Check the two recorded program hashes to see which builds ran.
+
+Each reproduction has a separate recording, side-by-side screenshots and a diagnostic JSON file under `reproductions/`. The campaign report links the evidence. Reproductions earn no coverage, add no balance attempts and never change a finding's status. Inspect the images, the watch names and timing, and the exact runtime errors first seen during the checked moves. Session-wide errors are listed separately. A similar image can hide a small defect. Review the evidence even when signals match. Earlier drift, a dropped input, an approximate outcome image or missing event history can make a result inconclusive. A difference in the outcome alone cannot prove that a fix works.
+
 ## 2. Attempts are the only basis for difficulty claims
 
 `attempts.json`. Time and moves come from the recording. Overlapping and tiny attempts are refused.
-A try that began from a replay is `assisted`, and left out, unless the agent says the replay ended
-at the start of the challenge and no recorded attempt contradicts that. Difficulty is assessed at
+A try loaded from a named snapshot, including later sessions on its line, defaults to `assisted`.
+The same applies to a try begun directly from an input replay. Use `--from-start` only when the
+entire challenge was played live, with a start screen the reviewer can verify and no conflicting
+recorded attempt. For example, loading a character selection save can permit a complete race.
+Reloading halfway through the race only tests that section. Assisted tries remain visible and
+are excluded from difficulty, fair wins and losses. Ordinary main-route save continuation keeps
+its previous treatment. Difficulty is assessed at
 three fair finished tries, per challenge and per variant. Balance claims about structure (a dominant
 tactic, a useless pickup) don't need tries, only evidence.
 

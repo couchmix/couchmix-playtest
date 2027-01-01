@@ -160,11 +160,18 @@ def run(
     if mode == "guided" and not game.controls:
         raise ValueError("Guided mode requires --controls (use discover mode for zero-config play)")
     rng = random.Random(seed)
+    launch_options = {}
+    provenance = {}
     if mode == "replay":
         if replay["ticks_per_second"] != FPS:
             raise ValueError("Replay tick rate must match this runtime")
         game = replace(game, boot=replay["game"]["boot"])
         actions = replay_actions(replay, game)
+        if replay.get("save_from") or replay.get("snapshot"):
+            # Standalone replays and sweeps start from the same save as live branches.
+            from .live import resolve_seed
+
+            launch_options["save_seed"], provenance = resolve_seed(game, replay=replay)
     elif mode == "route":
         if not game.route:
             raise ValueError(f"No scripted route for {game.slug}")
@@ -216,6 +223,7 @@ def run(
         }
     if mode == "replay":
         trace["baseline_source"] = replay["source"]
+        trace.update(provenance)
     rows = trace["frames"]
     write_json(directory / "trace.json", trace)
     prev = None
@@ -273,7 +281,7 @@ def run(
 
     renderer_ref = None
     try:
-        with contextlib.ExitStack() as resources, launch(game, directory) as renderer:
+        with contextlib.ExitStack() as resources, launch(game, directory, **launch_options) as renderer:
             renderer_ref = renderer
             web_rt = getattr(renderer, "web_runtime", None)
             if web_rt:
