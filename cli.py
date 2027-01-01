@@ -10,7 +10,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from playtester import campaign_cli
+from playtester import campaign_cli, scope
 from playtester.anchors import rule_id, snapshot_rules, teach
 from playtester.audit import evaluate
 from playtester.campaign import (
@@ -277,6 +277,13 @@ def parser():
     ci.add_argument("target", help="Couchmix game directory, .tar.gz archive, or slug")
     ci.add_argument("--out", type=Path, help="Campaign directory (default: runs/campaigns/<slug>-<ts>)")
     ci.add_argument("--goal", help="Optional focus/goal for the campaign")
+    ci.add_argument("--scope", choices=scope.SCOPES, help="Default chapter, or targets when selectors are supplied")
+    ci.add_argument("--level", "--levels", dest="levels", nargs="+", action="extend", help="Level IDs, e.g. 1 4 5 or 1,4,5")
+    ci.add_argument("--room", dest="rooms", action="append", help="Room name or number (repeatable)")
+    ci.add_argument("--mission", dest="missions", action="append", help="Mission name or number (repeatable)")
+    ci.add_argument("--focus", action="append", help="Any specific test, e.g. 'Buy and equip a shield' (repeatable)")
+    ci.add_argument("--count", type=int, help="Play this many distinct units, starting from the first")
+    ci.add_argument("--unit", help="Singular unit for --count, e.g. room or race (default level)")
     location(ci)
 
     cn = camp_subs.add_parser("note", help="Update campaign notebook (phase, discovered controls, explored areas, leads)")
@@ -728,6 +735,13 @@ def run_campaign_cmd(args):
             target,
             out_dir,
             goal=args.goal,
+            scope=args.scope,
+            levels=[part for name in args.levels or [] for part in name.split(",")],
+            rooms=args.rooms,
+            missions=args.missions,
+            focus=args.focus,
+            count=args.count,
+            unit=args.unit,
             games_root=args.games_root,
             slug=args.game,
             build_dir=args.build_dir,

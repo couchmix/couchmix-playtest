@@ -24,6 +24,15 @@ The agent adds at least two of its own.
 `stopped-early`, and puts the reason and the missing items at the top of the report. `campaign next`
 lets an agent with no memory of the campaign carry on.
 
+### Campaign scope
+
+Existing campaigns default to `chapter`. The `full` and `targets` scopes use the same goal IDs, evidence, locks and review history. The agent chooses flags from [the user's request](../skills/couchmix-playtest/SKILL.md). `--goal` adds context without changing scope.
+
+- Explicit selectors imply `targets`. Each requested destination needs a live observation and a second opinion. Counts require distinct names. A level or mission binds to the cited win or score attempt, which cannot be removed until the goal reopens. A targeted run skips unrelated breadth, story, looks and clip requirements.
+- `full` adds a growing [route inventory](../skills/couchmix-playtest/references/full-game.md) and requires reading the entire extracted script. Each main unit has a recorded result. The inventory needs an ending, evidence of the final cross-check and reasons for absent kinds. A reviewer can challenge omissions. A new discovery or refuted route claim reopens the inventory.
+- For both scopes a block remains unfinished. Defer a target with a retry plan to move other reachable content ahead of it. The briefing includes the next target, notes and the save choice. The report rechecks completion after later edits.
+- `campaign resume` attaches to a running session first. If needed it starts a new session from a populated snapshot of the same game. A pinned checkpoint prefers its own descendants over unrelated restarts. With no usable save after play, choose an earlier save, a replay or a fresh run explicitly. A snapshot might only contain settings. Verify progress on screen.
+
 ## 2. Attempts are the only basis for difficulty claims
 
 `attempts.json`. Time and moves come from the recording. Overlapping and tiny attempts are refused.

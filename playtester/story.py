@@ -259,7 +259,7 @@ FLAGS = {
 
 def _check_phase(directory: Path):
     phase = state.load(directory, "campaign", {}).get("phase")
-    if phase in ("cold-start", "deep-explore"):
+    if phase not in ("critique", "confirm", "done"):
         raise ValueError(
             "The script stays closed while play is blind. Move to the critique phase first "
             "(campaign note --phase critique)"
@@ -327,21 +327,27 @@ def status(directory: Path) -> dict:
 
 
 @state.transaction
-def read(directory: Path, *, note: str = "", path: str | None = None) -> dict:
+def read(directory: Path, *, note: str = "", path: str | None = None, repeat=False) -> dict:
     """Hand out the next unread lines in file order. Asks what the previous batch showed."""
     script = state.load(directory, "script", None)
     if script is None:
         raise ValueError("Run campaign story extract first")
-    if script.get("pending"):
-        text = state.required(note, "a --note on the last batch: what read wrong, or that nothing did")
+    if repeat and (note or path or not script.get("pending")):
+        raise ValueError("Use --repeat alone when a batch is pending")
+    if script.get("pending") and not repeat:
+        text = state.required(note, "a --note on the last batch, or --repeat to see it again")
         script["notes"].append({"lines": script["pending"], "note": text, "at": state.now()})
         wanted = set(script["pending"])
         for row in script["rows"]:
             row["read"] = row["read"] or row["id"] in wanted
     todo = [r for r in script["rows"] if r["kind"] == "line" and not r["read"]]
     batch = [r for r in todo if path is None or r["path"].startswith(path)][:CHUNK]
-    script["pending"] = [r["id"] for r in batch]
-    state.save(directory, "script", script)
+    if repeat:
+        batch = [r for r in todo if r["id"] in script["pending"]]
+    else:
+        script.pop("stopped", None)
+        script["pending"] = [r["id"] for r in batch]
+        state.save(directory, "script", script)
     return {
         "ok": True,
         "lines": [f"{r['id']} {r['path']}:{r['line']} {r['text']}" for r in batch],
@@ -371,6 +377,8 @@ def stop(directory: Path, reason: str) -> dict:
     script = state.load(directory, "script", None)
     if script is None:
         raise ValueError("Run campaign story extract first")
+    if state.load(directory, "campaign", {}).get("scope") == "full":
+        raise ValueError("Read the remaining text for a full campaign or use campaign end-early")
     script["stopped"] = state.required(reason, "why the rest won't be read")
     state.save(directory, "script", script)
     return {"ok": True, **status(directory)}
@@ -380,9 +388,12 @@ def missing(directory: Path) -> list[str]:
     script = state.load(directory, "script", None)
     if script is None:
         return ["Extract the game's text (campaign story extract)"]
-    if script.get("stopped"):
+    full = state.load(directory, "campaign", {}).get("scope") == "full"
+    if script.get("stopped") and not full:
         return []
     left = sum(1 for r in script["rows"] if r["kind"] == "line" and not r["read"])
     if left:
+        if full:
+            return [f"Read the last {left} lines of the script (campaign story read)"]
         return [f"Read the last {left} lines of the script, or say why not (campaign story stop)"]
     return []

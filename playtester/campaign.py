@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import goals as goal_book
+from . import scope as scopes
 from . import state
 from .game import FPS, load_game
 from .live import PRIMARY_CONTROLS, REPLAYED, _controls_used, live_ticks
@@ -43,6 +44,13 @@ def init_campaign(
     directory: Path,
     *,
     goal: str | None = None,
+    scope: str | None = None,
+    levels: list[str] | None = None,
+    rooms: list[str] | None = None,
+    missions: list[str] | None = None,
+    focus: list[str] | None = None,
+    count: int | None = None,
+    unit: str | None = None,
     games_root: Path | None = None,
     slug: str | None = None,
     build_dir: Path | None = None,
@@ -52,6 +60,9 @@ def init_campaign(
     directory = directory.resolve()
     if (directory / "campaign.json").exists():
         raise ValueError(f"Campaign already exists at {directory}")
+    scope, requests = scopes.select(
+        scope=scope, levels=levels, rooms=rooms, missions=missions, focus=focus, count=count, unit=unit
+    )
     game = load_game(
         target,
         games_root=games_root,
@@ -65,11 +76,16 @@ def init_campaign(
 
     campaign = {
         "format": state.FORMAT,
+        "scope": scope,
         "created": _now(),
         "updated": _now(),
         "phase": "cold-start",
         "target": str(target),
         "goal": goal
+        or {
+            "targets": "Test each requested target in play and record an observation for each one.",
+            "full": scopes.FULL_GOAL,
+        }.get(scope)
         or (
             "Explore the game persistently through Couchmix to uncover graphics/UI defects, "
             "nonsensical dialogue or missions, and gameplay/feel/balance issues — and identify "
@@ -87,7 +103,7 @@ def init_campaign(
     write_json(directory / "campaign.json", campaign)
     write_json(directory / "notebook.json", notebook)
     write_json(directory / "findings.json", [])
-    write_json(directory / "goals.json", goal_book.seed())
+    write_json(directory / "goals.json", scopes.initial(goal_book.seed(), scope, requests))
     return {
         "ok": True,
         "campaign": str(directory),
@@ -96,6 +112,8 @@ def init_campaign(
         "kind": game.kind,
         "phase": campaign["phase"],
         "goal": campaign["goal"],
+        "scope": scope,
+        "targets": [r["text"] for r in requests],
     }
 
 
@@ -215,13 +233,16 @@ def _session_traces(directory: Path) -> list[tuple[Path, dict]]:
 
 
 @transaction
-def compute_coverage(directory: Path) -> dict:
+def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
     """Aggregate visual novelty, control coverage, play time, FPS, and findings across all sessions."""
     directory = directory.resolve()
     campaign, notebook, findings = load_campaign(directory)
-    traces = _session_traces(directory)
     if campaign.get("format", 1) >= state.FORMAT:
-        traces = [(directory / "sessions" / name, trace) for name, trace in state.sessions(directory)]
+        if sessions is None:
+            sessions = state.sessions(directory)
+        traces = [(directory / "sessions" / name, trace) for name, trace in sessions]
+    else:
+        traces = _session_traces(directory)
 
     all_hashes: list[str] = []
     all_controls: set[str] = set()
@@ -236,7 +257,7 @@ def compute_coverage(directory: Path) -> dict:
     for sdir, trace in traces:
         frames = trace.get("frames", [])
         s_hashes: list[str] = []
-        for row in frames:
+        for row in frames if visuals else ():
             h = row.get("dhash")
             if not h:
                 fpath = sdir / row["file"]
@@ -328,7 +349,13 @@ def compute_coverage(directory: Path) -> dict:
         "findings_by_status": by_status,
         "sessions": session_rows,
     }
-    write_json(directory / "coverage.json", coverage)
+    coverage["scope"] = campaign.get("scope", "chapter")
+    if coverage["scope"] == "full":
+        coverage["route"] = scopes.summary(state.load(directory, "goals", []))
+    elif coverage["scope"] == "targets":
+        coverage["targets"] = [g for g in state.load(directory, "goals", []) if g.get("requested")]
+    if visuals:
+        write_json(directory / "coverage.json", coverage)
     return coverage
 
 

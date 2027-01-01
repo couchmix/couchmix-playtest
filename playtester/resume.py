@@ -1,0 +1,195 @@
+"""Return to a running game, or carry its save into a new recorded session."""
+
+from __future__ import annotations
+
+from itertools import count
+from pathlib import Path
+
+from . import live, state
+
+
+def has_save(directory: Path, name: str) -> bool:
+    """A game can leave empty save folders, or keep its progress in the shared profile."""
+    root = directory.resolve() / "sessions"
+    snapshot = root / name / "save-snapshot"
+    if (
+        not snapshot.resolve().is_relative_to(root)
+        or snapshot.resolve() != snapshot
+        or not (snapshot / "save").is_dir()
+    ):
+        return False
+    found = False
+    for folder in (snapshot / "save", snapshot / "shared"):
+        # The runtime copies the whole tree and follows links. Stay inside this snapshot.
+        if folder.is_symlink():
+            return False
+        for path in folder.rglob("*"):
+            if path.is_symlink():
+                return False
+            found |= path.is_file()
+    return found
+
+
+def _on_line(root: Path, traces: dict, name: str, checkpoint: str | None) -> bool:
+    """Walk save parents, never replay branches. A pinned save can itself be a branch."""
+    seen = set()
+    while name != checkpoint:
+        if name in seen or name not in traces or traces[name].get("branched_from"):
+            return False
+        seen.add(name)
+        parent = traces[name].get("save_from")
+        if not parent or not Path(parent).is_relative_to(root):
+            return not checkpoint
+        name = Path(parent).relative_to(root).as_posix()
+        if name not in traces:
+            name = name.removesuffix("/save-snapshot")
+    return True
+
+
+def _require_save(directory: Path, session: str) -> str:
+    if Path(session).is_absolute() or ".." in Path(session).parts:
+        raise ValueError("Choose a session name inside this campaign")
+    slug = state.load(directory, "campaign", {})["game"]["slug"]
+    name = state.session_name(directory, session)
+    trace = state.read_trace(directory, name)
+    if (
+        trace.get("mode") != "live"
+        or trace.get("game", {}).get("slug") != slug
+        or trace.get("state") == "running"
+        or not has_save(directory, name)
+    ):
+        raise ValueError(
+            f"No usable {slug} save in {name}. Choose a stopped live session with save data"
+        )
+    return name
+
+
+@state.transaction
+def checkpoint(directory: Path, session: str, note: str) -> dict:
+    """Keep this save and its descendants as the default across unrelated detours."""
+    state.need_current(directory)
+    name = _require_save(directory, session)
+    notebook = state.load(directory, "notebook", {})
+    pin = {"session": name, "note": state.required(note, "where to pick up play")}
+    notebook["checkpoint"] = pin
+    state.save(directory, "notebook", notebook)
+    return {"ok": True, "checkpoint": pin}
+
+
+def plan(
+    directory: Path,
+    sessions: list[tuple[str, dict]],
+    running: list[str],
+    *,
+    save_from: str | None = None,
+    fresh: bool = False,
+) -> dict:
+    """Use the same choice in the campaign briefing and at the point of launch."""
+    if fresh and save_from is not None:
+        raise ValueError("Choose either --fresh or --save-from")
+    directory = directory.resolve()
+    root = directory / "sessions"
+    slug = state.load(directory, "campaign", {})["game"]["slug"]
+    traces = {
+        name: trace
+        for name, trace in sessions
+        if trace.get("mode") == "live" and trace.get("game", {}).get("slug") == slug
+    }
+
+    # Session creation times only have second precision. Parallel players can tie.
+    def recorded(name):
+        path = root / name / "trace.json"
+        return traces[name].get("created", ""), path.stat().st_mtime_ns
+
+    newest = sorted(traces, key=recorded, reverse=True)
+    for name in newest:
+        if name in running:
+            if fresh or save_from is not None:
+                raise ValueError(f"Stop {name} with live stop before switching saves")
+            return {"action": "attach", "session": name, "reason": "Continue the running game."}
+    if fresh:
+        return {"action": "fresh", "session": None, "reason": "A fresh start was requested."}
+    if save_from is not None:
+        name = _require_save(directory, save_from)
+        return {"action": "save", "session": name, "reason": "Use the selected save."}
+
+    pin = (state.load(directory, "notebook", {}).get("checkpoint") or {}).get("session")
+    if not pin and not sessions and not any(root.rglob("trace.json")):
+        return {"action": "fresh", "session": None, "reason": "No sessions have been recorded."}
+    for name in newest:
+        if (
+            traces[name].get("state") != "running"
+            and _on_line(root, traces, name, pin)
+            and has_save(directory, name)
+        ):
+            line = f" on the save line from {pin}" if pin else ""
+            return {
+                "action": "save",
+                "session": name,
+                "reason": f"Latest usable save{line}. Verify progress on screen after loading.",
+            }
+    what = f" from checkpoint {pin}" if pin else ""
+    return {
+        "action": "choose",
+        "session": None,
+        "reason": f"No usable save{what}. Choose --save-from NAME, replay earlier inputs with "
+        "live start --replay-from, or use --fresh to start over.",
+    }
+
+
+def _continued(directory: Path, result: dict, choice: dict) -> dict:
+    """Clear the partial-report notice only after a successful return to play."""
+    campaign = state.load(directory, "campaign", {})
+    if campaign.get("phase") == "stopped-early":
+        previous = campaign.pop("stopped", {}).get("previous")
+        campaign["phase"] = (
+            previous if previous in ("cold-start", "critique", "confirm") else "deep-explore"
+        )
+        campaign["updated"] = state.now()
+        state.save(directory, "campaign", campaign)
+    return {**result, "resume": choice}
+
+
+@state.transaction
+def resume(directory: Path, *, save_from: str | None = None, fresh: bool = False) -> dict:
+    """Reattach without sending input, or reserve and launch one new session."""
+    state.need_current(directory)
+    game = state.load(directory, "campaign", {})["game"]
+    root = directory / "sessions"
+    if root.is_symlink():
+        raise ValueError("Expected sessions inside this campaign")
+    sessions = state.sessions(directory)
+    running = {}
+    for name, trace in sessions:
+        folder = root / name
+        if (
+            trace.get("state") == "running"
+            and trace.get("game", {}).get("slug") == game["slug"]
+            and (folder / "live.json").is_file()
+        ):
+            status = live.status_session(folder)
+            if status.get("running"):
+                if status.get("session") != str(folder) or status.get("game") != game["slug"]:
+                    raise ValueError(f"The running game doesn't match session {name}")
+                running[name] = status
+    choice = plan(directory, sessions, list(running), save_from=save_from, fresh=fresh)
+    name = choice["session"]
+    if choice["action"] == "attach":
+        return _continued(directory, running[name], choice)
+    if choice["action"] == "choose":
+        raise ValueError(choice["reason"])
+    for index in count(1):
+        destination = root / f"session-{index:02}"
+        try:
+            destination.mkdir(parents=True)
+        except FileExistsError:
+            continue
+        break
+    result = live.start_session(
+        game.get("archive") or game["repo"],
+        destination,
+        slug=game["slug"],
+        build_dir=None if game.get("archive") else Path(game["app_root"]),
+        save_from=root / name if name else None,
+    )
+    return _continued(directory, result, choice)

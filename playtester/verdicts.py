@@ -8,7 +8,7 @@ import os
 import shlex
 from pathlib import Path
 
-from . import attempts, state
+from . import attempts, scope, state
 from .game import FPS, ROOT
 from .live import live_ticks
 
@@ -28,6 +28,9 @@ _GOAL = ("text", "status", "reason", "evidence", "attempts")
 
 def fingerprint(item: dict) -> str:
     keys = _FINDING if item["id"].startswith("F") else _GOAL
+    if item["id"].startswith("G"):
+        # Leave fingerprints of pre-scope goals unchanged.
+        keys += tuple(k for k in ("kind", "after", "requested", "counted", "challenge", "targets") if k in item)
     data = json.dumps({k: item.get(k) for k in keys}, sort_keys=True)
     return hashlib.sha256(data.encode()).hexdigest()
 
@@ -85,7 +88,8 @@ def packet(directory: Path) -> dict:
     folder.mkdir(exist_ok=True)
     number = len(list(folder.glob("packet-*.md"))) + 1
     path = folder / f"packet-{number:02}.md"
-    game = state.load(directory, "campaign", {})["game"]
+    campaign = state.load(directory, "campaign", {})
+    game = campaign["game"]
     lines = [
         f"# Review packet {number}: {game['title']}",
         "",
@@ -119,6 +123,22 @@ def packet(directory: Path) -> dict:
         *_facts(directory),
         "",
     ]
+    mode = campaign.get("scope")
+    if mode in ("full", "targets"):
+        lines += [
+            f"## Scope · {mode}", "", campaign["goal"], "",
+            ("Match each win or visit to the requested destination. Reject menu highlights, "
+            "duplicate runs counted as different content, and detours substituted for targets. "
+            "Check the observation against the pictures. For numbered counts, verify distinct "
+            "units in game order unless the request specifies otherwise."), "",
+        ]
+        if mode == "full":
+            lines += [
+                ("For the inventory, compare the entire list with the maps, mode and unlock "
+                "screens, endings and available script. Refute omitted paths, unplayed options "
+                "or unsupported exclusions. Confirm that the ending really ends the game or "
+                "the defined endless run."), "",
+            ]
     earlier = state.load(directory, "reviews", [])
     for item in items:
         lines += _describe(directory, folder, item, earlier)
@@ -136,15 +156,24 @@ def _describe(directory: Path, base: Path, item: dict, earlier: list[dict]) -> l
     lines = [f"## {item['id']}", ""]
     if item["id"].startswith("G"):
         lines += [f"Goal: {item['text']}", "", f"Claimed: **{item['status']}**"]
+        if item.get("kind"):
+            lines.append(f"- Route: {item['kind']}")
+        if item.get("challenge"):
+            lines.append(f"- Played: {item['challenge']}")
+        if item.get("targets"):
+            lines += [f"- {target}" for target in item["targets"]]
         if item.get("reason"):
             lines.append(f"- Reason given: {item['reason']}")
         lines += [f"- Shown in {frame(p)}" for p in item.get("evidence", [])]
         rows = {a["id"]: a for a in state.load(directory, "attempts", [])}
         for name in item.get("attempts", []):
             a = rows[name]
+            result = f"lost to {a['cause']}" if a["outcome"] == "loss" else a["outcome"]
+            place = f"{a['session']}:{a['end']}"
+            shown = "" if place in item.get("evidence", []) else f" {frame(place)}"
             lines.append(
-                f"- {name}: {a['approach']}, {a['moves']} moves in {a['seconds']}s, lost to "
-                f"{a['cause']}. {frame(a['session'] + ':' + str(a['end']))}"
+                f"- {name} · {a['challenge']}: {a['approach']}, {a['moves']} moves in "
+                f"{a['seconds']}s, {result}.{shown}"
             )
     else:
         lines += [f"**{item['title']}** ({item['category']})", "", item["summary"], ""]
@@ -229,7 +258,9 @@ def submit(
             item["status"] = "hypothesis"
         elif verdict == "refuted":
             row["claim"] = {k: item.get(k) for k in _GOAL}
-            for key in ("evidence", "reason", "closed", "attempts"):
+            if item.get("kind") or item.get("key") == "inventory":
+                scope.invalidate(rows)
+            for key in ("evidence", "reason", "closed", "attempts", "challenge"):
                 item.pop(key, None)
             item["status"] = "open"
         item["updated"] = state.now()

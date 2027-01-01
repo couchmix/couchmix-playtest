@@ -7,7 +7,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
-from . import attempts, craft, moments, state, story, verdicts
+from . import attempts, briefing, craft, moments, state, story, verdicts
 from .campaign import SEVERITY_RANK, STOPPED
 
 STYLE = """
@@ -16,6 +16,8 @@ STYLE = """
 .goal{display:grid;grid-template-columns:120px 1fr;gap:14px;padding:10px 0;border-top:1px solid var(--line)}
 .goal b{font-size:13px}.goal .reached{color:#0f5a4f}.goal .open,.goal .blocked{color:#9a3412}
 .goal .not-applicable{color:var(--muted)}
+.goal,.banner{overflow-wrap:anywhere}
+.route summary{padding:8px 0}.route{margin:0;border-bottom:1px solid var(--line)}
 .moment{background:white;border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:0 0 16px}
 .moment video{width:100%;max-width:760px;display:block;border-radius:8px;background:#071115}
 .moment fieldset{border:0;padding:0;margin:12px 0 8px;display:flex;gap:8px;flex-wrap:wrap}
@@ -47,6 +49,87 @@ document.getElementById('save').onclick=()=>{
 </script>"""
 
 CLOSED = {"reached": "Reached", "not-applicable": "Not in this game", "blocked": "Blocked", "open": "Not reached"}
+ROUTE_LABELS = {
+    "main": "Main path",
+    "side": "Side content",
+    "mode": "Modes",
+    "choice": "Player choices",
+    "system": "Game systems",
+    "ending": "Endings",
+}
+
+
+def _route_summary(route: dict, goals: list[dict]) -> str:
+    counts = route["counts"].values()
+    reached = sum(c["reached"] for c in counts)
+    total = reached + sum(c["open"] + c["blocked"] for c in counts)
+    noun = "target" if total == 1 else "targets"
+    progress = f"Reached {reached} of {total} known {noun}." if total else "No targets recorded yet."
+    if not route["audited"]:
+        audit = "The inventory still needs checking."
+    elif any(g.get("key") == "inventory" and g["waiting"] for g in goals):
+        audit = "The inventory awaits a second opinion."
+    else:
+        audit = "A second agent checked the inventory."
+    return f"{progress} {audit}"
+
+
+def _goal_groups(route: dict | None, goals: list[dict]):
+    if not route:
+        yield "", goals
+        return
+    for kind, label in ROUTE_LABELS.items():
+        counts = route["counts"][kind]
+        parts = [f"{counts[k]} {k}" for k in ("reached", "open", "blocked") if counts[k]]
+        if counts["not-applicable"]:
+            parts.append(f"{counts['not-applicable']} excluded")
+        summary = " · ".join(parts) or "No targets recorded"
+        yield f"{label} · {summary}", [x for x in goals if x.get("kind") == kind]
+    yield "Campaign goals", [x for x in goals if not x.get("kind")]
+
+
+def _goal_text(goal: dict, scoped: bool) -> str:
+    if not scoped:
+        return goal["text"]
+    after = f" (after {goal['after']})" if goal.get("after") else ""
+    text = f"{goal['id']}{after} · {goal['text']}"
+    if goal.get("challenge") and goal["challenge"] != goal["text"]:
+        text += f" — {goal['challenge']}"
+    return text
+
+
+def _goal_note(goal: dict) -> str:
+    note = goal.get("reason", "")
+    if goal.get("defer"):
+        note = f"{note} Retry plan — {goal['defer']}".strip()
+    return note
+
+
+def _link_losses(directory: Path, goals: list[dict]):
+    """A block may cite only attempts. Link their final screens in both reports."""
+    blocked = [g for g in goals if g["status"] == "blocked" and g.get("attempts")]
+    if not blocked:
+        return
+    tries = {r["id"]: r for r in state.load(directory, "attempts", [])}
+    for goal in blocked:
+        losses = [tries[key] for key in goal["attempts"] if key in tries]
+        if losses:
+            goal["challenge"] = losses[0]["challenge"]
+            places = [f"{a['session']}:{a['end']}" for a in losses]
+            goal["evidence"] = list(dict.fromkeys([*goal.get("evidence", []), *places]))
+
+
+def _observations(directory: Path, targeted: bool) -> dict:
+    looks = state.load(directory, "looks", [])
+    notes = {}
+    for name in craft.SURFACES:
+        seen = [x["note"] for x in looks if x["surface"] == name]
+        if seen or not targeted:
+            notes[name.capitalize()] = " ".join(seen) if seen else "Not looked at."
+    script = story.status(directory)
+    if script["extracted"] or not targeted:
+        notes["Script"] = _story_line(script)
+    return notes
 
 
 def gather(directory: Path, coverage: dict) -> dict:
@@ -61,18 +144,42 @@ def gather(directory: Path, coverage: dict) -> dict:
     reviewers = sorted({r["reviewer"] for r in rounds if r["relation"] != "self"})
     reached = sum(g["status"] == "reached" for g in goal_rows)
     stopped = campaign.get("stopped") if campaign["phase"] == STOPPED else None
+    targeted = campaign.get("scope") == "targets"
+    route = coverage["route"] if campaign.get("scope") == "full" else None
+    left = (stopped or {}).get("missing", [])
+    if (route or targeted) and (stopped or campaign["phase"] == "done"):
+        # Discoveries and later reviews can reopen a previously closed route.
+        left = briefing.gate(directory)["missing"]
     if stopped:
         headline = f"Stopped early. {stopped['reason'].rstrip('.')}."
+    elif campaign["phase"] == "done" and left:
+        headline = "Still in progress. This campaign has unfinished work."
     elif campaign["phase"] == "done":
         headline = f"Finished. Claims checked by {', '.join(reviewers)}."
     else:
         headline = f"Still in progress ({campaign['phase']})."
+    goals = [{**g, "waiting": g["id"] in waiting} for g in goal_rows]
+    title, progress = "How far it got", ""
+    if route or targeted:
+        _link_losses(directory, goals)
+    if route:
+        title, progress = "Full-game coverage", _route_summary(route, goals)
+    elif targeted:
+        title = "Targeted playtest"
+        targets = [g for g in goals if g.get("requested")]
+        count = sum(g["status"] == "reached" for g in targets)
+        noun = "target" if len(targets) == 1 else "targets"
+        progress = f"Reached {count} of {len(targets)} requested {noun}."
     return {
         "campaign": campaign,
         "headline": headline,
-        "done": campaign["phase"] == "done",
-        "left": [] if campaign["phase"] == "done" else (stopped or {}).get("missing", []),
-        "goals": [{**g, "waiting": g["id"] in waiting} for g in goal_rows],
+        "done": campaign["phase"] == "done" and not left,
+        "left": left,
+        "goals": goals,
+        "targeted": targeted,
+        "scope_title": title,
+        "progress": progress,
+        "groups": list(_goal_groups(route, goals)),
         "reached": reached,
         "confirmed": confirmed,
         "unreviewed": [f for f in findings if f["status"] != "dropped" and f["id"] in waiting],
@@ -81,8 +188,7 @@ def gather(directory: Path, coverage: dict) -> dict:
         "titles": {f["id"]: f["title"] for f in findings} | {g["id"]: g["text"] for g in goal_rows},
         "moments": state.load(directory, "moments", []),
         "balance": attempts.assess(directory),
-        "story": story.status(directory),
-        "looks": state.load(directory, "looks", []),
+        "observations": _observations(directory, targeted),
         "coverage": coverage,
     }
 
@@ -140,15 +246,26 @@ def _changed_severity(f: dict) -> str:
 def markdown(directory: Path, g: dict) -> str:
     game = g["campaign"]["game"]
     lines = [f"# Playtest: {game['title']}", "", f"**{g['headline']}**", ""]
+    scoped = bool(g["progress"])
     lines += [f"- Still missing: {x}" for x in g["left"]]
-    lines += ["", _played(g["coverage"]), "", "## How far it got", ""]
-    for x in g["goals"]:
-        text = f"- **{CLOSED[x['status']]}**: {x['text']}"
-        if x.get("reason"):
-            text += f" {x['reason']}"
-        if x.get("evidence"):
-            text += f" ({', '.join(x['evidence'])})"
-        lines.append(text + (" _Not checked by a second agent yet._" if x["waiting"] and x["status"] != "open" else ""))
+    lines += ["", _played(g["coverage"]), "", f"## {g['scope_title']}", ""]
+    if scoped:
+        lines += [g["progress"], ""]
+    for title, goals in g["groups"]:
+        if title:
+            lines += [f"### {title}", ""]
+        for x in goals:
+            text = f"- **{CLOSED[x['status']]}**: {_goal_text(x, scoped)}"
+            if note := _goal_note(x):
+                text += f" {note}"
+            if x.get("evidence"):
+                links = [f"[{p}]({_frame_href(p)})" if scoped else p for p in x["evidence"]]
+                text += f" ({', '.join(links)})"
+            if x["waiting"] and x["status"] != "open":
+                text += " _Not checked by a second agent yet._"
+            lines.append(text)
+        if title and goals:
+            lines.append("")
     lines += ["", "## Problems", ""]
     if not g["confirmed"]:
         lines += ["None confirmed.", ""]
@@ -171,7 +288,8 @@ def markdown(directory: Path, g: dict) -> str:
         for m in g["moments"]:
             lines.append(f"- [{m['title']}]({m['clip']}) ({m['seconds']:.0f}s). {m['question']} _{_opinions(m)}_")
         lines.append("")
-    lines += ["## Balance", ""]
+    if g["balance"] or not g["targeted"]:
+        lines += ["## Balance", ""]
     if g["balance"]:
         lines += [attempts.CAVEAT, ""]
         for part in g["balance"]:
@@ -179,13 +297,11 @@ def markdown(directory: Path, g: dict) -> str:
             lines += [f"  - {name}: {_balance_line(v)}" for name, v in part["variants"].items()]
             for cause, count in part["causes"].items():
                 lines.append(f"  - Lost {count}× to {cause}")
-    else:
+    elif not g["targeted"]:
         lines.append("Not assessed. No tries were recorded.")
-    lines += ["", "## What was looked at", ""]
-    for name in craft.SURFACES:
-        notes = [x["note"] for x in g["looks"] if x["surface"] == name]
-        lines.append(f"- **{name.capitalize()}**: {' '.join(notes) if notes else 'Not looked at.'}")
-    lines += [f"- **Script**: {_story_line(g['story'])}", ""]
+    if g["observations"]:
+        lines += ["", "## What was looked at", ""]
+        lines += [f"- **{name}**: {note}" for name, note in g["observations"].items()] + [""]
     if g["unreviewed"]:
         lines += ["## Not checked yet", "", "Only one agent has seen these. Don't act on them yet.", ""]
         lines += [f"- {f['id']} ({f['category']}): {f['title']}" for f in g["unreviewed"]]
@@ -203,34 +319,56 @@ def markdown(directory: Path, g: dict) -> str:
 def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
     """Return the page body and its script. `card` renders one finding."""
     game = g["campaign"]["game"]
+    scoped = bool(g["progress"])
+    show_clips = bool(g["moments"]) or not g["targeted"]
+    show_balance = bool(g["balance"]) or not g["targeted"]
     missing = "".join(f"<li>{escape(x)}</li>" for x in g["left"])
+    if missing:
+        missing = f"<ul>{missing}</ul>"
+        if scoped and len(g["left"]) > 5:
+            missing = f'<details><summary>{len(g["left"])} remaining tasks</summary>{missing}</details>'
     body = [
         ('<header><span class="tag">Couchmix playtest</span><nav><a href="#problems">Problems</a>'
-        '<a href="#judge">For you to judge</a><a href="#balance">Balance</a>'
-        '<a href="#sessions">Sessions</a></nav></header>'),
+        + ('<a href="#judge">For you to judge</a>' if show_clips else "")
+        + ('<a href="#balance">Balance</a>' if show_balance else "")
+        + '<a href="#sessions">Sessions</a></nav></header>'),
         f"<h1>{escape(game['title'])}</h1>",
         f'<div class="banner{" good" if g["done"] else ""}"><b>{escape(g["headline"])}</b>'
-        + (f"<ul>{missing}</ul>" if missing else "")
+        + missing
         + "</div>",
         f'<p class="muted">{escape(_played(g["coverage"]))}</p>',
-        "<h2>How far it got</h2>",
+        f'<h2>{escape(g["scope_title"])}</h2>',
     ]
-    for x in g["goals"]:
-        links = " ".join(_frame_link(directory, p) for p in x.get("evidence", []))
-        note = f'<br><span class="muted">{escape(x["reason"])}</span>' if x.get("reason") else ""
-        if x["waiting"] and x["status"] != "open":
-            note += '<br><span class="muted">Not checked by a second agent yet.</span>'
-        body.append(
-            f'<div class="goal"><b class="{x["status"]}">{CLOSED[x["status"]]}</b>'
-            f"<div>{escape(x['text'])} {links}{note}</div></div>"
-        )
+    if scoped:
+        body.append(f'<p>{escape(g["progress"])}</p>')
+    for title, goals in g["groups"]:
+        if title and not goals:
+            body.append(f'<p class="muted">{escape(title)}</p>')
+            continue
+        if title:
+            pending = any(x["status"] in ("open", "blocked") for x in goals)
+            body.append(f'<details class="route"{" open" if pending else ""}><summary>{escape(title)}</summary>')
+        for x in goals:
+            links = " ".join(f'<a href="{_frame_href(p)}">{escape(p)}</a>' for p in x.get("evidence", []))
+            note = _goal_note(x)
+            note = f'<br><span class="muted">{escape(note)}</span>' if note else ""
+            if x["waiting"] and x["status"] != "open":
+                note += '<br><span class="muted">Not checked by a second agent yet.</span>'
+            body.append(
+                f'<div class="goal"><b class="{x["status"]}">{CLOSED[x["status"]]}</b>'
+                f"<div>{escape(_goal_text(x, scoped))} {links}{note}</div></div>"
+            )
+        if title:
+            body.append("</details>")
     body.append('<section id="problems"><h2>Problems</h2><div class="findings">')
     for f in g["confirmed"]:
         extra = "" if f.get("seen_in_play") else "Found in the game's text or code. Not seen in play. "
         body.append(card(directory, f, extra + _changed_severity(f)))
     body.append("</div>" if g["confirmed"] else '</div><p class="muted">None confirmed.</p>')
-    body.append('</section><section id="judge"><h2>For you to judge</h2>')
+    body.append("</section>")
     script = ""
+    if show_clips:
+        body.append('<section id="judge"><h2>For you to judge</h2>')
     if g["moments"]:
         body.append("<p>The agent picked these but can't tell you whether they're fun.</p>")
         body += [_moment(m) for m in g["moments"]]
@@ -245,9 +383,12 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
             f'<script type="application/json" id="facts">{json.dumps(facts).replace("<", chr(92) + "u003c")}</script>'
         )
         script = SAVE
-    else:
+    elif show_clips:
         body.append('<p class="muted">No clips picked yet.</p>')
-    body.append('</section><section id="balance"><h2>Balance</h2>')
+    if show_clips:
+        body.append("</section>")
+    if show_balance:
+        body.append('<section id="balance"><h2>Balance</h2>')
     if g["balance"]:
         body.append(f'<p class="muted">{escape(attempts.CAVEAT)}</p><ul>')
         for part in g["balance"]:
@@ -256,14 +397,15 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
             nested = f"<ul>{''.join(f'<li>{x}</li>' for x in inner)}</ul>" if inner else ""
             body.append(f"<li><b>{escape(part['challenge'])}</b>: {escape(_balance_line(part))}{nested}</li>")
         body.append("</ul>")
-    else:
+    elif show_balance:
         body.append('<p class="muted">Not assessed. No tries were recorded.</p>')
-    body.append("</section><h2>What was looked at</h2><ul>")
-    for name in craft.SURFACES:
-        notes = [x["note"] for x in g["looks"] if x["surface"] == name]
-        text = " ".join(notes) if notes else "Not looked at."
-        body.append(f"<li><b>{name.capitalize()}</b>: {escape(text)}</li>")
-    body.append(f"<li><b>Script</b>: {escape(_story_line(g['story']))}</li></ul>")
+    if show_balance:
+        body.append("</section>")
+    if g["observations"]:
+        body.append("<h2>What was looked at</h2><ul>")
+        for name, text in g["observations"].items():
+            body.append(f"<li><b>{escape(name)}</b>: {escape(text)}</li>")
+        body.append("</ul>")
     if g["unreviewed"]:
         rows = "".join(f"<li>{f['id']} ({f['category']}): {escape(f['title'])}</li>" for f in g["unreviewed"])
         body.append(f"<h2>Not checked yet</h2><p>Only one agent has seen these. Don't act on them yet.</p><ul>{rows}</ul>")
@@ -280,9 +422,9 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
     return "".join(body), script
 
 
-def _frame_link(directory: Path, place: str) -> str:
+def _frame_href(place: str) -> str:
     session, frame = state.place(place)
-    return f'<a href="{quote(f"sessions/{session}/screens/{frame:03}.jpg")}">{escape(place)}</a>'
+    return quote(f"sessions/{session}/screens/{frame:03}.jpg")
 
 
 def _moment(m: dict) -> str:

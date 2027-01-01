@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import attempts, craft, goals, moments, state, story, verdicts
+from . import attempts, craft, goals, moments, resume, scope, state, story, verdicts
 from .campaign import STOPPED, compute_coverage
 from .live import status_session
 
 
-def _running(directory: Path) -> list[str]:
+def _running(directory: Path, sessions) -> list[str]:
     out = []
-    for name, trace in state.sessions(directory):
+    for name, trace in sessions:
         folder = directory / "sessions" / name
         live = trace.get("state") == "running" and (folder / "live.json").is_file()
         if live and status_session(folder).get("running"):
@@ -19,39 +19,54 @@ def _running(directory: Path) -> list[str]:
     return out
 
 
-def gate(directory: Path) -> dict:
+def gate(directory: Path, *, running=None) -> dict:
     """Everything that still has to happen before the campaign can be called done."""
     directory = Path(directory).resolve()
     state.need_current(directory)
+    mode = state.load(directory, "campaign", {}).get("scope", "chapter")
+    targeted = mode == "targets"
     parts = {
         "play": goals.missing(directory),
-        "look": craft.missing(directory),
-        "story": story.missing(directory),
-        "moments": moments.missing(directory),
+        "look": [] if targeted else craft.missing(directory),
+        "story": [] if targeted else story.missing(directory),
+        "moments": [] if targeted else moments.missing(directory),
         "review": verdicts.missing(directory),
     }
-    running = _running(directory)
+    if mode == "full":
+        parts["inventory"] = []
+        if not scope.summary(state.load(directory, "goals", []))["audited"]:
+            parts["inventory"].append("Check for missed content and submit campaign route audit")
+        for lead in state.load(directory, "notebook", {}).get("leads", []):
+            if lead["status"] == "open":
+                parts["inventory"].append(f"Resolve {lead['id']}: {lead['text']}")
+    if running is None:
+        running = _running(directory, state.sessions(directory))
     if running:
         parts["sessions"] = [f"Stop {name} (live stop)" for name in running]
     missing = [line for lines in parts.values() for line in lines]
-    return {"ok": True, "done": not missing, "missing": missing, "by_part": parts}
+    return {"ok": True, "scope": mode, "done": not missing, "missing": missing, "by_part": parts}
 
 
 def next_step(directory: Path) -> dict:
     """A short briefing that lets an agent with no memory of the campaign carry on."""
     directory = Path(directory).resolve()
-    left = gate(directory)["by_part"]
-    campaign = state.load(directory, "campaign", {})
-    coverage = compute_coverage(directory)
-    notebook = state.load(directory, "notebook", {})
     everything = state.sessions(directory)
-    last = max(everything, key=lambda x: x[1].get("created", ""), default=None)
+    running_names = _running(directory, everything)
+    left = gate(directory, running=running_names)["by_part"]
+    campaign = state.load(directory, "campaign", {})
+    coverage = compute_coverage(directory, sessions=everything, visuals=False)
+    notebook = state.load(directory, "notebook", {})
+    mode = campaign.get("scope", "chapter")
+    plan = resume.plan(directory, everything, running_names)
+    last = max(
+        everything, key=lambda x: (x[0] in running_names, x[1].get("created", "")), default=None
+    )
     session = None
     if last:
         name, trace = last
         folder = directory / "sessions" / name
         frame = trace["frames"][-1] if trace["frames"] else None
-        running = name in _running(directory)
+        running = name in running_names
         session = {
             "session": str(folder),
             "running": running,
@@ -59,19 +74,63 @@ def next_step(directory: Path) -> dict:
             "screen": str(folder / frame["file"]) if frame else None,
             "last_note": next((r["cue"] for r in reversed(trace["frames"]) if r.get("cue")), ""),
         }
-        if not running and (folder / "save-snapshot/save").is_dir():
+        if mode == "chapter" and not running and (folder / "save-snapshot/save").is_dir():
             session["continue_with"] = f"live start ... --save-from {folder}"
-    if session and session["running"] and left["play"]:
+    rows = state.load(directory, "goals", [])
+    queue = scope.pending(rows)
+    scoped = mode != "chapter"
+    if scoped and left["play"]:
+        if rows[0]["status"] == "open":
+            task = left["play"][0]
+        elif queue:
+            target = queue[0]
+            task = f"Play {target['id']} · {target['text']}."
+            if target.get("defer") or target["status"] == "blocked":
+                task += (
+                    f" Retry with a different approach. {target.get('defer') or target['reason']}"
+                )
+        else:
+            task = left["play"][0]
+        advice = f"{task} " + (
+            plan["reason"]
+            if plan["action"] == "choose"
+            else "Use campaign resume, inspect the screen and continue."
+        )
+    elif session and session["running"] and left["play"]:
         advice = f"Carry on in {session['session']}. Open {session['screen']}, then act"
     elif left["play"]:
         advice = "Start a session and play. " + left["play"][0]
-    elif campaign["phase"] in ("cold-start", "deep-explore"):
+    elif mode != "targets" and campaign["phase"] in ("cold-start", "deep-explore"):
         advice = "Play goals are closed. Move on with campaign note --phase critique"
     else:
-        rest = [x for part in ("look", "story", "moments", "sessions", "review") for x in left.get(part, [])]
+        rest = [
+            x
+            for part in ("look", "story", "inventory", "moments", "sessions", "review")
+            for x in left.get(part, [])
+        ]
         advice = rest[0] if rest else "Nothing is missing. Finish with campaign note --phase done"
+    # A large game can have hundreds of targets. Keep the handoff small and the ledger complete.
+    visible = rows
+    parts = attempts.assess(directory)
+    if scoped and len(rows) > 20:
+        visible = [g for g in rows if g.get("key")] + queue[:8]
+        left["play"] = left["play"][:8] + (
+            [f"See campaign gate for {len(left['play']) - 8} more"] if len(left["play"]) > 8 else []
+        )
+        parts = parts[-8:]
+    recent = state.load(directory, "attempts", [])[-4:]
     return {
         "ok": True,
+        "scope": mode,
+        "recent_tries": [
+            {k: a[k] for k in ("challenge", "approach", "outcome", "cause", "session", "end")}
+            for a in recent
+        ],
+        "goal": campaign["goal"],
+        "resume": plan,
+        "checkpoint": notebook.get("checkpoint"),
+        "next_target": queue[0] if queue else None,
+        "route": coverage.get("route"),
         "game": campaign["game"]["title"],
         "target": campaign["target"],
         "phase": campaign["phase"],
@@ -79,7 +138,12 @@ def next_step(directory: Path) -> dict:
         "played_seconds": coverage["total_play_seconds"],
         "seconds_by_stage": coverage["seconds_by_stage"],
         "goals": [
-            {k: g[k] for k in ("id", "status", "text")} for g in state.load(directory, "goals", [])
+            {
+                k: g[k]
+                for k in ("id", "status", "text", "kind", "after", "defer", "challenge")
+                if k in g
+            }
+            for g in visible
         ],
         "last_session": session,
         "controls": notebook.get("discovered_controls", {}),
@@ -88,7 +152,7 @@ def next_step(directory: Path) -> dict:
         "recent_notes": [n["text"] for n in notebook.get("notes", [])[-5:]],
         "attempts": [
             f"{a['challenge']}: {a['wins']} wins, {a['losses']} losses. {a['verdict']}"
-            for a in attempts.assess(directory)
+            for a in parts
         ],
         "runtime_errors": coverage["runtime_errors"],
         "missing": left,
@@ -103,8 +167,10 @@ def end_early(directory: Path, reason: str) -> dict:
     if not left:
         raise ValueError("Nothing is missing. Use campaign note --phase done")
     campaign = state.load(directory, "campaign", {})
+    previous = (campaign.get("stopped") or {}).get("previous", campaign["phase"])
     campaign["phase"] = STOPPED
     campaign["stopped"] = {
+        "previous": previous,
         "reason": state.required(reason, "why it stops here"),
         "missing": left,
         "at": state.now(),

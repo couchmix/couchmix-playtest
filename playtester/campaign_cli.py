@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import attempts, briefing, craft, goals, moments, state, story, verdicts
+from . import attempts, briefing, craft, goals, moments, resume, scope, state, story, verdicts
 
 COMMANDS = {
-    "next", "gate", "end-early", "goal", "attempt", "look", "story", "review", "moment",
+    "next", "resume", "expand", "checkpoint", "route", "gate", "end-early", "goal", "attempt", "look", "story", "review", "moment",
 }  # fmt: skip
 AT = "Where it shows, as session:frame (repeatable)"
 
@@ -25,6 +25,35 @@ def _pairs(items) -> dict[str, str]:
 def add_parsers(subs):
     p = subs.add_parser("next", help="Where the campaign stands and what to do next")
     p.add_argument("campaign", type=Path)
+
+    p = subs.add_parser("resume", help="Reattach to the running game or start from a campaign save")
+    p.add_argument("campaign", type=Path)
+    choice = p.add_mutually_exclusive_group()
+    choice.add_argument("--save-from", help="Name of a stopped session in this campaign")
+    choice.add_argument("--fresh", action="store_true", help="Start a separate fresh run")
+
+    p = subs.add_parser("checkpoint", help="Prefer this save and its descendants over detours")
+    p.add_argument("campaign", type=Path)
+    p.add_argument("session")
+    p.add_argument("--note", required=True, help="Where progress stands and how to continue")
+
+    p = subs.add_parser("expand", help="Keep existing play and extend the scope to the whole game")
+    p.add_argument("campaign", type=Path)
+
+    p = subs.add_parser("route", help="Map full-game content or defer a scoped target for retry")
+    p.add_argument("campaign", type=Path)
+    acts = p.add_subparsers(dest="action", required=True)
+    a = acts.add_parser("add", help="Add named full-game targets to the goal list")
+    a.add_argument("kind", choices=scope.KINDS)
+    a.add_argument("names", nargs="+")
+    a.add_argument("--after", help="Prerequisite route goal ID")
+    a = acts.add_parser("defer", help="Try another target first, then retry this one")
+    a.add_argument("goal")
+    a.add_argument("--note", required=True)
+    a = acts.add_parser("audit", help="Submit the complete inventory for independent review")
+    a.add_argument("--at", action="append", required=True, help=AT)
+    a.add_argument("--reason", required=True, help="How the inventory was checked for missing content")
+    a.add_argument("--absent", action="append", help="kind=why for each absent kind (repeatable)")
 
     p = subs.add_parser("gate", help="List what still stops the campaign from being done")
     p.add_argument("campaign", type=Path)
@@ -44,7 +73,7 @@ def add_parsers(subs):
     a.add_argument("status", choices=goals.CLOSED)
     a.add_argument("--at", action="append", help=AT)
     a.add_argument("--reason", default="")
-    a.add_argument("--challenge", default="", help="For blocked: the challenge the losses are under")
+    a.add_argument("--challenge", default="", help="Challenge name for losses or counted units without an attempt")
     a = acts.add_parser("reopen")
     a.add_argument("goal")
 
@@ -88,6 +117,7 @@ def add_parsers(subs):
     a = acts.add_parser("read", help="Next unread lines")
     a.add_argument("--note", default="", help="What the previous batch showed")
     a.add_argument("--path", help="Only files starting with this path")
+    a.add_argument("--repeat", action="store_true", help="Show the current batch again after a handoff")
     a = acts.add_parser("saw", help="Mark a line as seen on screen")
     a.add_argument("line")
     a.add_argument("--session", required=True)
@@ -134,6 +164,18 @@ def run(args) -> dict:
     action = getattr(args, "action", None)
     if command == "next":
         return briefing.next_step(camp)
+    if command == "resume":
+        return resume.resume(camp, save_from=args.save_from, fresh=args.fresh)
+    if command == "checkpoint":
+        return resume.checkpoint(camp, args.session, args.note)
+    if command == "expand":
+        return scope.expand(camp)
+    if command == "route":
+        if action == "add":
+            return scope.add(camp, args.kind, args.names, after=args.after)
+        if action == "defer":
+            return scope.defer(camp, args.goal, args.note)
+        return scope.audit(camp, at=args.at, reason=args.reason, absent=_pairs(args.absent))
     if command == "gate":
         return briefing.gate(camp)
     if command == "end-early":
@@ -179,7 +221,7 @@ def run(args) -> dict:
         if action == "extract":
             return story.extract(camp)
         if action == "read":
-            return story.read(camp, note=args.note, path=args.path)
+            return story.read(camp, note=args.note, path=args.path, repeat=args.repeat)
         if action == "saw":
             return story.saw(camp, args.line, args.session, args.frame)
         if action == "stop":

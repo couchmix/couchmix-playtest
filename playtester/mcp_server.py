@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import campaign_cli
+from . import campaign_cli, scope
 from .campaign import (
     CATEGORIES,
     PHASES,
@@ -46,6 +46,10 @@ TOOLS = [
                 "target": {"type": "string"},
                 "directory": {"type": "string"},
                 "goal": {"type": "string"},
+                "scope": {"type": "string", "enum": list(scope.SCOPES), "description": "chapter by default, full for the whole game, targets inferred for selectors"},
+                **{k: {"type": "array", "items": {"type": "string"}} for k in ("levels", "rooms", "missions", "focus")},
+                "count": {"type": "integer", "minimum": 1, "description": "Number of distinct units to test"},
+                "unit": {"type": "string", "description": "Singular unit for count, default level"},
                 "slug": {"type": "string"},
                 "build_dir": {"type": "string"},
                 "build": {"type": "boolean"},
@@ -256,7 +260,7 @@ TOOLS = [
     {
         "name": "campaign_command",
         "description": (
-            "Run any other campaign command with its command-line arguments: next, gate, end-early, "
+            "Run any other campaign command with its command-line arguments: next, gate, resume, checkpoint, expand, route, end-early, "
             "goal, attempt, look, story, review, moment. Example: "
             '["goal", "/path/to/campaign", "close", "G01", "reached", "--at", "cold-start:18"]'
         ),
@@ -328,6 +332,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             args["target"],
             Path(args["directory"]),
             goal=args.get("goal"),
+            **{k: args.get(k) for k in ("scope", "levels", "rooms", "missions", "focus", "count", "unit")},
             slug=args.get("slug"),
             build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
             build=bool(args.get("build", False)),

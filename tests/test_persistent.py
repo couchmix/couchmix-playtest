@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 import cli
-from playtester import attempts, briefing, craft, goals, moments, state, story, verdicts
+from playtester import attempts, briefing, craft, goals, moments, scope, state, story, verdicts
 from playtester.campaign import (
     add_finding,
     compute_coverage,
@@ -400,7 +400,10 @@ def test_script_is_closed_while_blind_then_read_in_order(camp):
     assert result["flagged"][0]["flags"] == ["keyboard or mouse prompt"]
     assert rows[1]["path"] == "src/talk.ts" and rows[1]["line"] == 3
 
-    assert len(story.read(camp)["lines"]) == 3
+    batch = story.read(camp)
+    assert len(batch["lines"]) == 3
+    assert story.read(camp, repeat=True) == batch
+    assert story.status(camp)["read"] == 0
     assert story.missing(camp)
     with pytest.raises(ValueError, match="--note"):
         story.read(camp)
@@ -496,7 +499,8 @@ def test_next_tells_a_newcomer_how_to_go_on(camp):
 
 
 @needs_ffmpeg
-def test_a_whole_campaign_can_finish(camp):
+@pytest.mark.parametrize("expand", [False, True])
+def test_a_whole_campaign_can_finish(camp, expand):
     a = record(camp, "a", play(20), film=True)
     record(camp, "b", play(4), save_from="a")
     goals.close(camp, "G01", "reached", at=["a:2"])
@@ -525,6 +529,54 @@ def test_a_whole_campaign_can_finish(camp):
     assert briefing.gate(camp)["done"]
     update_notebook(camp, phase="done")
     assert render_campaign(camp)["headline"] == "Finished. Claims checked by Neon."
+    if not expand:
+        return
+
+    # Promote the same finished chapter. A previous reading waiver does not carry over.
+    scope.expand(camp)
+    assert not verdicts.waiting(camp)
+    assert story.missing(camp)
+    with pytest.raises(ValueError, match="remaining"):
+        story.stop(camp, "only the first chapter")
+    story.read(camp)
+    story.read(camp, note="The pilot points the way")
+    audit = {"at": ["a:18"], "reason": "Compared the map and the route list", "absent": {}}
+    with pytest.raises(ValueError, match="main play and an ending"):
+        scope.audit(camp, **audit)
+    main, boss = scope.add(camp, "main", ["Rapids", "Waterfall"])["added"]
+    ending = scope.add(camp, "ending", ["Harbor"], after=boss["id"])["added"][0]
+    with pytest.raises(ValueError, match="Resolve"):
+        goals.close(camp, ending["id"], "reached", at=["a:20"])
+    win(camp, "a", 4, 8, challenge="Rapids")
+    goals.close(camp, main["id"], "reached", at=["a:8"])
+    assert briefing.next_step(camp)["next_target"]["text"] == "Waterfall"
+    win(camp, "a", 8, 18, challenge="Waterfall")
+    goals.close(camp, boss["id"], "reached", at=["a:18"])
+    goals.close(camp, ending["id"], "reached", at=["a:20"])
+    with pytest.raises(ValueError, match="absent kinds"):
+        scope.audit(camp, **audit)
+    audit["absent"] = {"side": "Linear river", "mode": "Story only", "choice": "Only Otto", "system": "No upgrades"}
+    check = scope.audit(camp, **audit)["goal"]
+    assert not briefing.gate(camp)["done"]
+    packet = verdicts.packet(camp)
+    text = (camp / packet["packet"]).read_text()
+    assert "Waterfall (reached)" in text and "No side" in text
+    for name in packet["items"]:
+        submit(camp, name, "upheld")
+    assert briefing.gate(camp)["done"]
+    update_notebook(camp, phase="done")
+    submit(camp, boss["id"], "refuted")
+    assert not briefing.gate(camp)["done"]
+    assert not compute_coverage(camp)["route"]["audited"]
+    assert "Finished" not in render_campaign(camp)["headline"]
+    assert briefing.next_step(camp)["phase"] != "done"
+    goals.close(camp, boss["id"], "reached", at=["a:18"])
+    scope.audit(camp, **audit)
+    scope.add(camp, "side", ["Flooded cave"])
+    assert state.pick(state.load(camp, "goals", []), check["id"], "goal")["status"] == "open"
+    assert briefing.next_step(camp)["next_target"]["text"] == "Flooded cave"
+    with pytest.raises(ValueError, match="Finish all known"):
+        scope.audit(camp, **audit)
 
 
 def _add_goals(folder, who):
@@ -554,3 +606,168 @@ def test_every_new_command_is_reachable_over_mcp(camp):
     # Bad words come back as an error. The server has to survive them.
     assert call("goal", str(camp), "close", "G07", "maybe")[0]
     assert call("--help")[0]
+
+
+def test_targeted_mixed_selection_through_cli(tmp_path, game, capsys):
+    folder = tmp_path / "named"
+    assert cli.main([
+        "campaign", "init", str(game), "--out", str(folder), "--levels", "1,4", "5",
+        "--room", "7", "--mission", "X", "--focus", "Buy a raft"
+    ]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["scope"] == "targets"
+    assert result["targets"] == ["Level 1", "Level 4", "Level 5", "Room 7", "Mission X", "Buy a raft"]
+    assert not (folder / "script.json").exists()
+    record(folder, "a", play(20))
+    goals.close(folder, "G01", "reached", at=["a:1"])
+    with pytest.raises(ValueError, match="win or score"):
+        goals.close(folder, "G02", "reached", at=["a:4"], reason="Found a raft")
+    with pytest.raises(ValueError, match="skipped"):
+        goals.close(folder, "G02", "not-applicable", reason="No direct selection")
+    for i, name in enumerate(("1 River", "4 Falls", "5 Rapids", "X Escort")):
+        end = (i + 1) * 4
+        win(folder, "a", end - 4, end, challenge=name)
+        key = ("G02", "G03", "G04", "G06")[i]
+        goals.close(folder, key, "reached", at=[f"a:{end}"], reason="The raft docks.")
+    with pytest.raises(ValueError, match="doesn't match Level 4"):
+        goals.close(folder, "G03", "reached", at=["a:4"], reason="Took a detour")
+    with pytest.raises(ValueError, match="--reason"):
+        goals.close(folder, "G05", "reached", at=["a:18"])
+    goals.close(folder, "G05", "reached", at=["a:18"], reason="Room 7 holds a store.")
+    goals.close(folder, "G07", "reached", at=["a:19"], reason="The price changed.")
+    assert "review" in briefing.next_step(folder)["next"]
+    for name in verdicts.packet(folder)["items"]:
+        submit(folder, name, "upheld")
+    assert briefing.gate(folder)["done"]
+    update_notebook(folder, phase="done")
+    render_campaign(folder)
+    text = (folder / "summary.md").read_text()
+    assert "Reached 6 of 6 requested targets" in text and "4 Falls" in text
+    assert "first chapter" not in text and "The price changed." in text
+    scope.expand(folder)
+    assert not briefing.gate(folder)["done"] and not verdicts.waiting(folder)
+    assert briefing.next_step(folder)["scope"] == "full"
+
+
+def test_count_is_distinct_from_number_and_retries_do_not_count(tmp_path, game):
+    camp = tmp_path / "count"
+    init_campaign(game, camp, count=2)
+    record(camp, "a", play())
+    goals.close(camp, "G01", "reached", at=["a:1"])
+    for i, name in enumerate(("Falls", "falls", "River")):
+        win(camp, "a", 4 * i, 4 * (i + 1), challenge=name)
+    assert briefing.next_step(camp)["next_target"]["text"] == "Distinct level 1 of 2"
+    goals.close(camp, "G02", "reached", at=["a:4"], reason="Steep drop")
+    with pytest.raises(ValueError, match="already counts"):
+        goals.close(camp, "G03", "reached", at=["a:8"], reason="New strategy")
+    with pytest.raises(ValueError, match="match the recorded"):
+        goals.close(camp, "G03", "reached", at=["a:8"], reason="New strategy", challenge="River")
+    with pytest.raises(ValueError, match="Reopen it"):
+        attempts.remove(camp, "A01", "wrong attempt")
+    goals.close(camp, "G03", "reached", at=["a:12"], reason="Clear path")
+    assert not briefing.gate(camp)["by_part"]["play"]
+
+
+def test_counted_rooms_need_live_play_and_names(tmp_path, game):
+    camp = tmp_path / "rooms"
+    init_campaign(game, camp, count=2, unit="room")
+    record(camp, "a", play(2, stage="menu") + play(5))
+    record(camp, "b", play(3), replayed=2, branch="a")
+    params = {"challenge": "Atrium", "reason": "One locked door"}
+    with pytest.raises(ValueError, match="replayed"):
+        goals.close(camp, "G02", "reached", at=["b:2"], **params)
+    with pytest.raises(ValueError, match="--stage"):
+        goals.close(camp, "G02", "reached", at=["a:2"], **params)
+    with pytest.raises(ValueError, match="--challenge"):
+        goals.close(camp, "G02", "reached", at=["a:3"], reason="One locked door")
+    goals.close(camp, "G02", "reached", at=["a:3"], **params)
+    with pytest.raises(ValueError, match="different moment"):
+        goals.close(camp, "G03", "reached", at=["a:3"], challenge="Sanctum", reason="Three exits")
+    with pytest.raises(ValueError, match="already counts"):
+        goals.close(camp, "G03", "reached", at=["a:7"], **params)
+
+
+@pytest.mark.parametrize("mode", ["full", "targets"])
+def test_stuck_targets_rotate_and_never_satisfy_scope(tmp_path, game, mode):
+    camp = tmp_path / mode
+    if mode == "targets":
+        init_campaign(game, camp, rooms=["Dam", "Cave"])
+        one, two = "G02", "G03"
+    else:
+        init_campaign(game, camp, scope="full")
+        one, two = [g["id"] for g in scope.add(camp, "main", ["Dam", "Cave"])["added"]]
+        scope.add(camp, "ending", ["Drain"], after=one)
+        with pytest.raises(ValueError, match="route audit"):
+            goals.close(camp, "G07", "reached")
+    record(camp, "a", play(6) + play(3, "ls-left"))
+    goals.close(camp, "G01", "reached", at=["a:2"])
+    scope.defer(camp, one, "Return from the other bank")
+    assert briefing.next_step(camp)["next_target"]["id"] == two
+    scope.defer(camp, two, "Bring the key")
+    assert "other bank" in briefing.next_step(camp)["next"]
+    for i, approach in enumerate(("sprint", "sprint", "swim")):
+        lose(camp, "a", i * 3, i * 3 + 3, challenge="Dam", approach=approach)
+    goals.close(camp, one, "blocked", reason="Gate closed", challenge="Dam")
+    submit(camp, one, "upheld")
+    assert any(f"{one} is blocked" in x for x in briefing.gate(camp)["missing"])
+    with pytest.raises(ValueError, match="Not done yet"):
+        update_notebook(camp, phase="done")
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"scope": "full", "rooms": ["7"]}, {"scope": "targets"}, {"count": 0}, {"count": -2},
+    {"unit": "room"}, {"levels": ["1", " 1 "]}, {"focus": [" "]}, {"rooms": "123"},
+])
+def test_invalid_scopes_do_not_create_campaigns(tmp_path, game, kwargs):
+    folder = tmp_path / "new"
+    with pytest.raises(ValueError):
+        init_campaign(game, folder, **kwargs)
+    assert not folder.exists()
+
+
+def test_selectors_and_route_commands_over_mcp(tmp_path, game):
+    camp = str(tmp_path / "scoped")
+
+    def call(name, **args):
+        message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
+        message["params"] = {"name": name, "arguments": args}
+        response = handle_message(message)["result"]
+        assert not response["isError"], response
+        return json.loads(response["content"][0]["text"])
+
+    result = call("campaign_init", target=str(game), directory=camp, levels=["1", "3"], missions=["X"])
+    assert result["targets"] == ["Level 1", "Level 3", "Mission X"]
+    call("campaign_command", args=["route", camp, "defer", "G02", "--note", "Come back with key"])
+    assert call("campaign_command", args=["next", camp])["next_target"]["id"] == "G03"
+    call("campaign_command", args=["expand", camp])
+    call("campaign_command", args=["route", camp, "add", "mode", "Sprint", "Endless"])
+    assert call("campaign_coverage", campaign=camp)["route"]["counts"]["mode"]["open"] == 2
+
+
+def test_access_play_is_distinct_from_a_completed_target(tmp_path, game):
+    camp = tmp_path / "access"
+    init_campaign(game, camp, levels=["5"])
+    record(camp, "a", play(3, stage="menu") + play())
+    win(camp, "a", 0, 3, challenge="5")
+    with pytest.raises(ValueError, match="live gameplay"):
+        goals.close(camp, "G02", "reached", at=["a:3", "a:6"], reason="Made it")
+    for change in ({"mode": "sweep"}, {"game": {"slug": "other"}}):
+        folder = record(camp, next(iter(change)), play())
+        path = folder / "trace.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), **change}))
+        with pytest.raises(ValueError, match="live session of raft"):
+            goals.close(camp, "G01", "reached", at=[folder.name + ":3"])
+
+
+def test_long_campaign_handoff_stays_short_but_gate_keeps_the_whole_list(tmp_path, game):
+    camp = tmp_path / "long"
+    init_campaign(game, camp, scope="full")
+    record(camp, "run", play())
+    goals.close(camp, "G01", "reached", at=["run:1"])
+    scope.add(camp, "main", [f"River {n}" for n in range(150)])
+    lose(camp, "run")
+    step = briefing.next_step(camp)
+    assert step["recent_tries"][0]["cause"] == "a rock"
+    assert step["next_target"]["text"] == "River 0"
+    assert len(step["goals"]) < 20 and len(step["missing"]["play"]) < 10
+    assert any("River 149" in x for x in briefing.gate(camp)["missing"])

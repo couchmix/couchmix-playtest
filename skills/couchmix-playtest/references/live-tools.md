@@ -19,7 +19,16 @@ Format: `<controls>:<hold_ticks>[:<release_ticks>]` at **60 ticks = 1 second**.
 ## Campaign commands
 
 ```bash
-./playtest campaign init <game> [--out <dir>] [--goal "..."] [--build] [--game <slug>]
+./playtest campaign init <game> [--out <dir>] [--goal "..."] [--build] [--game <slug>] [--scope chapter|full|targets]
+# Selectors imply targets. --level also accepts --levels 1,4,5. Room, mission and focus repeat.
+./playtest campaign init <game> --levels 1 4 5 --room 7 --mission "The Crossing" --focus "Try the ferry"
+./playtest campaign init <game> --count 3 [--unit level]
+./playtest campaign expand <camp>                    # extend a chapter or targeted run to the full game
+./playtest campaign resume <camp> [--save-from <name> | --fresh]
+./playtest campaign checkpoint <camp> <name> --note "Where to continue"
+./playtest campaign route <camp> add main|side|mode|choice|system|ending "name" ["another"] [--after G08]
+./playtest campaign route <camp> defer G08 --note "retry plan"
+./playtest campaign route <camp> audit --at session:frame --reason "how checked" [--absent "choice=only one car"]
 ./playtest campaign next <camp>                     # where things stand, what to do next
 ./playtest campaign gate <camp>                     # what still stops it from being done
 ./playtest campaign end-early <camp> --reason "..."
@@ -31,7 +40,7 @@ Format: `<controls>:<hold_ticks>[:<release_ticks>]` at **60 ticks = 1 second**.
 
 ./playtest campaign goal <camp> list
 ./playtest campaign goal <camp> add "Beat Smokestack"
-./playtest campaign goal <camp> close G02 reached --at session:frame [--at session:frame]
+./playtest campaign goal <camp> close G02 reached --at session:frame [--at session:frame] [--reason "..."] [--challenge "..."]
 ./playtest campaign goal <camp> close G05 not-applicable --reason "..."
 ./playtest campaign goal <camp> close G03 blocked --challenge "1-4" --reason "..."
 ./playtest campaign goal <camp> reopen G02
@@ -46,6 +55,7 @@ Format: `<controls>:<hold_ticks>[:<release_ticks>]` at **60 ticks = 1 second**.
   --at session:frame [--image evidence/x.png] [--absent]
 
 ./playtest campaign story <camp> extract|status|read [--note "..."] [--path src/levels]
+./playtest campaign story <camp> read --repeat      # recover a pending batch after a handoff
 ./playtest campaign story <camp> saw T0012 --session <name> --frame <n>
 ./playtest campaign story <camp> stop --reason "..."
 
@@ -123,4 +133,4 @@ Screens are numbered with at least three digits (`007.jpg`, `1000.jpg`), so sort
 
 ## Optional MCP Server
 
-Any MCP-capable client can launch `./playtest mcp` (stdio JSON-RPC 2.0) to call `campaign_*` and `live_*` tools directly instead of shelling out to the CLI. `campaign_command` takes the arguments of any campaign command above, such as `["next", "/path/to/camp"]`.
+Any MCP-capable client can launch `./playtest mcp` (stdio JSON-RPC 2.0) to call `campaign_*` and `live_*` tools directly instead of shelling out to the CLI. For `campaign_init`, use `scope`, string arrays `levels`, `rooms`, `missions`, `focus`, integer `count` and singular `unit`. `campaign_command` takes the arguments of any campaign command above, such as `["next", "/path/to/camp"]`.

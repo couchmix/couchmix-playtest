@@ -63,6 +63,10 @@ def save(directory: Path, name: str, data):
     write_json(directory / f"{name}.json", data)
     if name != "campaign":
         campaign = load(directory, "campaign", {})
+        if (name == "goals" and campaign.get("scope") in ("full", "targets")
+                and campaign.get("phase") == "done"
+                and any(g["status"] in ("open", "blocked") for g in data)):
+            campaign["phase"] = "critique" if (directory / "script.json").exists() else "deep-explore"
         campaign["updated"] = now()
         write_json(directory / "campaign.json", campaign)
 
@@ -130,7 +134,13 @@ def sessions(directory: Path) -> list[tuple[str, dict]]:
 
 def live_frame(directory: Path, session: str, frame: int) -> dict:
     """A frame the agent reached by playing. Boot and replayed frames prove nothing new."""
-    frames = read_trace(directory, session)["frames"]
+    trace = read_trace(directory, session)
+    campaign = load(directory, "campaign", {})
+    if campaign.get("scope") in ("full", "targets"):
+        slug = campaign["game"]["slug"]
+        if trace.get("mode") != "live" or trace.get("game", {}).get("slug") != slug:
+            raise ValueError(f"{session} is not a live session of {slug}")
+    frames = trace["frames"]
     if not 0 <= int(frame) < len(frames):
         raise ValueError(f"Session {session} has frames 0–{len(frames) - 1}, not {frame}")
     row = frames[int(frame)]

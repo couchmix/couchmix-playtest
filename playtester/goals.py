@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import state
+from . import scope, state
 
 SEEDS = (
     ("play", "Get past the menus into real play."),
@@ -89,12 +89,15 @@ def close(
     state.need_current(directory)
     rows = state.load(directory, "goals", [])
     goal = state.pick(rows, goal_id, "goal")
+    if goal.get("key") == "inventory" and status != "open":
+        raise ValueError("Use campaign route audit to check the complete inventory")
     places = state.places(directory, at)
-    for session, frame in places:
-        state.live_frame(directory, session, frame)
+    frames = [state.live_frame(directory, session, frame) for session, frame in places]
     update = {"status": status, "reason": " ".join(reason.split()), "closed": state.now()}
+    if goal.get("kind") or goal.get("key") == "inventory":
+        scope.invalidate(rows)
     if status == "open":
-        for name in ("evidence", "reason", "closed", "attempts"):
+        for name in ("evidence", "reason", "closed", "attempts", "challenge", "defer", "turn"):
             goal.pop(name, None)
         goal["status"] = "open"
         state.save(directory, "goals", rows)
@@ -125,7 +128,10 @@ def close(
             raise ValueError("Try at least two different approaches before giving up")
         update["attempts"] = [a["id"] for a in tries]
     update["evidence"] = [f"{s}:{f}" for s, f in places]
-    goal.pop("attempts", None)
+    if goal.get("requested") or goal.get("kind"):
+        scope.check_evidence(directory, rows, goal, places, frames, " ".join(challenge.split()), update)
+    for field in ("attempts", "challenge", "defer", "turn"):
+        goal.pop(field, None)
     goal.update(update)
     state.save(directory, "goals", rows)
     return {"ok": True, "goal": goal}
@@ -133,7 +139,18 @@ def close(
 
 def missing(directory: Path) -> list[str]:
     rows = state.load(directory, "goals", [])
-    out = [f"{r['id']} is open: {r['text']}" for r in rows if r["status"] == "open"]
+    mode = state.load(directory, "campaign", {}).get("scope", "chapter")
+    out = [
+        f"{r['id']} is {r['status']}: {r['text']}" for r in rows
+        if r.get("key") != "inventory" and (r["status"] == "open" or (mode != "chapter" and r["status"] == "blocked"))
+    ]
+    if mode == "targets":
+        return out
+    if mode == "full":
+        for kind in ("main", "ending"):
+            if not any(r.get("kind") == kind and r["status"] != "not-applicable" for r in rows):
+                out.append(f"Map the {kind} content with campaign route add {kind}")
+        return out
     own = sum(1 for r in rows if not r.get("key"))
     if own < MIN_OWN_GOALS:
         out.append(

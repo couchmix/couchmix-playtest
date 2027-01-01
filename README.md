@@ -15,7 +15,7 @@ Point it at **any** Couchmix game directory, repository, or `.tar.gz` release ar
 
 ### 1. Playtest campaign (recommended)
 
-Ask Claude, Codex or Gemini to playtest a game with the `couchmix-playtest` skill. The agent plays through the real Couchmix runtime with the game frozen while it thinks. A campaign can only be called done when:
+Ask Claude, Codex or Gemini to playtest a game with the `couchmix-playtest` skill. The agent plays through the real Couchmix runtime with the game frozen while it thinks. With no scope specified, a chapter campaign can only be called done when:
 
 - its goals are closed: real play, a finished level, a finished first chapter, a failure, several characters, a save, and at least two goals specific to the game
 - every surface was looked at on purpose, including motion from film strips
@@ -33,6 +33,32 @@ Otherwise the report opens with what's missing. How it works: [docs/persistent-c
 ```
 
 All commands: [skills/couchmix-playtest/references/live-tools.md](skills/couchmix-playtest/references/live-tools.md). Clips need `ffmpeg` on the path.
+
+### Choose how much to test
+
+Tell the agent “test the whole game”, “test three levels”, or “test levels 1, 4 and 5, room 7 and mission X”. The installed skill translates the request into a campaign. The same choices are available directly.
+
+```bash
+./playtest campaign init nonsense --scope full
+./playtest campaign init nonsense --count 1
+./playtest campaign init nonsense --count 3
+./playtest campaign init nonsense --level 3
+./playtest campaign init nonsense --levels 1,4,5 --room 7 --mission X
+./playtest campaign init nonsense --focus "Try the crusher as Barb" --focus "Swap weapons while running"
+```
+
+A count defaults to distinct levels in game order. Use `--unit race` or another singular noun for other content. Explicit targets replace the chapter checklist. Each needs live evidence, an observation and independent review. Levels and missions need a completed attempt. Use `--focus` for a specific interaction. Prerequisite play may be necessary when the game locks later content.
+
+A full campaign tracks every known main stage, side path, mode, playable choice, system and ending. The agent checks the list against the game after blind play. New discoveries reopen the check. Blocked content keeps both full and targeted runs incomplete. See [playing the whole game](skills/couchmix-playtest/references/full-game.md).
+
+```bash
+./playtest campaign expand <camp>                     # extend a shorter campaign to the whole game
+./playtest campaign next <camp>                       # see the next target and saved progress
+./playtest campaign resume <camp>                     # attach, start fresh once, or load a save
+./playtest campaign checkpoint <camp> <session-name> --note "World 2 unlocked"
+```
+
+The agent drives play throughout. Initialization records the request. Resume returns a live session to control. Neither command starts an unattended model. Progress survives agent handoffs in the campaign directory. Checkpoints use the game's own save support.
 
 ### 2. Local automated quick probe (Inkling-2-Mini via Lemonade)
 

@@ -1,6 +1,6 @@
 ---
 name: couchmix-playtest
-description: Play any Couchmix game persistently, as a stubborn player would, and report bad graphics, broken UI, nonsensical dialogue or missions, soft-locks, and balance problems, plus clips for a person to judge for fun. Use to playtest a game, explore it deeply, or check a build. Works on any game with a couchmix.json or a .tar.gz cart, native or web, with no setup.
+description: Play any Couchmix game persistently, as a stubborn player would, and report bad graphics, broken UI, nonsensical dialogue or missions, soft-locks, and balance problems, plus clips for a person to judge for fun. Use for a full game, any number of levels, specific rooms, missions, bosses, modes or mechanics, or a general build check. Works on any game with a couchmix.json or a .tar.gz cart, native or web, with no setup.
 ---
 
 # Couchmix playtest
@@ -9,24 +9,45 @@ You play a real game with a virtual controller. It stays frozen while you think.
 
 Run everything from `/home/criccomini/Code/couchmix-playtest` with `./playtest`. Flags and controller syntax are in [references/live-tools.md](references/live-tools.md). What to look for is in [references/critique-lenses.md](references/critique-lenses.md).
 
-If a campaign already exists, start with `./playtest campaign next <camp>`. It tells you where things stand and what to do next. Run it again whenever you lose track.
+## Choose the scope the person asked for
+
+Interpret ordinary language, including game-specific names. Select the scope when creating the campaign. A free-form `--goal` alone does not set completion rules. Use it to preserve extra constraints, such as "as Barb" or "in reverse order".
+
+| Request | Flags on `./playtest campaign init <game>` |
+| --- | --- |
+| General playtest with no specified extent | Default chapter campaign |
+| Entire game, every world, 100%, all content | `--scope full` |
+| One level or the first three levels | `--count 1` or `--count 3` |
+| Level 3 specifically | `--level 3` |
+| Levels 1, 4 and 5 and room 7 | `--levels 1 4 5 --room 7` |
+| Mission X and mission "Bring It Home" | `--mission X --mission "Bring It Home"` |
+| Five races | `--count 5 --unit race` |
+| Check the shop and fight the ice boss as Barb | `--focus "Buy and equip an item" --focus "Fight the ice boss as Barb"` |
+
+Each selector creates a required target. For a whole named area or a range, enumerate its actual units from the game. For a request about only part of a level, use a specific `--focus`. Follow the user's order if given. Otherwise a count means distinct units in game order. Use the game's labels for numbered requests. Record how you resolved ambiguity. Never substitute an easier target.
+
+When asked to continue, use `./playtest campaign next <camp>` first. To extend an existing run to the entire game, use `campaign expand <camp>` once. Keep its saves, observations, review history and attempts. Map previously reached content too, using its existing evidence. For a new request with a different scope start a separate campaign unless the user wants a continuation.
 
 ## Rules
 
 1. **Play blind.** Until the critique phase, don't open the game's source, text, docs or tuning files. You only know what the screen shows.
 2. **Don't change the game.** Its repository is read-only. Everything you make stays in the campaign folder.
-3. **Keep going.** Dying, getting lost or finding a bug isn't a reason to stop. Note it and play on. You're finished when `campaign gate` is empty.
+3. **Keep going.** Deaths, repeated screens, a chapter clear, the first ending and context handoffs are reasons to check the remaining work. Run `campaign next` after every milestone. Keep playing in the same task without asking whether to continue. Finish only when `campaign gate` reports done or the user stops you, a real limit is reached or all remaining paths are demonstrably blocked.
 4. **Open the pictures.** Read the screenshot after every action. Never describe a screen you haven't opened.
-5. **Say what you don't know.** `campaign end-early --reason` is an honest ending. Inventing evidence isn't.
+5. **Report gaps.** For a hard stop, save progress, record the exact obstacle and next tactic, use `campaign end-early <camp> --reason "..."` and render a partial report. Keep every unplayed request visible.
 
 ## 1. Play
 
 ```bash
-./playtest campaign init <game>
-./playtest live start <game> --campaign <camp> --name cold-start
+./playtest campaign init <game> [scope flags above]
+./playtest campaign resume <camp>
 ```
 
-Get into real play, then work through the goals (`campaign goal <camp> list`). As soon as you see how the game is organized, add at least two goals of your own that name real things in it, such as its first boss, a second mode, or a mission it advertises.
+Open the returned picture and work through `campaign goal <camp> list`. Close G01 at the start of actual play, or at the first live interaction for a focus-only check. Follow the matching rule below.
+
+- **Chapter** — add at least two game-specific goals, such as the first boss and a second mode.
+- **Targets** — take the shortest legitimate route to the requested content. Use level select, unlocked saves or play the prerequisites. Distinguish access play from testing. For each target, investigate the interaction, hazards, feedback and recovery that matter there. Record a concrete observation in `goal close ... reached --reason "..." --at session:frame`. Levels and missions need a recorded win or final score at the cited frame. For counted rooms or other units include `--challenge "actual name"`. For a room, enter it and exercise its interactions. For a custom test, demonstrate the requested behavior. Skip unrelated chapter goals, blanket story and visual checks, and unrelated clips. Get a second opinion on every claim.
+- **Full** — follow [the full-game procedure](references/full-game.md). Add individual goals as you discover content. Keep extending the route beyond each unlock, through endings, side paths and postgame. Cross-check what you might have missed before declaring completion.
 
 How to play well:
 
@@ -35,7 +56,8 @@ How to play well:
 - Start with short moves. Once you know how far a jump or a turn goes, send three to six commands per call.
 - When stuck, look at the last few screens before acting: `live strip <session> --from A --to B`. Then change one thing: timing, route, tool, character. Use `live probe` for controls you haven't tried.
 - Keep notes for your future self: `campaign note <camp> --control "rb=swap weapon" --lead "fence at the dock flickers" --note "crane drops every 3s"`.
-- Stop a session with `live stop`. Go on from its save with `live start ... --save-from <session>`. Prefer that to `--replay-from`, which replays your inputs in real time and can drift. If `branch_drift` appears, look before you trust the state.
+- At a lasting unlock or before taking a detour, reach an in-game save, `live stop <session>` and `campaign checkpoint <camp> <name> --note "where to resume, unlocks, next tactic"`. Use `campaign resume <camp>` to reattach or follow the saved progress. Verify it on screen. A snapshot might contain settings alone. If a game lacks saves, stay live and use replay when needed. Check for drift.
+- For a locked or stubborn goal, inspect the approach and failure frames, vary timing and route, change character or equipment, seek a missing unlock, then branch from a safe save. After exhausting blind options, move to critique for clues and return to live play. Use `campaign route <camp> defer G08 --note "take upper door with key"` to work another reachable target first. Return to deferred goals with the next tactic. Never grind unchanged inputs indefinitely.
 
 **Record every real try** at a level, race, boss or puzzle, won or lost, as you go:
 
@@ -44,11 +66,11 @@ How to play well:
   --from 18 --to 64 --approach "run and jump, no weapon" --variant character=Barb --cause "crane hook"
 ```
 
-Close goals with the frame that shows it: `campaign goal <camp> close G02 reached --at cold-start:142`. A goal the game doesn't have is `not-applicable` with a reason. A goal you can't beat is `blocked`, after three recorded losses in at least two genuinely different ways. A second agent checks these claims against the pictures.
+Close goals with the frame that shows it: `campaign goal <camp> close G02 reached --at cold-start:142`. A goal the game doesn't have is `not-applicable` with a reason. A goal you can't beat is `blocked`, after three recorded losses in at least two genuinely different ways. A second agent checks these claims against the pictures. A blocked target still prevents completion in full and targeted runs. Keep trying after the third loss. Leave a locked request open if you cannot reach it.
 
 ## 2. Look
 
-Do this during play when something catches your eye, and again on purpose at the end. Cover each surface: menus, hud, world, motion, overlays, endings, words.
+Do this during play when something catches your eye, and again on purpose at the end. For chapter and full runs, cover menus, HUD, world, motion, overlays, endings and words. For targeted runs, inspect relevant surfaces in the requested area.
 
 ```bash
 ./playtest live strip <session> --from 40 --to 46 --out <camp>/evidence/slam-strip.png   # motion
@@ -69,7 +91,7 @@ Write what you actually saw, including what's fine. "Looks good" is not a look.
 ./playtest campaign story <camp> read --note "T0031 thanks you for a key you never get"
 ```
 
-You may open the source now. Read the text in batches as a story: does each line make sense at the moment it appears, does each mission say what to do and does that work, do names agree, do prompts match a controller? Mark lines you met in play with `story saw`. If the text is huge, read what the first chapter uses, then `story stop --reason`. Some text lives where the extractor can't see it, such as pictures, audio, comments beside voice takes, or compiled files. Say so if it matters.
+You may open the source now. Read the text in batches as a story: does each line make sense at the moment it appears, does each mission say what to do and does that work, do names agree, do prompts match a controller? Mark lines you met in play with `story saw`. After a handoff, use `story <camp> read --repeat` to recover a pending batch. Read every extracted batch for a full run. Only a chapter run may stop after the first chapter with `story stop --reason`. A targeted run only needs the text relevant to its targets. Some text lives where the extractor can't see it, such as pictures, audio, comments beside voice takes, or compiled files. Say so if it matters.
 
 ## 4. Report
 
@@ -85,7 +107,7 @@ You may open the source now. Read the text in batches as a story: does each line
 - Balance needs `--claim`. `difficulty` needs three fair recorded tries at the `--challenge`. `structure` covers a tactic that always wins, a useless pickup, or an economy that breaks. Don't file a difficulty opinion under another category.
 - Cite script lines with `--lines T0031`. Something you only read is reported as not seen in play.
 
-**Moments** are clips for a person to judge. You can't certify fun. Pick three to six stretches, both the ones that seem best and the ones that drag, and ask one plain question about each:
+**Moments** are clips for a person to judge. You can't certify fun. When relevant, pick three to six stretches, both the ones that seem best and the ones that drag, and ask one plain question about each:
 
 ```bash
 ./playtest campaign moment <camp> add "Riding the boss's arm" --guess delight --session boss \
@@ -106,4 +128,4 @@ The reviewer's severity is the one reported. If a verdict is `unclear`, get bett
 ./playtest campaign report <camp>
 ```
 
-Tell the person, in this order: how far you got and what stopped you, the confirmed problems with the worst first, what you couldn't assess, and that clips are waiting for them in `index.html`. The page saves their answers to a file. Load it with `campaign moment <camp> import answers.json` and render the report again.
+Tell the person, in this order: how far you got and what stopped you, the confirmed problems with the worst first, what you couldn't assess, and where to open the report. Mention clips in `index.html` only if you saved some. The page saves their answers to a file. Load it with `campaign moment <camp> import answers.json` and render the report again.
