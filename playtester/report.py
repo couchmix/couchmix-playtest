@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import os
+from base64 import b64encode
 from html import escape
 from pathlib import Path
 from string import Template
@@ -35,73 +36,34 @@ MODES = {
     "live": "Agent playtest",
     "replay": "Input replay",
 }
-STYLE = """
-:root{color-scheme:light;--ink:#192a32;--muted:#53656b;--green:#116c60;--line:#d2dad6;--page:#f3f5f0}
-*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
-main{max-width:1260px;margin:auto;padding:28px 32px 60px}
-header,.line,.controls,.bar{display:flex;align-items:center;gap:14px;justify-content:space-between;flex-wrap:wrap}
-header{border-bottom:1px solid var(--line);padding-bottom:15px;font-size:14px}nav{display:flex;gap:18px;flex-wrap:wrap}
-h1,h2,h3,p{margin:0}h1{font-size:clamp(32px,5vw,54px);letter-spacing:-.05em;line-height:1.08;margin:22px 0 10px}
-h2{font-size:23px;letter-spacing:-.03em;margin:23px 0 12px}h3{font-size:19px;line-height:1.25;letter-spacing:-.025em;margin-bottom:10px}
-p{margin:7px 0}a{color:var(--green);text-underline-offset:3px}small,.muted{color:var(--muted);font-size:14px}
-.tag{font-size:11px;line-height:1.2;font-weight:780;letter-spacing:.1em;text-transform:uppercase;color:var(--green)}
-.screen{background:#102027;color:white;border-radius:14px;padding:12px;overflow:hidden;align-self:start}
-.screen img{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#071115;border-radius:6px}
-.split{display:grid;grid-template-columns:1.75fr 1fr;gap:26px;margin:24px 0;align-items:start}
-.controls{justify-content:flex-start;flex-wrap:nowrap;margin-top:11px;gap:8px}
-select,input[type=number]{font:inherit;color:var(--ink);padding:6px 9px;border:1px solid #8fa29b;border-radius:6px;max-width:100%}
-button:disabled{opacity:.5}button{cursor:pointer;color:inherit;font:inherit;border:0;border-radius:6px;padding:5px 12px;background:#d9eee6}
-button:focus-visible,a:focus-visible{outline:3px solid #e99339;outline-offset:2px}
-.controls button{color:white;background:#27434b;font-size:18px}.controls button:hover{background:var(--green)}
-input[type=range]{min-width:0;flex:1;accent-color:#64dabb}#position{font-variant-numeric:tabular-nums;font-size:13px;min-width:68px}
-.pad{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;border-top:1px solid #35505a;
-margin:10px 4px 0;padding:11px 0 4px;font-size:12px;color:#d9e6e7;font-variant-numeric:tabular-nums}
-.pad .readout{flex:1 1 150px;line-height:1.4}.pad strong{display:block;font-size:14px;color:#86ecd0}
-.pad .sticks,.pad .axis{display:flex;align-items:center;gap:8px}.pad .sticks{gap:14px}
-.pad .stick{position:relative;width:34px;height:34px;border-radius:50%;border:1px solid #73919a;
-background:linear-gradient(#405d66,#405d66) center/1px 100% no-repeat,
-linear-gradient(#405d66,#405d66) center/100% 1px no-repeat,#1c343b}
-.pad .stick i{position:absolute;width:9px;height:9px;transform:translate(-50%,-50%);background:#86ecd0;border-radius:50%}
-.pad .axis span{min-width:47px}.pad .triggers{display:grid;grid-template-columns:auto auto auto;align-items:center;gap:1px 5px}
-.pad .track{width:43px;height:6px;border-radius:3px;background:#405d66;overflow:hidden}
-.pad .track i{display:block;height:100%;background:#86ecd0}.pad .triggers span{text-align:right;min-width:34px}
-#caption{font-size:14px;padding:2px 5px;color:#e7eeed;margin:10px 0 0}
-.check{padding:12px 0;border-top:1px solid var(--line);font-size:14px}.check h3{font-size:16px;margin:4px 0}
-.check small{font-size:12px}.status{color:var(--muted);font-size:12px;text-transform:uppercase;font-weight:750}
-.seen{color:#106857}.missed,.warn{color:#984309}.notice{background:#fff3d9;border-left:4px solid #d57537;padding:9px 13px;margin:12px 0}
-.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}
-article,.tile{background:white;border:1px solid var(--line);border-radius:12px;padding:18px;min-width:0;overflow-wrap:anywhere}
-article .tag{margin-bottom:11px}.frames{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0}
-.jump{font:600 13px/1.4 system-ui;color:var(--green);background:#e0efe7;padding:4px 8px;border-radius:5px;text-decoration:none}
-.jump:hover,.jump.active{color:white;background:var(--green)}
-table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;border-bottom:1px solid var(--line);padding:9px;vertical-align:top}
-th{font-weight:650}.scroll{overflow:auto}code{font-size:13px}details{margin:17px 0}summary{cursor:pointer;font-weight:660}
-.tile{padding:0;display:block;color:inherit;text-decoration:none}.tile img{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#122530;border-radius:12px 12px 0 0}.tile div{padding:14px 18px}
-.tile .tag{margin-bottom:6px}.tile:hover{border-color:var(--green)}
-.experiments{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0 25px}
-.experiments a{display:block;background:#dfefea;border:1px solid #bcdcd2;border-radius:8px;padding:10px 16px;text-decoration:none;font-weight:620}
-.experiments a:hover{border-color:var(--green)}
-[hidden]{display:none!important}
-.scope{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:18px 0}
-.scope label{font-weight:620}.scope select{margin-left:7px}
-.scope output{font-size:14px;color:var(--muted)}
-.pairs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:13px 0}
-.pairs img{display:block;width:100%;border-radius:6px}
-.split>*{min-width:0;overflow-wrap:anywhere}header{overflow-wrap:anywhere}
-@media(max-width:620px){
- .pairs{grid-template-columns:1fr}
- #moments table,#moments tbody,#moments td,#moments tr{display:block}
- #moments thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
- #moments tr{background:white;border:1px solid var(--line);border-radius:10px;margin:8px 0;padding:12px}
- #moments td{border:0;padding:2px;overflow-wrap:anywhere}
- #moments td:nth-child(3){color:var(--green);font-weight:650;margin-top:5px}
-}
-.notice{overflow-wrap:anywhere}
-@media(max-width:860px){main{padding:16px}.cards,.split{grid-template-columns:1fr}.split{gap:16px}.controls{gap:6px}header{gap:8px}}
-"""
+ASSETS = Path(__file__).with_name("report_assets")
+# Inline the typeface and its license so a recording can be opened or moved offline.
+_FONT = b64encode((ASSETS / "figtree-latin.woff2").read_bytes()).decode("ascii")
+STYLE = (
+    f"/* {(ASSETS / 'Figtree-LICENSE.txt').read_text(encoding='utf-8')} */"
+    "@font-face{font-family:Figtree;font-weight:300 900;font-display:swap;"
+    f"src:url(data:font/woff2;base64,{_FONT})}}"
+    + (ASSETS / "report.css").read_text(encoding="utf-8")
+)
+
+
+def masthead(label: str, links: str = "") -> str:
+    """Use the Couchmix gamepad sofa on both local reports and the voting reel."""
+    nav = f"<nav>{links}</nav>" if links else ""
+    return f"""<header><div class="brand">
+<svg aria-hidden="true" width="36" height="29" viewBox="0 0 70 56" stroke="currentColor"
+ stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" color="#17181c">
+ <rect x="9.8" y="8" width="25.3" height="29.5" rx="7.1" fill="white"/>
+ <rect x="35.1" y="8" width="25.3" height="29.5" rx="7.1" fill="white"/>
+ <path d="M4.5 28.6a5.8 5.8 0 0 1 11.6 0v5.2h38.1v-5.2a5.8 5.8 0 0 1 11.6 0v12.7c0 4.5-3 7.4-7.5 7.4H12c-4.5 0-7.5-2.9-7.5-7.4Z" fill="#f56838"/>
+ <path d="M18.7 20.5h7.6m-3.8-3.8v7.6"/>
+ <g fill="currentColor" stroke="none"><circle cx="45" cy="22.5" r="2.5"/><circle cx="51" cy="18.5" r="2.5"/></g>
+</svg><b>couchmix</b><span>{escape(label)}</span></div>{nav}</header>"""
+
+
 PAGE = Template("""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; media-src 'self' file:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>$title · Couchmix playtest</title><style>$style</style><main>$body</main>$script</html>""")
 PLAYER = """
 <script>
@@ -369,8 +331,8 @@ def blind_sheet(path, trace, player, script):
             f'<button type="button" data-cite="{k}">Cite current</button></section>'
         )
     body = (
-        "<header><b>Couchmix &nbsp;/&nbsp; Recording review</b></header>"
-        f"<h1>{name}</h1><p>Review this recording without opening the automated report. "
+        masthead("Recording review")
+        + f"<h1>{name}</h1><p>Review this recording without opening the automated report. "
         "Choose seen for a visible event, missed for a visible failed attempt, and unknown when uncertain "
         "or the opportunity never arose. Cite the first clear evidence.</p>"
         f'<div class="split">{player}<form id="labels" data-id="{digest(trace)}">{fields}'
@@ -382,10 +344,10 @@ def blind_sheet(path, trace, player, script):
     )
 
 
-def startup_report(path, trace):
+def startup_report(path, trace, *, html_only=False):
     title = escape(trace["game"]["title"])
     reason = escape(trace.get("error") or "No screen has been recorded yet.")
-    logs = " · ".join(
+    logs = "".join(
         f'<a href="{name}">{label}</a>'
         for name, label in (
             ("trace.json", "Trial details"),
@@ -396,14 +358,16 @@ def startup_report(path, trace):
     )
     status = "Startup interrupted" if trace["state"] == "interrupted" else "Starting"
     body = (
-        f"<header><b>Couchmix &nbsp;/&nbsp; Playtest</b><nav>{logs}</nav></header>"
-        f"<h1>{title}</h1><p>{MODES[trace['mode']]} · {device_name(trace)}</p>"
+        masthead("Playtest recording", logs)
+        + f"<h1>{title}</h1><p>{MODES[trace['mode']]} · {device_name(trace)}</p>"
         f'<p class="notice"><b>{status} before the first screen</b><br>{reason}</p>'
         "<p>No gameplay was observed. This attempt is excluded from player outcomes.</p>"
     )
     (path / "report.html").write_text(
         PAGE.substitute(title=title, style=STYLE, body=body, script="")
     )
+    if html_only:
+        return
     errors, shutdown = split_messages(trace)
     write_json(
         path / "summary.json",
@@ -420,10 +384,21 @@ def startup_report(path, trace):
     )
 
 
-def render(path: Path, rules=PROFILES):
+def ensure_viewer(path: Path):
+    """Refresh old campaign viewers once, without rewriting the recorded measurements."""
+    viewer = path / "report.html"
+    if not viewer.is_file():
+        render(path)
+        return
+    modified = max(Path(__file__).stat().st_mtime_ns, (ASSETS / "report.css").stat().st_mtime_ns)
+    if viewer.stat().st_mtime_ns < modified:
+        render(path, html_only=True)
+
+
+def render(path: Path, rules=PROFILES, *, html_only=False):
     trace = load_trace(path, allow_unstarted=True)
     if not trace["frames"]:
-        startup_report(path, trace)
+        startup_report(path, trace, html_only=html_only)
         return trace, None
     game = trace["game"]
     audit = resolve(path, trace, rules)
@@ -431,7 +406,8 @@ def render(path: Path, rules=PROFILES):
     stats["opening_cycle"] = opening_cycle(path, trace, stats["first_play_sample"])
     stats["visible_prompts"] = cue_responses(path, trace, rules)
     stats["inspect_first"] = inspect_first(trace, audit, stats)
-    observation_template(path, trace)
+    if not html_only:
+        observation_template(path, trace)
     rows = trace["frames"]
     checks = audit["checks"] if audit else {}
     matches = check_summary(path, resolved=audit) if audit and trace["state"] == "complete" else {}
@@ -448,15 +424,17 @@ def render(path: Path, rules=PROFILES):
     info = (
         escape(trace["model"] or "fixed inputs") if trace["mode"] != "manual" else "manual inputs"
     )
-    nav = ['<a href="trace.json">Input log</a>', '<a href="observations.csv">Observer sheet</a>']
+    nav = ['<a href="trace.json">Input log</a>']
+    if (path / "observations.csv").is_file():
+        nav.append('<a href="observations.csv">Observer sheet</a>')
     nav.append('<a href="blind.html">Blind review</a>')
     if (path / "review.json").exists():
         nav.append('<a href="review.json">Raw model review</a>')
         for i, old in enumerate(sorted((path / "history").glob("review-*.json")), 1):
             nav.append(f'<a href="history/{quote(old.name)}">Previous review {i}</a>')
     header = (
-        f"<header><b>Couchmix &nbsp;/&nbsp; Playtest</b><nav>{''.join(nav)}</nav></header>"
-        f'<h1>{title}</h1><div class="line"><b>{MODES[trace["mode"]]} · {device_name(trace)} · {info}</b>'
+        masthead("Playtest recording", "".join(nav))
+        + f'<h1>{title}</h1><div class="line"><b>{MODES[trace["mode"]]} · {device_name(trace)} · {info}</b>'
         f'<span class="muted">{len(rows)} screens · {stats["decisions"]} moves · {stats["input_seconds"]:.2f} s requested</span></div>'
         f"<p>{escape(game['brief'])}</p>"
     )
@@ -465,12 +443,12 @@ def render(path: Path, rules=PROFILES):
     program = build.get("program_sha256", "")[:9]
     changes = " · local changes" if build.get("dirty") else ""
     hash_info = " · program " + program if program else " · entry file fingerprint only"
-    header += (
+    recording = (
         f'<p class="muted">{escape(trace["created"])} · {escape(stamp + changes + hash_info)}'
         f" · seed {trace['seed']} · condition {condition(trace)[:8]}</p>"
     )
     controller = controller_summary(trace)
-    header += input_evidence(controller, trace)
+    recording += input_evidence(controller, trace)
     errors, shutdown = split_messages(trace)
     for label, issues in (("Runtime error", errors), ("At shutdown", shutdown)):
         if issues:
@@ -515,10 +493,12 @@ def render(path: Path, rules=PROFILES):
         votes = matches.get(key)
         if votes and votes["people"]:
             note += f'<p class="muted">Observed players · {escape(str(votes["outcomes"]))}</p>'
+        status = f"{result.capitalize()} · {origin}" if key in checks else "Not evaluated"
+        detail = f'<p>{escape(item["evidence"])}</p>' if key in checks else ""
         evidence += (
-            f'<section class="check"><div class="line"><span class="status {result}">{result} · {origin}</span>'
-            f"{frame_link(item['frame'])}</div><h3>{escape(key.replace('_', ' ').capitalize())}</h3>"
-            f"{escape(item['evidence'])}{note}<br><small>{escape(question)}</small></section>"
+            f'<section class="check"><div class="line"><h3>{escape(key.replace("_", " ").capitalize())}</h3>'
+            f'<span class="status {result}">{status} {frame_link(item["frame"])}</span></div>'
+            f"{detail}{note}<small>{escape(question)}</small></section>"
         )
 
     def screen(initial):
@@ -640,10 +620,12 @@ def render(path: Path, rules=PROFILES):
     html = PAGE.substitute(
         title=title,
         style=STYLE,
-        body=header + viewer + prompts + notes + metrics + table,
+        body=header + viewer + recording + prompts + notes + metrics + table,
         script=script,
     )
     (path / "report.html").write_text(html)
+    if html_only:
+        return trace, audit
     write_json(
         path / "summary.json",
         {
@@ -691,8 +673,8 @@ button.onclick=function(){
 def ballot_page(path, title):
     """A stand-alone response sheet without screenshots, paths or predictions."""
     body = (
-        "<header><b>Couchmix &nbsp;/&nbsp; Player responses</b></header>"
-        f"<h1>{escape(title)}</h1>"
+        masthead("Player responses")
+        + f"<h1>{escape(title)}</h1>"
         "<p>After trying both versions, think about each question separately. "
         "Choose both equally if the two felt the same, or neither if neither fits.</p>"
         '<form id="ballot"><article><h3>For the organizer</h3>'
@@ -727,11 +709,13 @@ def pair_page(path: Path):
     summary = vote_summary(path)
     ballot_page(path, data["game"])
     heading = escape(data["game"]) + " · paired trials"
+    nav = (
+        '<a href="comparison.json">Model responses</a><a href="ballot.html">Blank ballot</a>'
+        '<a href="votes.csv">Votes</a>'
+    )
     body = (
-        "<header><b>Couchmix &nbsp;/&nbsp; Playtest</b><nav>"
-        '<a href="comparison.json">Model responses</a><a href="ballot.html">Blank ballot</a><a href="votes.csv">Votes</a>'
-        "</nav></header>"
-        f"<h1>{heading}</h1>"
+        masthead("Comparison", nav)
+        + f"<h1>{heading}</h1>"
         "<p>One reviewer saw two anonymous recordings in both orders. Each column uses the original trial letters. "
         "Disagreement yields an unknown prediction.</p>"
     )
@@ -808,9 +792,11 @@ function selectGame(){
   item.hidden=(!!picker.value && item.dataset.game!==picker.value) ||
     (!!device?.value && item.dataset.device!==device.value);
  });
- for(const section of document.querySelectorAll('#moments,.experiments')){
+ for(const section of document.querySelectorAll('#moments,.experiments,.builds')){
   section.hidden=!section.querySelector('[data-game]:not([hidden])');
  }
+ const review=document.getElementById('review-link');
+ if(review)review.hidden=document.getElementById('moments').hidden;
  const cards=document.querySelectorAll('.tile:not([hidden])');
  const partial=[...cards].filter(item=>item.dataset.partial).length;
  const states=[...cards].reduce((n,card)=>n+Number(card.dataset.states),0);
@@ -823,7 +809,7 @@ selectGame();
 </script>"""
 
 
-def filters(titles, mixed):
+def filters(titles, mixed, *, has_queue=False):
     devices = (
         '<label>Input<select id="device"><option value="gamepad" selected>Couchmix gamepads</option>'
         '<option value="keyboard">Keyboard</option><option value="">All inputs</option></select></label>'
@@ -837,7 +823,8 @@ def filters(titles, mixed):
         + "</select></label>"
         + devices
         + '<output id="count" for="game"></output>'
-        '<a href="#trials">Trials</a><a href="#outcomes">Outcomes</a></div>'
+        + ('<a id="review-link" href="#moments">Moments to inspect</a>' if has_queue else "")
+        + '<a href="#outcomes">Outcomes</a></div>'
     )
 
 
@@ -1080,18 +1067,23 @@ def index(path: Path, rules=PROFILES):
     write_json(path / "study.json", groups)
     mixed = len(set(devices.values())) > 1
     multi = (len(set(titles.values())) > 1 or mixed) and not sweep
-    warnings = "".join(
-        f'<p class="notice" data-game="{escape(title)}" data-device="{escape(device)}">The build fingerprint changed between planning and launch for '
-        + escape(", ".join(paths))
-        + ". Use the recorded trial fingerprints before comparing results.</p>"
-        for (title, device), paths in sorted(changed.items())
-    )
+    warnings = ""
+    if changed:
+        paths = "".join(
+            f'<span data-game="{escape(title)}" data-device="{escape(device)}">{escape(path)}</span>'
+            for (title, device), trials_changed in sorted(changed.items()) for path in trials_changed
+        )
+        warnings = (
+            '<div class="notice builds">The build changed between planning and launch. '
+            'Use the recorded fingerprints for these trials.'
+            f'<div>{paths}</div></div>'
+        )
+    queue = review_queue(sorted(findings, key=lambda x: (x["game"], x["path"]))) if not sweep else ""
     intro = (
-        "<h1>Playtest recordings</h1><p>Open a trial to inspect the inputs, screenshots and evidence.</p>"
-        + (filters(titles, mixed) if multi else "")
+        "<h1>Playtest recordings</h1>"
+        + (filters(titles, mixed, has_queue=bool(queue)) if multi else "")
         + warnings
         + experiments(path, titles, devices)
-        + review_queue(sorted(findings, key=lambda x: (x["game"], x["path"])))
     )
     if commands and sweep["original"] is None:
         intro = (
@@ -1121,11 +1113,13 @@ def index(path: Path, rules=PROFILES):
         intro += sweep_notice(check_sweep(path, sweep, recordings))
     layout = "pairs" if sweep and len(tiles) in (2, 4) else "cards"
     body = (
-        '<header><b>Couchmix &nbsp;/&nbsp; Playtest</b><a href="study.json">Study data</a></header>'
+        masthead("Playtest study", '<a href="study.json">Study data</a>')
         + intro
-        + f'<h2 id="trials">Trials</h2><div class="{layout}">'
+        + f'<div id="trials" class="{layout}">'
         + "".join(tiles)
-        + '</div><h2 id="outcomes">Observed outcomes</h2>'
+        + "</div>"
+        + queue
+        + '<h2 id="outcomes">Observed outcomes</h2>'
         '<p class="muted">Unknown includes unobserved events and disputed checks. Unreviewed and interrupted trials are excluded. Checks used to fit a detector appear under Reference only. Select a condition to open its first example.</p>'
         '<div class="scroll"><table><thead><tr><th>Game</th><th>Condition</th><th>Check</th><th>Seen</th><th>Missed</th><th>Unknown</th><th>Reference</th></tr></thead><tbody>'
     )

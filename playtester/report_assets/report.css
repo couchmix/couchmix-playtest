@@ -1,0 +1,163 @@
+:root {
+  color-scheme: light;
+  --paper: #fff;
+  --ink: #202124;
+  --muted: #60646b;
+  --line: #dedfdf;
+  --wash: #f5f5f3;
+  --accent: #cc4b1d;
+  --link: #314f77;
+  --good: #246649;
+  --warn: #984318;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body {
+  margin: 0;
+  font: 16px/1.55 Figtree, system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+  overflow-wrap: anywhere;
+  accent-color: var(--ink);
+}
+main { max-width: 1220px; margin: auto; padding: 0 clamp(18px, 4vw, 48px) 72px }
+h1, h2, h3, h4 { margin: 0; font-weight: 750; line-height: 1.18; letter-spacing: -.025em; text-wrap: pretty }
+h1 { margin: 32px 0 10px; font-size: clamp(34px, 4vw, 48px); letter-spacing: -.045em; line-height: 1.08 }
+h2 { margin: 40px 0 12px; font-size: 26px }
+h3 { margin: 0 0 8px; font-size: 20px }
+h4 { margin: 24px 0 8px; font-size: 17px }
+p { margin: 8px 0 }
+ul { padding-left: 1.3em; margin: 10px 0 }
+li + li { margin-top: 5px }
+small, .muted, .tag, .status { color: var(--muted); font-size: 14px; line-height: 1.5 }
+a { color: var(--link); text-underline-offset: .2em; text-decoration-thickness: 1px }
+a:hover, summary:hover { color: var(--accent) }
+:focus-visible { outline: 3px solid #3268ae; outline-offset: 3px }
+code, .jump, #position { font: 13px/1.5 var(--mono) }
+.line, header, header nav, .scope, .experiments, .controls, .pad {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+}
+.line, header { justify-content: space-between }
+header { padding: 18px 0; border-bottom: 1px solid var(--line); font-size: 14px }
+.brand { display: flex; align-items: center; gap: 7px; font-weight: 550; color: var(--muted); font-size: 15px }
+.brand b { font-size: 24px; letter-spacing: -.055em; line-height: 1; font-weight: 900; color: #17181c }
+.brand span { border-left: 1px solid #cdcecf; padding-left: 16px; margin-left: 9px; line-height: 18px }
+header nav { gap: 8px 20px; color: var(--muted) }
+header a, .experiments a, .scope a { color: var(--ink); text-decoration: none; font-weight: 600 }
+header a:hover, .experiments a:hover, .scope a:hover { text-decoration: underline }
+details { margin: 16px 0 }
+summary { cursor: pointer; font-weight: 650 }
+summary::marker { color: var(--muted); font-size: .8em }
+select, input:not([type=range]), button {
+  border-radius: 5px;
+  border: 1px solid #c5c7ca;
+  color: inherit;
+  background: var(--paper);
+  padding: 7px 11px;
+  font: inherit;
+  line-height: 1.4;
+  max-width: 100%;
+}
+button, select { cursor: pointer }
+button { font-weight: 600; touch-action: manipulation }
+button:enabled:hover, select:hover { border-color: var(--muted); background: var(--wash) }
+button:disabled { opacity: .45; cursor: default }
+button[type=submit], #save, button[aria-pressed=true] {
+  color: var(--paper);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+button[type=submit]:hover, #save:enabled:hover, button[aria-pressed=true]:hover { background: #393b40 }
+label select, label input { margin-left: .4em }
+input[type=number] { width: 6.5em }
+.seen { color: var(--good) }
+.missed, .warn { color: var(--warn) }
+.notice { border-left: 3px solid #bf5b2a; padding: 7px 15px; margin: 14px 0; background: #fff7ef }
+.scroll { overflow: auto; margin: 16px 0 }
+table { border-collapse: collapse; width: 100%; font-size: 15px; font-variant-numeric: tabular-nums; overflow-wrap: normal }
+td, th { text-align: left; border-bottom: 1px solid var(--line); padding: 11px 14px; vertical-align: top }
+th { font-weight: 650; font-size: 14px; color: var(--muted); background: var(--wash); white-space: nowrap }
+tbody tr:hover { background: #fafaf9 }
+
+/* Frame viewer and controller readback */
+.split { display: grid; grid-template-columns: 1.85fr 1fr; gap: 36px; margin: 26px 0; align-items: start }
+.split > *, article, .tile, .scope label { min-width: 0 }
+.screen img, .tile img { display: block; width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #19191a }
+.controls { flex-wrap: nowrap; margin: 12px 0; gap: 12px }
+.controls button { font-size: 19px; line-height: 1; padding: 7px 10px }
+input[type=range] { margin: 0; cursor: pointer; min-width: 0; flex: 1 }
+#position { white-space: nowrap }
+.pad {
+  gap: 10px 20px;
+  border-block: 1px solid var(--line);
+  padding: 13px 0;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pad + .pad { border-top: 0 }
+.readout { flex: 1 1 155px; line-height: 1.45 }
+.readout strong { display: block; font-size: 15px; color: var(--ink) }
+.pad .sticks, .pad .axis { display: flex; align-items: center; gap: 9px }
+.pad .sticks { gap: 16px }
+.stick { position: relative; width: 34px; height: 34px; border-radius: 50%; border: 1px solid #9c9ea1; background: var(--wash) }
+.stick::before, .stick::after { content: ""; position: absolute; background: #c5c7ca; inset: 50% 0 auto; height: 1px }
+.stick::after { transform: rotate(90deg) }
+.stick i { position: absolute; z-index: 1; width: 9px; height: 9px; transform: translate(-50%,-50%); background: var(--accent); border-radius: 50% }
+.pad .axis span { min-width: 53px }
+.pad .triggers { display: grid; grid-template-columns: auto 46px auto; align-items: center; gap: 1px 6px }
+.pad .track { height: 6px; background: var(--line) }
+.pad .track i { display: block; height: 100%; background: var(--accent) }
+.pad .triggers span { text-align: right; min-width: 36px }
+#caption { color: var(--muted); font-size: 14px }
+.check { padding: 16px 0; border-top: 1px solid var(--line); font-size: 15px }
+.check:first-child { padding-top: 0; border-top: 0 }
+.check h3 { margin: 4px 0 }
+.status { font-weight: 600 }
+.frames { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 12px }
+.jump { display: inline-block; padding: 2px 4px }
+.jump.active, .jump:hover { background: var(--ink); color: #fff; text-decoration: none }
+
+/* Recordings, comparisons and response forms */
+.cards, .pairs { display: grid; gap: 32px 24px; margin: 20px 0 }
+.cards { grid-template-columns: repeat(3, minmax(0,1fr)) }
+.pairs { grid-template-columns: repeat(2, minmax(0,1fr)) }
+.tile { display: block; color: inherit; text-decoration: none }
+.tile:hover h3 { text-decoration: underline; text-underline-offset: .16em }
+.tile div { padding-top: 12px }
+.tile h3 { margin: 2px 0 }
+.tag { display: block; font-weight: 550; margin: 0 0 5px }
+.scope, .experiments { margin: 24px 0; font-size: 15px }
+.scope label { font-weight: 600 }
+.scope output { margin-right: auto; color: var(--muted) }
+.builds div { display: flex; flex-wrap: wrap; gap: 2px 18px; font: 13px/1.6 var(--mono) }
+.experiments a { text-decoration: underline }
+#ballot { margin: 30px 0 }
+#ballot .line { border-bottom: 1px solid var(--line); padding: 12px 0 }
+#ballot select { min-width: 10em }
+#ballot button { margin-top: 10px }
+@media (max-width: 860px) {
+  .split { grid-template-columns: minmax(0, 1fr); gap: 20px }
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .controls { gap: 7px }
+}
+@media (max-width: 620px) {
+  header { padding: 13px 0 }
+  header nav { gap: 8px 16px }
+  .brand b { font-size: 22px }
+  .brand span { padding-left: 11px; margin-left: 4px; font-size: 14px }
+  .scope label { display: flex; flex-direction: column; gap: 4px; max-width: 100% }
+  .scope select { margin: 0; min-width: 0 }
+  .cards, .pairs { grid-template-columns: minmax(0,1fr) }
+  .pad, .pad .sticks { gap: 9px }
+  h1, h2 { margin-top: 24px }
+  #moments table, #moments tbody, #moments td, #moments tr { display: block }
+  #moments thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+  #moments tr { border-top: 1px solid var(--line); padding: 12px 0 }
+  #moments td { border: 0; padding: 2px; overflow-wrap: anywhere }
+  #moments td:nth-child(3) { font-weight: 650; margin-top: 5px }
+}

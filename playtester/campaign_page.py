@@ -25,18 +25,7 @@ from . import (
 )
 from .campaign import SEVERITY_RANK, STOPPED, inspection_resolution
 from .goals import confirmed_block
-
-STYLE = """
-.banner{padding:14px 18px;border-radius:12px;margin:16px 0;background:#fff4e5;border:1px solid #f0c48a}
-.banner.good{background:#e8f5f0;border-color:#a9d8c8}
-.goal{display:grid;grid-template-columns:120px minmax(0,1fr) auto;gap:14px;padding:10px 0;border-top:1px solid var(--line)}
-.goal .gallery{grid-template-columns:minmax(0,1fr);width:192px;max-width:100%;margin:0;align-self:start}
-.goal b{font-size:13px}.goal .reached{color:#0f5a4f}.goal .open,.goal .blocked{color:#9a3412}
-.goal .not-applicable{color:var(--muted)}
-.goal,.banner{overflow-wrap:anywhere}
-.route summary{padding:8px 0}.route{margin:0;border-bottom:1px solid var(--line)}
-@media(max-width:640px){.goal{grid-template-columns:minmax(0,1fr);gap:2px}.goal .gallery{margin-top:6px}}
-""" + reel_page.STYLE
+from .report import masthead
 
 SAVE = reel_page.script("""
 const out=document.getElementById('saved');
@@ -112,6 +101,31 @@ def _target_groups(goals: list[dict]):
     checks = [g for g in goals if not g.get("kind") and not g.get("requested")]
     if checks:
         yield "Campaign goals", checks
+
+
+def _deliverables(directory: Path, findings: list[dict]) -> tuple[list[str], list[str]]:
+    """Discover unlinked campaign markdown notes and exported highlight reels."""
+    if not directory.is_dir():
+        return [], []
+    attached = {rel for f in findings for rel in f.get("evidence_files", [])}
+    notes = []
+    reels = []
+    for entry in sorted(directory.iterdir()):
+        if entry.name.startswith(".") or entry.is_symlink() or not entry.is_file():
+            continue
+        suffix = entry.suffix.lower()
+        if suffix == ".md" and entry.name not in ("summary.md", "script.md"):
+            notes.append(entry.name)
+        elif suffix == ".mp4":
+            reels.append(entry.name)
+    ev_dir = directory / "evidence"
+    if ev_dir.is_dir() and not ev_dir.is_symlink():
+        for name in ("highlights.mp4", "reel.mp4"):
+            rel = f"evidence/{name}"
+            path = ev_dir / name
+            if rel not in attached and path.is_file() and not path.is_symlink():
+                reels.append(rel)
+    return notes, reels
 
 
 def _goal_groups(route: dict | None, goals: list[dict]):
@@ -295,9 +309,12 @@ def gather(directory: Path, coverage: dict) -> dict:
     clips = state.load(directory, "moments", [])
     if coverage.get("audio_captured"):
         moments.inspect_audio(directory, clips)
+    notes_files, reel_exports = _deliverables(directory, findings)
     return {
         "campaign": campaign,
         "headline": headline,
+        "notes_files": notes_files,
+        "reel_exports": reel_exports,
         "done": campaign["phase"] == "done" and not left,
         "left": left,
         "goals": goals,
@@ -671,40 +688,32 @@ def markdown(directory: Path, g: dict) -> str:
     return "\n".join(lines)
 
 
-def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
-    """Return the page body and its script. `card` renders one finding."""
-    game = g["campaign"]["game"]
+def report_header(campaign: dict, notes=(), reels=()) -> str:
+    date = campaign.get("updated", "")[:10]
+    links = f"<time>{escape(date)}</time>" if date else ""
+    links += '<a href="summary.md">Summary</a>'
+    for files, label in ((notes, "Play notes"), (reels, "Highlights")):
+        for path in files:
+            name = escape(Path(path).name)
+            text = label if len(files) == 1 else name
+            links += f'<a href="{quote(path)}" title="{name}">{text}</a>'
+    return masthead("Playtest report", links)
+
+
+def section_nav(sections: list[tuple[str, str, int | None]]) -> str:
+    links = []
+    for key, label, count in sections:
+        total = f"<small>{count}</small>" if count is not None else ""
+        links.append(f'<a href="#{key}">{label}{total}</a>')
+    return f'<nav class="sections" aria-label="Report sections">{"".join(links)}</nav>'
+
+
+def _coverage_html(g: dict) -> str:
     scoped = bool(g["progress"])
-    show_clips = bool(g["moments"]) or not g["targeted"]
-    show_balance = bool(g["balance"] or g["timing"]) or not g["targeted"]
-    missing = "".join(f"<li>{escape(x)}</li>" for x in g["left"])
-    if missing:
-        missing = f"<ul>{missing}</ul>"
-        if scoped and len(g["left"]) > 5:
-            missing = f'<details><summary>{len(g["left"])} remaining tasks</summary>{missing}</details>'
-    complete = g["done"] and not g["coverage"].get("gaps")
-    body = [
-        ('<header><span class="tag">Couchmix playtest</span><nav><a href="#problems">Problems</a>'
-        + ('<a href="#judge">For you to judge</a>' if show_clips else "")
-        + ('<a href="#balance">Balance</a>' if show_balance else "")
-        + '<a href="#sessions">Sessions</a></nav></header>'),
-        f"<h1>{escape(game['title'])}</h1>",
-        f'<div class="banner{" good" if complete else ""}"><b>{escape(g["headline"])}</b>'
-        + missing
-        + "</div>",
-        f'<p class="muted">{escape(_played(g["coverage"]))}</p>',
-    ]
-    if g["protected"]:
-        body.append('<section class="banner good"><h2>What to Protect (Human-Confirmed)</h2><ul>')
-        for m in g["protected"]:
-            body.append(
-                f'<li><a href="#moment-{escape(m["id"])}">{escape(m["title"])}</a>'
-                f' · {escape(_opinions(m))}</li>'
-            )
-        body.append("</ul></section>")
-    body.append(f'<h2>{escape(g["scope_title"])}</h2>')
+    body = [f'<h2>{escape(g["scope_title"])}</h2>']
     if scoped:
         body.append(f'<p>{escape(g["progress"])}</p>')
+    body.append(f'<p class="muted">{escape(_played(g["coverage"]))}</p>')
     for title, goals in g["groups"]:
         if title and not goals:
             body.append(f'<p class="muted">{escape(title)}</p>')
@@ -714,12 +723,13 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
             body.append(f'<details class="route"{" open" if pending else ""}><summary>{escape(title)}</summary>')
         for x in goals:
             links = " ".join(f'<a href="{_frame_href(p)}">{escape(p)}</a>' for p in x.get("evidence", []))
+            links = f'<div class="refs">{links}</div>' if links else ""
             note = _goal_note(x)
-            note = f'<br><span class="muted">{escape(note)}</span>' if note else ""
+            note = f'<span class="muted">{escape(note)}</span>' if note else ""
             if x["waiting"] and x["status"] != "open":
-                note += '<br><span class="muted">Not checked by a second agent yet.</span>'
+                note += '<span class="muted">Not checked by a second agent yet.</span>'
             elif check := g["checks"].get(x["id"]):
-                note += f'<br><span class="muted">{escape(check)}</span>'
+                note += f'<span class="muted">{escape(check)}</span>'
             picture = _goal_picture(x, g["previews"].get(x["id"]))
             body.append(
                 f'<div class="goal"><b class="{x["status"]}">{CLOSED[x["status"]]}</b>'
@@ -727,22 +737,85 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
             )
         if title:
             body.append("</details>")
+    return "".join(body)
+
+
+def _overview(g: dict) -> str:
+    campaign, coverage = g["campaign"], g["coverage"]
+    duration = _time(coverage["total_play_seconds"])
+    sessions = coverage["sessions_total"]
+    scope = "Targeted" if g["targeted"] else "Full game" if campaign.get("scope") == "full" else ""
+    info = [scope, f"{duration} played", f"{sessions} session{'s' if sessions != 1 else ''}"]
+    summary = " · ".join(part for part in info if part)
+    missing = "".join(f"<li>{escape(x)}</li>" for x in g["left"])
+    if missing:
+        missing = f"<ul>{missing}</ul>"
+        if g["progress"] and len(g["left"]) > 5:
+            missing = f'<details><summary>{len(g["left"])} remaining tasks</summary>{missing}</details>'
+    complete = g["done"] and not g["coverage"].get("gaps")
+    status = "status-line" if complete else "notice"
+    body = [
+        report_header(campaign, g["notes_files"], g["reel_exports"]),
+        '<div class="overview">',
+        f'<div><h1>{escape(campaign["game"]["title"])}</h1><p>{summary}</p></div>',
+        f'<div><p class="{status}">{escape(g["headline"])}</p>{missing}</div></div>',
+    ]
+    if g["protected"]:
+        body.append('<section class="protected"><h2>What to Protect (Human-Confirmed)</h2><ul>')
+        for m in g["protected"]:
+            body.append(
+                f'<li><a href="#moment-{escape(m["id"])}">{escape(m["title"])}</a>'
+                f' · {escape(_opinions(m))}</li>'
+            )
+        body.append("</ul></section>")
+    return "".join(body)
+
+
+def _notes_html(g: dict) -> tuple[str, str]:
+    watch = ""
+    body = []
     for title, items in _bookmarks(g):
-        body.append(f"<h2>{title}</h2><ul>")
+        entries = []
         for label, detail, links in items:
-            refs = " · ".join(f'<a href="{quote(path)}">{escape(name)}</a>' for name, path in links)
-            suffix = f" · {refs}" if refs else ""
-            body.append(f"<li><b>{escape(label)}</b> · {escape(detail)}{suffix}</li>")
+            refs = "".join(f'<a href="{quote(path)}">{escape(name)}</a>' for name, path in links)
+            suffix = f'<span class="refs">{refs}</span>' if refs else ""
+            entries.append(f"<li><b>{escape(label)}</b>{escape(detail)}{suffix}</li>")
+        group = f'<h2>{title}</h2><ul class="notes">{"".join(entries)}</ul>'
+        if title == watch_report.TITLE:
+            watch = group
+        else:
+            body.append(group)
+    if g["observations"]:
+        body.append('<h2>What was looked at</h2><ul class="notes">')
+        for name, text in g["observations"].items():
+            body.append(f"<li><b>{escape(name)}</b>{escape(text)}</li>")
         body.append("</ul>")
-    body.append('<section id="problems"><h2>Problems</h2><div class="findings">')
-    for f in g["confirmed"]:
-        extra = " ".join(filter(None, (_finding_context(f), _changed_severity(f))))
-        body.append(card(directory, f, extra))
-    body.append("</div>" if g["confirmed"] else '</div><p class="muted">None confirmed.</p>')
-    body.append("</section>")
-    script = ""
-    if show_clips:
-        body.append('<section id="judge" class="reel"><h2>For you to judge</h2>')
+    if g["unreviewed"]:
+        rows = "".join(f"<li>{f['id']} ({f['category']}): {escape(f['title'])}</li>" for f in g["unreviewed"])
+        body.append(f"<h2>Not checked yet</h2><p>Only one agent has seen these. Don't act on them yet.</p><ul>{rows}</ul>")
+    if g["rejected"]:
+        rows = "".join(
+            f"<li>{r['item']} {escape(g['titles'].get(r['item'], ''))}: {escape(r['reason'])} "
+            f'<span class="muted">({escape(r["reviewer"])})</span></li>'
+            for r in g["rejected"]
+        )
+        body.append(f"<h2>Thrown out in review</h2><ul>{rows}</ul>")
+    if g["coverage"]["runtime_errors"]:
+        rows = "".join(f"<li><code>{escape(e)}</code></li>" for e in g["coverage"]["runtime_errors"])
+        body.append(f"<h2>Errors in the game's log</h2><ul>{rows}</ul>")
+    return watch, "".join(body)
+
+
+def _clips_html(directory: Path, g: dict) -> str:
+    body = ["<h2>For you to judge</h2>"]
+    for rel in g.get("reel_exports", []):
+        href = quote(rel)
+        name = escape(Path(rel).name)
+        body.append(
+            f'<p>Combined highlight reel · <a href="{href}">{name}</a></p>'
+            f'<video controls playsinline preload="metadata" src="{href}" '
+            f'aria-label="Combined highlight reel {name}"></video>'
+        )
     if g["moments"]:
         body.append(
             "<p>Pick a verdict for each clip you watch, then download your answers below. "
@@ -766,13 +839,13 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
             '<span id="saved" class="muted" role="status"></span></div>'
             + reel_page.facts(facts)
         )
-        script = SAVE
-    elif show_clips:
+    elif not g.get("reel_exports"):
         body.append('<p class="muted">No clips picked yet.</p>')
-    if show_clips:
-        body.append("</section>")
-    if show_balance:
-        body.append('<section id="balance"><h2>Balance</h2>')
+    return "".join(body)
+
+
+def _balance_html(g: dict) -> str:
+    body = ["<h2>Balance</h2>"]
     if g["balance"]:
         body.append(f'<p class="muted">{escape(attempts.CAVEAT)}</p><ul>')
         for part in g["balance"]:
@@ -781,31 +854,43 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
             nested = f"<ul>{''.join(f'<li>{x}</li>' for x in inner)}</ul>" if inner else ""
             body.append(f"<li><b>{escape(part['challenge'])}</b>: {escape(_balance_line(part))}{nested}</li>")
         body.append("</ul>")
-    elif show_balance:
+    else:
         body.append('<p class="muted">Not assessed. No tries were recorded.</p>')
     if g["timing"]:
         body.append(_timing_html(g["timing"]))
-    if show_balance:
-        body.append("</section>")
-    if g["observations"]:
-        body.append("<h2>What was looked at</h2><ul>")
-        for name, text in g["observations"].items():
-            body.append(f"<li><b>{escape(name)}</b>: {escape(text)}</li>")
-        body.append("</ul>")
-    if g["unreviewed"]:
-        rows = "".join(f"<li>{f['id']} ({f['category']}): {escape(f['title'])}</li>" for f in g["unreviewed"])
-        body.append(f"<h2>Not checked yet</h2><p>Only one agent has seen these. Don't act on them yet.</p><ul>{rows}</ul>")
-    if g["rejected"]:
-        rows = "".join(
-            f"<li>{r['item']} {escape(g['titles'].get(r['item'], ''))}: {escape(r['reason'])} "
-            f'<span class="muted">({escape(r["reviewer"])})</span></li>'
-            for r in g["rejected"]
-        )
-        body.append(f"<h2>Thrown out in review</h2><ul>{rows}</ul>")
-    if g["coverage"]["runtime_errors"]:
-        rows = "".join(f"<li><code>{escape(e)}</code></li>" for e in g["coverage"]["runtime_errors"])
-        body.append(f"<h2>Errors in the game's log</h2><ul>{rows}</ul>")
-    return "".join(body), script
+    return "".join(body)
+
+
+def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
+    """Keep fragment links in the same order as the sections included for this scope."""
+    findings = []
+    for f in g["confirmed"]:
+        extra = " ".join(filter(None, (_finding_context(f), _changed_severity(f))))
+        findings.append(card(directory, f, extra))
+    problems = "".join(findings) or '<p class="muted">No confirmed problems.</p>'
+    sections = [
+        ("problems", "Problems", len(findings), "<h2>Problems</h2>" + problems),
+        ("coverage", "Coverage", None, _coverage_html(g)),
+    ]
+    if not findings:
+        sections.reverse()
+    watch, notes = _notes_html(g)
+    if watch:
+        sections.append(("watch", "Film watch", None, watch))
+    if notes:
+        sections.append(("notes", "Notes", None, notes))
+    if g["moments"] or g["reel_exports"] or not g["targeted"]:
+        sections.append(("judge", "Clips", len(g["moments"]) or None, _clips_html(directory, g)))
+    if g["balance"] or g["timing"] or not g["targeted"]:
+        sections.append(("balance", "Balance", None, _balance_html(g)))
+
+    nav = [(key, label, count) for key, label, count, _ in sections]
+    nav.append(("sessions", "Sessions", g["coverage"]["sessions_total"]))
+    body = [_overview(g), section_nav(nav)]
+    for key, _, _, content in sections:
+        cls = "reel" if key == "judge" else key
+        body.append(f'<section id="{key}" class="{cls}">{content}</section>')
+    return "".join(body), SAVE if g["moments"] else ""
 
 
 def _frame_path(place: str) -> str:

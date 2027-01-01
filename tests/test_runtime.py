@@ -248,3 +248,77 @@ def test_filter_multiple_games_and_excluded_trials(browser_path, trial_factory, 
         page.locator("#game").select_option("")
         assert page.locator(".tile:visible").count() == 3
         browser.close()
+
+
+def test_offline_campaign_evidence_and_session_viewer(browser_path, game, trial_factory, tmp_path):
+    from playtester import state, verdicts
+    from playtester.campaign import add_finding, init_campaign
+    from playtester.campaign_report import render_campaign
+
+    camp = tmp_path / "campaign"
+    init_campaign(game.repo, camp, rooms=["3"])
+    trial = trial_factory("campaign/sessions/first try", source="live", with_review=False)
+    add_finding(
+        camp,
+        title="The sign covers the exit",
+        category="ui",
+        severity="minor",
+        summary="The door is hidden until the sign fades.",
+        recommendation="Move the sign above the door.",
+        session="first try",
+        frames=list(range(1, 9)),
+    )
+    verdicts.submit(
+        camp,
+        "F01",
+        "upheld",
+        reviewer="Jo",
+        relation="other-model",
+        severity="minor",
+        checked="Compared screenshots",
+        reason="Door obscured",
+    )
+    # Rebuilding an older campaign also updates its linked HTML without redoing its data.
+    (trial / "report.html").write_text("old viewer")
+    os.utime(trial / "report.html", (1, 1))
+    state.save(trial, "summary", {"original": True})
+    render_campaign(camp)
+    assert state.load(trial, "summary", {}) == {"original": True}
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(headless=True, executable_path=browser_path)
+        page = browser.new_page(offline=True)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto((camp / "index.html").as_uri())
+        assert page.locator(".sections a").first.get_attribute("href") == "#problems"
+        assert page.locator(".sections a").evaluate_all(
+            "links => links.every(a => !!document.querySelector(a.hash))"
+        )
+        finding = page.locator("#F01")
+        assert finding.locator("img:visible").count() == 1
+        finding.get_by_role("button", name="Previous evidence").click()
+        assert finding.locator("img:visible").get_attribute("src").endswith("008.jpg")
+        finding.get_by_role("button", name="Next evidence").click()
+        assert finding.locator("img:visible").get_attribute("src").endswith("001.jpg")
+        finding.get_by_text("View all").click()
+        assert finding.locator("img:visible").count() == 8
+        finding.get_by_text("Single view").click()
+        for width in (320, 390, 1280):
+            page.set_viewport_size({"width": width, "height": 780})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert page.locator("#sessions .scroll").evaluate(
+                "el => el.scrollWidth <= el.clientWidth"
+            )
+        # The last sections of short reports can all fit in the same viewport.
+        page.set_viewport_size({"width": 1280, "height": 2400})
+        for name in ("sessions", "coverage"):
+            link = page.locator(f'.sections a[href="#{name}"]')
+            link.click()
+            page.locator(f'.sections a[href="#{name}"][aria-current="location"]').wait_for(
+                timeout=2000
+            )
+        finding.locator("summary").click()
+        finding.get_by_role("link", name="#5").click()
+        assert page.locator("#position").inner_text() == "#5 / 8"
+        assert not errors
+        browser.close()

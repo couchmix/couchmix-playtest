@@ -7,7 +7,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
-from . import campaign_page, state
+from . import campaign_page, reel_page, state
 from .campaign import (
     CATEGORIES,
     SEVERITIES,
@@ -16,66 +16,10 @@ from .campaign import (
     load_campaign,
 )
 from .live import PRIMARY_CONTROLS
-from .report import PAGE, STYLE, render
+from .report import ASSETS, PAGE, STYLE, ensure_viewer
 
-CAMPAIGN_STYLE = (
-    STYLE
-    + """
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:18px 0 24px}
-.kpi{background:white;border:1px solid var(--line);border-radius:10px;padding:12px 14px}
-.kpi b{display:block;font-size:24px;letter-spacing:-.03em;color:var(--ink)}
-.kpi span{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-weight:650}
-.filters{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 18px}
-.chip{font-size:13px;padding:5px 11px;border-radius:999px;background:#e4ece8;border:1px solid transparent;cursor:pointer}
-.chip.active{background:var(--green);color:white}
-.findings{display:grid;gap:16px;margin:14px 0 28px}
-.finding{background:white;border:1px solid var(--line);border-left:5px solid var(--green);border-radius:12px;padding:18px 20px}
-.finding.sev-blocker{border-left-color:#b42318}.finding.sev-major{border-left-color:#d57537}
-.finding.sev-minor{border-left-color:#ca8a04}.finding.sev-polish{border-left-color:#4b6b75}
-.finding.sev-preserve{border-left-color:#116c60;background:#f7fbf9}
-.badges{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
-.badge{font-size:11px;font-weight:760;letter-spacing:.08em;text-transform:uppercase;padding:3px 8px;border-radius:999px}
-.b-blocker{background:#fee4e2;color:#912018}.b-major{background:#ffedd5;color:#9a3412}
-.b-minor{background:#fef9c3;color:#854d0e}.b-polish{background:#e2e8f0;color:#334155}
-.b-preserve{background:#d9eee6;color:#0f5a4f}.b-cat{background:#eef2f0;color:#27434b}
-.b-status{background:#f1f5f9;color:#475569}
-.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin:12px 0}
-.gallery a{display:block;background:#102027;border-radius:8px;overflow:hidden;text-decoration:none}
-.gallery img{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#071115}
-.gallery span{display:block;padding:5px 8px;font-size:12px;color:#d9e6e7}
-.pad-grid{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0 18px}
-.ctrl{font-size:12px;padding:4px 9px;border-radius:6px;border:1px solid var(--line);background:white;color:var(--muted)}
-.ctrl.used{background:#dff1ea;border-color:#9fd3c1;color:#0f5247;font-weight:640}
-.meta-list{display:grid;gap:6px;margin:10px 0 0;font-size:14px}
-.meta-list code{background:#edf2ef;padding:1px 5px;border-radius:4px}
-"""
-)
-
-FILTER_SCRIPT = """<script>
-const cards=[...document.querySelectorAll('.finding')];
-let activeCat='all', activeSev='all';
-function apply(){
-  let shown=0;
-  for(const c of cards){
-    const ok=(activeCat==='all'||c.dataset.cat===activeCat)&&(activeSev==='all'||c.dataset.sev===activeSev);
-    c.hidden=!ok;
-    if(ok)shown++;
-  }
-  const out=document.getElementById('shown-count');
-  if(out)out.textContent=shown+' of '+cards.length+' findings shown';
-}
-document.querySelectorAll('[data-filter-cat]').forEach(btn=>btn.onclick=()=>{
-  activeCat=btn.dataset.filterCat;
-  document.querySelectorAll('[data-filter-cat]').forEach(b=>b.classList.toggle('active',b===btn));
-  apply();
-});
-document.querySelectorAll('[data-filter-sev]').forEach(btn=>btn.onclick=()=>{
-  activeSev=btn.dataset.filterSev;
-  document.querySelectorAll('[data-filter-sev]').forEach(b=>b.classList.toggle('active',b===btn));
-  apply();
-});
-apply();
-</script>"""
+CAMPAIGN_STYLE = STYLE + (ASSETS / "campaign.css").read_text(encoding="utf-8")
+CAMPAIGN_SCRIPT = "<script>" + (ASSETS / "campaign.js").read_text(encoding="utf-8") + "</script>"
 
 
 def _href(rel: str) -> str:
@@ -184,12 +128,19 @@ def render_summary_md(directory: Path, campaign: dict, notebook: dict, coverage:
     return "\n".join(lines)
 
 
-def _render_finding_card(directory: Path, f: dict, note: str = "") -> str:
-    sev = f["severity"]
-    cat = f["category"]
-    status = f["status"]
-    gallery_items = []
-    for rel in f.get("evidence_files", []):
+_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+_VIDEO_EXTS = (".mp4", ".webm", ".mov")
+_AUDIO_EXTS = (".wav", ".ogg", ".mp3", ".flac", ".m4a")
+_INLINE_IMAGE_LIMIT = 6
+
+
+def _evidence(directory: Path, files: list[str]) -> tuple[str, list[str]]:
+    """Keep curated media ahead of session screens, with plain links for other files."""
+    media_items = []
+    curated_images = []
+    screen_images = []
+    other_files = []
+    for rel in files:
         p = Path(rel)
         if not p.is_absolute():
             exists = (directory / rel).is_file()
@@ -197,56 +148,119 @@ def _render_finding_card(directory: Path, f: dict, note: str = "") -> str:
         else:
             exists = p.is_file()
             href = "file://" + quote(str(p))
-        if exists and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
-            gallery_items.append(
-                f'<a href="{href}"><img src="{href}" alt="{escape(p.name)}" loading="lazy">'
-                f"<span>{escape(p.name)}</span></a>"
+        if not exists:
+            continue
+        suffix = p.suffix.lower()
+        name = escape(p.name)
+        if suffix in _VIDEO_EXTS:
+            media_items.append(
+                f'<figure class="media-item">'
+                f'<video controls playsinline preload="metadata" src="{href}" aria-label="{name}"></video>'
+                f'<figcaption><a href="{href}">{name}</a></figcaption></figure>'
             )
-    gallery_html = f'<div class="gallery">{"".join(gallery_items)}</div>' if gallery_items else ""
+        elif suffix in _AUDIO_EXTS:
+            media_items.append(
+                f'<figure class="media-item audio-item">'
+                f'<audio controls preload="metadata" src="{href}"></audio>'
+                f'<figcaption><a href="{href}">{name}</a></figcaption></figure>'
+            )
+        elif suffix in _IMAGE_EXTS:
+            screen = not p.is_absolute() and p.match("sessions/*/screens/*")
+            if screen and p.stem.isdecimal():
+                name = f"{escape(p.parent.parent.name)} · Frame {int(p.stem)}"
+            tile = (
+                f'<a href="{href}"><img src="{href}" alt="{name}" loading="lazy">'
+                f"<span>{name}</span></a>"
+            )
+            if screen:
+                screen_images.append(tile)
+            else:
+                curated_images.append(tile)
+        else:
+            other_files.append(f'<a href="{href}">{name}</a>')
 
-    meta = []
-    if f.get("player_impact"):
-        meta.append(f"<div><b>Player impact:</b> {escape(f['player_impact'])}</div>")
-    if f.get("recommendation"):
-        meta.append(f"<div><b>Suggested fix:</b> {escape(f['recommendation'])}</div>")
-    if f.get("verification"):
-        meta.append(f"<div><b>Verification:</b> {escape(f['verification'])}</div>")
-    if f.get("repro_inputs"):
-        meta.append(
-            "<div><b>Repro inputs:</b> <code>"
-            + escape(" -> ".join(f["repro_inputs"]))
-            + "</code></div>"
+    media_html = f'<div class="evidence-media">{"".join(media_items)}</div>' if media_items else ""
+    gallery_items = [*curated_images, *screen_images]
+    if len(gallery_items) > _INLINE_IMAGE_LIMIT:
+        shown = "".join(gallery_items[:_INLINE_IMAGE_LIMIT])
+        hidden = "".join(gallery_items[_INLINE_IMAGE_LIMIT:])
+        extra_count = len(gallery_items) - _INLINE_IMAGE_LIMIT
+        gallery_html = (
+            f'<div class="gallery">{shown}</div>'
+            f'<details class="more-screens"><summary>Show {extra_count} more frames</summary>'
+            f'<div class="gallery">{hidden}</div></details>'
         )
+    elif gallery_items:
+        gallery_html = f'<div class="gallery">{"".join(gallery_items)}</div>'
+    else:
+        gallery_html = ""
+
+    evidence = ""
+    if media_html or gallery_html:
+        evidence = (
+            f'<div class="evidence">{media_html}{gallery_html}'
+            '<div class="pager" hidden>'
+            '<button type="button" aria-label="Previous evidence">←</button>'
+            '<output></output>'
+            '<button type="button" aria-label="Next evidence">→</button>'
+            '<button type="button">View all</button></div></div>'
+        )
+
+    return evidence, other_files
+
+
+def _render_finding_card(directory: Path, f: dict, note: str = "") -> str:
+    sev, cat, status = f["severity"], f["category"], f["status"]
+    evidence, other_files = _evidence(directory, f.get("evidence_files", []))
+    meta = []
+    if other_files:
+        meta.append(f'<div><b>Files</b>{", ".join(other_files)}</div>')
+    for key, label in (
+        ("player_impact", "Player impact"),
+        ("recommendation", "Suggested fix"),
+        ("verification", "Verification"),
+    ):
+        if f.get(key):
+            meta.append(f"<div><b>{label}</b>{escape(f[key])}</div>")
+    if f.get("repro_inputs"):
+        inputs = escape(" → ".join(f["repro_inputs"]))
+        meta.append(f"<div><b>Repro inputs</b><code>{inputs}</code></div>")
     if f.get("source_ref"):
-        meta.append(f"<div><b>Source:</b> <code>{escape(f['source_ref'])}</code></div>")
-    if note.strip():
-        meta.append(f"<div>{escape(note.strip())}</div>")
+        meta.append(f"<div><b>Source</b><code>{escape(f['source_ref'])}</code></div>")
     if f.get("session"):
         rep_rel = f"sessions/{f['session']}/report.html"
         if (directory / rep_rel).is_file():
-            frames_txt = ", ".join(f"#{n}" for n in f.get("frames", []))
-            suffix = f" ({frames_txt})" if frames_txt else ""
+            report = _href(rep_rel)
+            frames = " ".join(
+                f'<a href="{report}#frame-{int(n)}">#{int(n)}</a>' for n in f.get("frames", [])
+            )
             meta.append(
-                f'<div><b>Session:</b> <a href="{_href(rep_rel)}">{escape(f["session"])}</a>'
-                f"{escape(suffix)}</div>"
+                f'<div><b>Session</b><a href="{report}">{escape(f["session"])}</a> {frames}</div>'
             )
 
-    meta_html = f'<div class="meta-list">{"".join(meta)}</div>' if meta else ""
+    details = ""
+    if meta:
+        label = "Suggested fix and details" if f.get("recommendation") else "Details"
+        details = (
+            f'<details><summary>{label}</summary><div class="meta-list">{"".join(meta)}</div></details>'
+        )
+    key = escape(f["id"])
+    category = "UI" if cat == "ui" else cat.capitalize()
+    context = f'<p class="muted">{escape(note)}</p>' if note else ""
+    layout = " with-media" if evidence else ""
     return (
-        f'<article class="finding sev-{escape(sev)}" data-cat="{escape(cat)}" data-sev="{escape(sev)}">'
-        f'<div class="badges">'
-        f'<span class="badge b-{escape(sev)}">{escape(sev)}</span>'
-        f'<span class="badge b-cat">{escape(cat)}</span>'
-        f'<span class="badge b-status">{escape(status)}</span>'
-        f'<small>{escape(f["id"])}</small>'
-        f"</div>"
+        f'<article id="{key}" class="finding{layout}" data-cat="{escape(cat)}" data-sev="{escape(sev)}">'
+        f'<div class="finding-meta">'
+        f'<a href="#{key}">{key}</a><strong>{escape(sev.capitalize())}</strong>'
+        f'<span>{escape(category)}</span><span class="{escape(status)}">{escape(status.capitalize())}</span></div>'
         f"<h3>{escape(f['title'])}</h3>"
-        f"<p>{escape(f['summary'])}</p>"
-        f"{gallery_html}{meta_html}</article>"
+        f'{evidence}<div class="finding-text"><p>{escape(f["summary"])}</p>'
+        f"{context}{details}</div></article>"
     )
 
 
 def _sessions_table(directory: Path, coverage: dict) -> str:
+    columns = ("Session", "Mode", "State", "Steps", "Unique screens", "FPS", "Errors", "Viewer")
     session_rows = []
     for s in coverage["sessions"]:
         rep_rel = f"{s['path']}/report.html"
@@ -256,20 +270,25 @@ def _sessions_table(directory: Path, coverage: dict) -> str:
             else '<span class="muted">No report</span>'
         )
         fps = f"{s['active_fps']} fps" if s["active_fps"] is not None else "—"
-        branch = (
+        origin = (
             f"from {Path(s['branched_from']['session']).name} #{s['branched_from']['until']}"
             if s.get("branched_from")
             else "fresh"
         )
-        session_rows.append(
-            f"<tr><td><b>{escape(s['name'])}</b><br><small>{escape(branch)}</small></td>"
-            f"<td>{escape(str(s['mode']))}</td><td>{escape(str(s['state']))}</td>"
-            f"<td>{s['steps']} ({s['play_seconds']}s)</td><td>{s['unique_screens']}</td>"
-            f"<td>{escape(fps)}</td><td>{s['runtime_errors']}</td><td>{link}</td></tr>"
+        values = (
+            f"<b>{escape(s['name'])}</b><br><small>{escape(origin)}</small>",
+            escape(str(s["mode"])), escape(str(s["state"])),
+            f"{s['steps']} ({s['play_seconds']}s)", s["unique_screens"],
+            escape(fps), s["runtime_errors"], link,
         )
+        cells = "".join(
+            f'<td data-label="{label}">{value}</td>'
+            for label, value in zip(columns, values, strict=True)
+        )
+        session_rows.append(f"<tr>{cells}</tr>")
+    headings = "".join(f'<th scope="col">{label}</th>' for label in columns)
     return (
-        '<div class="scroll"><table><thead><tr><th>Session</th><th>Mode</th><th>State</th>'
-        "<th>Steps</th><th>Unique screens</th><th>FPS</th><th>Errors</th><th>Viewer</th></tr></thead>"
+        f'<div class="scroll"><table><thead><tr>{headings}</tr></thead>'
         f'<tbody>{"".join(session_rows)}</tbody></table></div>'
         if session_rows
         else '<p class="muted">No playtest sessions recorded yet.</p>'
@@ -286,10 +305,8 @@ def render_campaign(directory: Path) -> dict:
     sessions_root = directory / "sessions"
     if sessions_root.is_dir():
         for trace_file in sorted(sessions_root.rglob("trace.json")):
-            sdir = trace_file.parent
-            if not (sdir / "report.html").is_file():
-                with contextlib.suppress(Exception):
-                    render(sdir)
+            with contextlib.suppress(Exception):
+                ensure_viewer(trace_file.parent)
 
     coverage = compute_coverage(directory)
     if state.is_current(directory):
@@ -302,9 +319,9 @@ def render_campaign(directory: Path) -> dict:
         index_path.write_text(
             PAGE.substitute(
                 title=escape(campaign["game"]["title"]),
-                style=CAMPAIGN_STYLE + campaign_page.STYLE,
+                style=CAMPAIGN_STYLE + reel_page.STYLE,
                 body=f'{body}<section id="sessions"><h2>Sessions</h2>{table}</section>',
-                script=script,
+                script=CAMPAIGN_SCRIPT + script,
             ),
             encoding="utf-8",
         )
@@ -325,50 +342,49 @@ def render_campaign(directory: Path) -> dict:
     visible_findings.sort(key=lambda f: (SEVERITY_RANK.get(f["severity"], 99), f["id"]))
 
     kpis = [
-        ("Sessions", str(coverage["sessions_total"])),
         ("Steps", str(coverage["total_steps"])),
-        ("Play Time", f"{coverage['total_play_seconds']}s"),
-        ("Unique Screens", str(coverage["unique_screens"])),
+        ("Play time", f"{coverage['total_play_seconds']}s"),
+        ("Unique screens", str(coverage["unique_screens"])),
         ("Controls", f"{coverage['control_coverage_pct']}%"),
-        ("Findings", str(len([f for f in visible_findings if f["severity"] != "preserve"]))),
+        ("Problems", str(sum(f["severity"] != "preserve" for f in visible_findings))),
         (
             "Active FPS",
             str(coverage["avg_active_fps"]) if coverage.get("avg_active_fps") is not None else "—",
         ),
         ("Errors", str(len(coverage["runtime_errors"]))),
     ]
-    kpi_html = "".join(f'<div class="kpi"><b>{escape(v)}</b><span>{escape(k)}</span></div>' for k, v in kpis)
-
-    sev_chips = ['<button class="chip active" data-filter-sev="all">All severities</button>'] + [
-        f'<button class="chip" data-filter-sev="{s}">{s} ({coverage["findings_by_severity"].get(s, 0)})</button>'
-        for s in SEVERITIES
-        if coverage["findings_by_severity"].get(s, 0) > 0
-    ]
-    cat_chips = ['<button class="chip active" data-filter-cat="all">All lenses</button>'] + [
-        f'<button class="chip" data-filter-cat="{c}">{c} ({coverage["findings_by_category"].get(c, 0)})</button>'
-        for c in CATEGORIES
-        if coverage["findings_by_category"].get(c, 0) > 0
-    ]
+    metrics = "".join(f"<div><dt>{escape(k)}</dt><dd>{escape(v)}</dd></div>" for k, v in kpis)
 
     if visible_findings:
+        filters = []
+        for name, label, choices, counts in (
+            ("sev", "severities", SEVERITIES, coverage["findings_by_severity"]),
+            ("cat", "categories", CATEGORIES, coverage["findings_by_category"]),
+        ):
+            options = "".join(
+                f'<option value="{key}">{key.capitalize()} ({counts[key]})</option>'
+                for key in choices if counts.get(key)
+            )
+            filters.append(
+                f'<select name="{name}" aria-label="Filter by {label}">'
+                f'<option value="">All {label}</option>{options}</select>'
+            )
         findings_html = (
-            f'<div class="filters">{"".join(sev_chips)}</div>'
-            f'<div class="filters">{"".join(cat_chips)}</div>'
-            '<p class="muted" id="shown-count"></p>'
-            f'<div class="findings">{"".join(_render_finding_card(directory, f) for f in visible_findings)}</div>'
+            f'<div class="filters">{"".join(filters)}<output class="muted"></output></div>'
+            + "".join(_render_finding_card(directory, f) for f in visible_findings)
         )
     else:
-        findings_html = '<p class="muted">No findings recorded yet. Use <code>./playtest campaign finding add</code> to log confirmed issues or highlights.</p>'
+        findings_html = '<p class="muted">No findings recorded yet.</p>'
 
     discovered = notebook.get("discovered_controls", {})
     tried_set = set(coverage["controls_tried"])
-    ctrl_pills = []
+    controls = []
     for ctrl in PRIMARY_CONTROLS:
         used = ctrl in tried_set
         tip = discovered.get(ctrl, "")
         label = f"{ctrl}: {tip}" if tip else ctrl
         cls = "ctrl used" if used else "ctrl"
-        ctrl_pills.append(f'<span class="{cls}" title="{escape(tip)}">{escape(label)}</span>')
+        controls.append(f'<span class="{cls}" title="{escape(tip)}">{escape(label)}</span>')
 
     explored_html = ""
     if notebook.get("explored"):
@@ -392,18 +408,21 @@ def render_campaign(directory: Path) -> dict:
 
     sessions_html = _sessions_table(directory, coverage)
 
+    nav = campaign_page.section_nav([
+        ("findings", "Findings", len(visible_findings)),
+        ("coverage", "Coverage", None),
+        ("sessions", "Sessions", coverage["sessions_total"]),
+    ])
+    phase = escape(campaign.get("phase", "").capitalize())
     body = (
-        f'<header><span class="tag">Couchmix Playtest Campaign · {escape(campaign.get("phase", ""))}</span>'
-        f'<nav><a href="#findings">Findings</a><a href="#coverage">Coverage</a>'
-        f'<a href="#sessions">Sessions</a><a href="summary.md">summary.md</a></nav></header>'
-        f"<h1>{escape(game['title'])}</h1>"
-        f'<p class="muted">{escape(campaign.get("goal", ""))}</p>'
-        f'<section class="kpis">{kpi_html}</section>'
-        f'<p><b>Audio</b>: {escape(campaign_page.audio_notice(coverage))}</p>'
+        campaign_page.report_header(campaign)
+        + f'<div class="line"><h1>{escape(game["title"])}</h1><span class="muted">{phase}</span></div>'
+        f'<p>{escape(campaign.get("goal", ""))}</p>{nav}'
         f'<section id="findings"><h2>Findings &amp; Highlights</h2>{findings_html}</section>'
         f"{err_html}"
-        f'<section id="coverage"><h2>Exploration &amp; Control Coverage</h2>'
-        f'<div class="pad-grid">{"".join(ctrl_pills)}</div>'
+        f'<section id="coverage"><h2>Exploration and controls</h2><dl class="metrics">{metrics}</dl>'
+        f'<p>{escape(campaign_page.audio_notice(coverage))}</p>'
+        f'<div class="pad-grid">{"".join(controls)}</div>'
         f"{explored_html}{leads_html}</section>"
         f'<section id="sessions"><h2>Recorded Sessions</h2>{sessions_html}</section>'
     )
@@ -411,7 +430,7 @@ def render_campaign(directory: Path) -> dict:
         title=escape(f"{game['title']} campaign"),
         style=CAMPAIGN_STYLE,
         body=body,
-        script=FILTER_SCRIPT if visible_findings else "",
+        script=CAMPAIGN_SCRIPT,
     )
     index_path = directory / "index.html"
     index_path.write_text(html, encoding="utf-8")

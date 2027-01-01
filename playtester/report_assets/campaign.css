@@ -1,0 +1,183 @@
+:root { --nav-height: 54px }
+html { scroll-padding-top: var(--nav-height) }
+.overview {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  align-items: center;
+  gap: 32px;
+  padding: 32px 0 20px;
+}
+.overview h1 { margin: 0 0 10px }
+.overview p { margin: 0; font-size: 15px; color: var(--muted); text-wrap: pretty }
+.overview .status-line { font-weight: 600; color: var(--ink) }
+.status-line::before {
+  content: "✓";
+  margin-right: .5em;
+  font-family: system-ui, sans-serif;
+  color: var(--good);
+  font-weight: 700;
+}
+.overview .notice { margin: 0 }
+.overview small { display: block; margin-top: 5px }
+.sections {
+  display: flex;
+  align-items: stretch;
+  gap: 28px;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--paper);
+  border-bottom: 1px solid #ccced0;
+}
+.sections a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: none;
+  height: var(--nav-height);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.sections a:hover { color: var(--ink); border-color: #b5b6b7 }
+.sections a[aria-current] { color: var(--ink); border-color: var(--accent); font-weight: 700 }
+.sections small { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums }
+.sections ~ section { padding: 36px 0 }
+.sections ~ section + section { border-top: 1px solid var(--line) }
+.sections ~ section > h2:first-child { margin-top: 0 }
+.sections ~ section > p { max-width: 80ch }
+#problems, #findings { padding: 0 }
+#problems > h2, #findings > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+#problems > p, #findings > p { margin: 24px 0 }
+.finding { padding: 36px 0 }
+.finding + .finding { border-top: 1px solid var(--line) }
+.finding.with-media {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr;
+  column-gap: 4%;
+  align-items: start;
+}
+.finding-text { max-width: 72ch }
+.finding-text > p:first-child { margin-top: 0 }
+.finding-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 14px; color: var(--muted); font-size: 14px }
+.finding-meta a { color: inherit; font: 13px var(--mono); text-decoration: none }
+.finding-meta a:hover { text-decoration: underline }
+.finding-meta strong { font-weight: 650 }
+[data-sev=blocker] .finding-meta strong { color: #ad211b }
+[data-sev=major] .finding-meta strong, .finding-meta .hypothesis { color: var(--warn) }
+[data-sev=minor] .finding-meta strong { color: #85591b }
+[data-sev=preserve] .finding-meta strong { color: var(--good) }
+.finding h3 { margin: 10px 0 14px; font-size: clamp(22px, 2.1vw, 26px); letter-spacing: -.03em; line-height: 1.18 }
+.finding-text > p:not(.muted) { color: #383b40; font-size: 16.5px }
+.finding-text details { margin: 16px 0 0; font-size: 15px }
+.finding-text summary, .route summary { list-style: none; display: flex; align-items: baseline; gap: 10px }
+.finding-text summary::-webkit-details-marker, .route summary::-webkit-details-marker { display: none }
+.finding-text summary::before, .route summary::before {
+  content: "";
+  flex: none;
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 2px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(-45deg);
+}
+.finding-text details[open] > summary::before, .route[open] > summary::before { transform: translateY(-3px) rotate(45deg) }
+.meta-list { display: grid; gap: 14px; padding: 16px 0 0 20px }
+.meta-list b { display: block; font-weight: 650 }
+.meta-list a { display: inline-block }
+
+/* Evidence stays at its original aspect ratio, including strips and tall contact sheets. */
+.evidence { grid-area: 1 / 2 / 4; position: relative; display: flex; flex-direction: column }
+.gallery, .evidence-media {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(190px,100%),1fr));
+  gap: 12px;
+}
+.evidence-media { grid-template-columns: repeat(auto-fit,minmax(min(250px,100%),1fr)) }
+.gallery a, .media-item { display: block; text-decoration: none; min-width: 0; margin: 0 }
+.gallery img, .media-item video { display: block; object-fit: contain; width: 100%; aspect-ratio: 16/9; background: var(--wash) }
+.media-item video { background: #19191a }
+.media-item audio { display: block; width: 100% }
+.gallery span, .media-item figcaption { display: block; color: var(--muted); font-size: 14px; padding: 7px 0 }
+.gallery a:hover span { text-decoration: underline }
+.media-item a { color: inherit }
+.evidence.single .gallery, .evidence.single .evidence-media { display: block }
+.evidence.single .gallery span, .single figcaption { padding-right: 184px; min-height: 42px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.more-screens summary { margin-bottom: 12px; font-size: 14px }
+.pager { order: -1; display: flex; gap: 3px; align-items: center; font-size: 14px }
+.single .pager { position: absolute; right: 0; bottom: 4px }
+.pager output { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap }
+.pager button { background: none; border: 0; padding: 6px; min-width: 32px; font-size: 18px; line-height: 22px }
+.pager button:last-child { font-size: 14px; margin-left: 4px }
+.pager button:enabled:hover { color: var(--accent); background: var(--wash) }
+
+/* Coverage and field notes */
+.route { margin: 0; border-bottom: 1px solid var(--line) }
+.route summary { padding: 13px 0 }
+.goal { display: grid; grid-template-columns: 116px minmax(0,1fr) auto; gap: 18px; border-top: 1px solid var(--line); padding: 18px 0 }
+.goal b { font-size: 14px }
+.goal .gallery { grid-template-columns: minmax(0, 1fr); width: 192px; max-width: 100% }
+.goal .gallery span { font-size: 13px }
+.goal .muted { display: block; margin-top: 5px }
+.goal .reached { color: var(--good) }
+.goal .open, .goal .blocked { color: var(--warn) }
+.goal .not-applicable { color: var(--muted) }
+.goal .refs { display: flex; flex-wrap: wrap; gap: 5px 14px; margin-top: 6px; font-size: 14px }
+.notes, .balance ul { list-style: none; margin: 12px 0; padding: 0 }
+ul.notes > li, .balance li { padding: 14px 0; margin: 0; max-width: 88ch }
+ul.notes > li + li, .balance li + li { border-top: 1px solid var(--line) }
+ul.notes b, .balance li b { display: block; margin-bottom: 4px }
+ul.notes .refs { display: flex; gap: 5px 16px; flex-wrap: wrap; margin-top: 6px; font-size: 14px }
+.balance li ul { margin: 4px 0 0; color: var(--muted); font-size: 15px }
+.balance li li { padding: 0; border: 0 }
+
+/* Legacy campaigns */
+.metrics { display: flex; flex-wrap: wrap; gap: 14px 34px; margin: 24px 0 }
+.metrics dt { font-size: 14px; color: var(--muted) }
+.metrics dd { margin: 0; font-size: 20px; font-weight: 650 }
+.filters { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 14px; margin: 24px 0 0 }
+.pad-grid { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 20px 0 }
+.ctrl { font-family: var(--mono); font-size: 14px; color: var(--muted) }
+.ctrl.used { color: var(--good); font-weight: 700 }
+.ctrl.used::before { content: "✓ " }
+
+@media (max-width: 850px) {
+  .overview { padding: 22px 0 16px; grid-template-columns: minmax(0, 1fr); gap: 12px }
+  .sections { gap: 20px }
+  .finding, .finding.with-media { display: block; padding: 26px 0 }
+  .finding-text { max-width: none }
+  .evidence { max-width: 620px; margin: 0 0 10px }
+  .goal { grid-template-columns: 1fr; gap: 4px }
+  .goal .gallery { margin-top: 8px }
+  #sessions table, #sessions tbody { display: block }
+  #sessions thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  #sessions tr {
+    display: grid;
+    grid-template-columns: repeat(3,minmax(0,1fr));
+    padding: 16px 0;
+    border-top: 1px solid var(--line);
+    gap: 12px 6px;
+  }
+  #sessions td { border: 0; padding: 0; overflow-wrap: anywhere }
+  #sessions td:first-child { grid-column: span 2 }
+  #sessions td:last-child { grid-area: 1 / 3; text-align: right }
+  #sessions td[data-label=FPS] { grid-area: 4 / 1 / auto / -1 }
+  #sessions td[data-label="Unique screens"] { grid-column: span 2 }
+  #sessions td:not(:first-child,:last-child)::before {
+    display: block;
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 13px;
+  }
+}
+@media (max-width: 720px) {
+  :root { --nav-height: 0px }
+  .sections { position: static; flex-wrap: wrap; gap: 0 18px }
+  .sections a { height: 40px; gap: 4px; font-size: 14px }
+  .sections a[aria-current] { border-color: transparent }
+}

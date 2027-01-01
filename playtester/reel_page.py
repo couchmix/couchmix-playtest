@@ -8,35 +8,7 @@ from urllib.parse import quote
 
 from . import moments, report
 
-STYLE = """
-.reel{max-width:760px;overflow-wrap:anywhere}
-.reel-bar{position:sticky;top:0;z-index:2;background:var(--page);padding:12px 0}
-.reel-bar b{font-variant-numeric:tabular-nums;white-space:nowrap}
-.reel-bar .line{gap:4px 12px;font-size:14px}
-.reel-bar progress{display:block;width:100%;height:8px;margin-top:7px;accent-color:var(--green)}
-.moment{margin-bottom:18px;scroll-margin-top:90px;padding:clamp(12px,3vw,20px)}
-.moment h3{margin:5px 0 14px;font-size:21px}
-.moment video{width:100%;aspect-ratio:16/9;max-height:48vh;display:block;border-radius:8px;background:#071115}
-.moment fieldset{border:0;padding:0;margin:14px 0 0;min-width:0}
-.moment legend{font-weight:650;padding:0;margin-bottom:10px;max-width:100%}
-.moment .votes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-.reel input{width:100%;font:inherit;color:inherit;padding:10px 12px;border:1px solid #8fa29b;border-radius:8px}
-.reel input:focus-visible{outline:2px solid var(--green);outline-offset:2px}
-.reel button{min-height:50px;touch-action:manipulation;font-weight:650;border-radius:9px}
-.moment button{background:#eef5f1;border:1px solid #b3cbc0;padding:8px 4px}
-.moment button:hover{border-color:var(--green)}
-.reel button[aria-pressed=true],#save{background:var(--green);border-color:var(--green);color:white}
-.moment .note{margin-bottom:10px}
-.moment .result{color:var(--green);font-weight:650}
-.moment p:empty{margin:0}
-.moment details{margin:8px 0 0;font-size:14px}
-.reel .error{color:#9a3412;font-weight:650}
-.save{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}
-.reel #by{max-width:240px}
-#by:read-only{background:transparent}
-#protected{scroll-margin-top:90px}
-@media(max-width:520px){.moment .votes{grid-template-columns:repeat(2,minmax(0,1fr))}}
-"""
+STYLE = (report.ASSETS / "reel.css").read_text(encoding="utf-8")
 
 
 def progress_bar(judged: int, total: int) -> str:
@@ -205,8 +177,9 @@ def live_html(campaign: dict, rows: list[dict], by: str) -> str:
     progress = moments.progress(rows, by)
     locked = " readonly" if by else ""
     body = (
-        '<main class="reel"><span class="tag">Couchmix · Verdict reel</span>'
-        f"<h1>{title}</h1>"
+        '<main class="reel">'
+        + report.masthead("Verdict reel")
+        + f"<h1>{title}</h1>"
         "<p>Watch each clip, then tap a verdict to save it. Tap again to change your answer.</p>"
         '<label class="save" for="by">Your name'
         f'<input id="by" maxlength="{moments.MAX_NAME}" value="{escape(by)}"{locked}></label>'
@@ -222,7 +195,7 @@ def live_html(campaign: dict, rows: list[dict], by: str) -> str:
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta name="referrer" content="strict-origin">'
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
-        "img-src 'self'; media-src 'self'; connect-src 'self'; base-uri 'none'; "
+        "img-src 'self'; media-src 'self'; connect-src 'self'; font-src data:; base-uri 'none'; "
         "style-src 'unsafe-inline'; script-src 'unsafe-inline'\">"
         f"<title>{title} · Verdict reel</title><style>{report.STYLE}{STYLE}</style>"
         f"{body}{LIVE}</html>"
