@@ -13,17 +13,8 @@ from pathlib import Path
 
 from . import campaign, difficulty_eval, difficulty_timing, film, review, state, virtual_clock
 from . import session as playback
+from .calibration import wilson as _wilson
 from .game import FPS, Step, load_game, parse_resolution
-
-
-def _wilson(wins, trials):
-    """Two-sided 95% score interval for a binomial proportion."""
-    z = 1.959963984540054
-    p = wins / trials
-    center = wins + z**2 / 2
-    radius = z * math.sqrt(wins * (1 - p) + z**2 / 4)
-    denom = trials + z**2
-    return [max(0, (center - radius) / denom), min(1, (center + radius) / denom)]
 
 
 def _summary(rows, jitter):

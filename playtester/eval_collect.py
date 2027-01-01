@@ -20,7 +20,8 @@ _GROUPS = ("confirmed", "unconfirmed", "refuted", "dropped")
 _EXIT = r'"(?:exit|exit_code|returncode)"\s*:\s*'
 _SUCCESS = re.compile(_EXIT + r"0\b", re.IGNORECASE)
 _FAILURE = re.compile(
-    _EXIT + r'-?[1-9]\d*\b|"(?:isError|validation_error)"\s*:\s*true\b|"error"\s*:\s*"[^"]',
+    _EXIT
+    + r'-?[1-9]\d*\b|"(?:isError|is_error|validation_error)\\*"\s*:\s*true\b|"error"\s*:\s*"[^"]',
     re.IGNORECASE,
 )
 _ERROR_TEXT = re.compile(r"\b(?:validationerror|valueerror|error):\s", re.IGNORECASE)

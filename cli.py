@@ -389,6 +389,9 @@ def parser():
 
     campaign_cli.add_parsers(camp_subs)
 
+    cc = camp_subs.add_parser("calibrate", help="Summarize human responses to predicted moments")
+    cc.add_argument("campaigns", type=Path, nargs="+", metavar="CAMPAIGN")
+
     cr = camp_subs.add_parser("report", help="Render summary.md and interactive offline index.html for a campaign")
     cr.add_argument("campaign", type=Path)
 
@@ -801,6 +804,10 @@ def run_campaign_cmd(args):
     cmd = args.camp_cmd
     if cmd in campaign_cli.COMMANDS:
         print(json.dumps(campaign_cli.run(args), indent=2, ensure_ascii=False))
+    elif cmd == "calibrate":
+        from playtester.calibration import summarize
+
+        print(json.dumps(summarize(args.campaigns), indent=2, ensure_ascii=False))
     elif cmd == "init":
         # A trailing positional game immediately after --levels is consumed by nargs="+".
         if args.target is None:

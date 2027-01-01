@@ -196,6 +196,10 @@ Findings start as hypotheses. The packet includes goal claims and leaves out the
 
 The report page plays the clips and saves the person's answers to a file. Run `campaign moment <camp> import answers.json` and regenerate the report with `campaign report <camp>`. A human vote of `fun` puts a clip in **What to Protect (Human-Confirmed)**. The report keeps the agent's guess separate.
 
+Run `./playtest campaign calibrate <camp> [<other-camp> ...]` to compare predictions with human responses. The summary counts judged clips separately from votes. Each person contributes their latest answer on each clip. Clips awaiting a vote stay out of the matrix. The source counts distinguish reel, import and CLI responses. Older votes without a recorded source appear as `unknown`.
+
+Each matrix row shows how people voted on one prediction, with a Wilson 95% interval for each verdict's share of those votes. A small number of clips or many responses from the same person can make the estimates unreliable. Calibration reads existing ledgers and leaves campaigns and completion rules unchanged.
+
 ## Compatibility
 
 Older campaigns remain readable. Resume them with `campaign next` and follow their recorded goals. Format 1 campaigns keep their old rules and still render. All campaign writes take a file lock so a player and a reviewer can work at the same time.

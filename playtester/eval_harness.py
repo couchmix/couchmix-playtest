@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import craft, live, state
+from . import craft, eval_triage, live, state
 from .eval_collect import collect_campaign
 from .eval_score import compare, packet, score, validate_candidates
 from .eval_stage import build_target
@@ -33,16 +33,27 @@ def _external(path):
     path = path.expanduser().resolve()
     if path.is_relative_to(ROOT):
         raise ValueError("Use a private location outside the playtester checkout")
+    if any((d / "campaign.json").exists() for d in (path, *path.parents)):
+        raise ValueError("Keep private evaluation data outside campaigns")
     return path
+
+
+def _settings(game, case):
+    return {
+        **game,
+        **{key: case[key] for key in ("players", "scope", "inputs", "decoys") if key in case},
+    }
 
 
 def verify(suite, game, case, target, record):
     """Play through the normal capture path. A successful build alone proves nothing."""
     session = record / "verification"
-    commands = _read(suite / game["inputs"])
+    settings = _settings(game, case)
+    commands = _read(suite / settings["inputs"])
     if not commands or not all(isinstance(group, list) and group for group in commands):
         raise ValueError("Verification needs at least one batch of controller inputs")
-    started = live.start_session(target, session)
+    options = {"players": settings["players"]} if "players" in settings else {}
+    started = live.start_session(target, session, **options)
     try:
         if not started["audio"].get("recording"):
             raise ValueError("Verification requires game audio capture")
@@ -85,7 +96,24 @@ def prepare(suite: Path, case_id: str, root: Path) -> dict:
     game = manifest["games"][case["game"]]
     if bool(case.get("patch")) != bool(case.get("defect")):
         raise ValueError("A planted case needs both a patch and a description")
-    validate_candidates(case.get("defect"), game.get("decoys"))
+    settings = _settings(game, case)
+    validate_candidates(case.get("defect"), settings.get("decoys"))
+    if "category" in case and case["category"] not in (
+        "visual",
+        "audio",
+        "ui",
+        "multiplayer",
+        "control",
+    ):
+        raise ValueError("Unknown private case category")
+    if "category" in case and (case["category"] == "control") != (not case.get("defect")):
+        raise ValueError("Use the control category only for cases without a planted defect")
+    if "players" in settings and (
+        type(settings["players"]) is not int or not 1 <= settings["players"] <= 4
+    ):
+        raise ValueError("Use a player count between 1 and 4")
+    if not isinstance(settings.get("scope"), str) or not settings["scope"].strip():
+        raise ValueError("Supply a neutral play scope")
     forbidden = [suite, SUITE.parent, HANDOFF_ROOT.resolve()]
     forbidden.extend(Path(g["repo"]).expanduser().resolve() for g in manifest["games"].values())
     forbidden.extend(Path(p).expanduser().resolve() for p in manifest.get("forbidden", []))
@@ -105,7 +133,8 @@ def prepare(suite: Path, case_id: str, root: Path) -> dict:
         public = {
             "target": str(target),
             "campaign": str(workspace / "campaign"),
-            "scope": game["scope"],
+            "scope": settings["scope"],
+            **({"players": settings["players"]} if "players" in settings else {}),
         }
         write_json(
             record / "run.json",
@@ -118,7 +147,8 @@ def prepare(suite: Path, case_id: str, root: Path) -> dict:
                 "play": public,
                 "forbidden": list(map(str, forbidden)),
                 "defect": case.get("defect"),
-                "decoys": game["decoys"],
+                "decoys": settings["decoys"],
+                **({"category": case["category"]} if "category" in case else {}),
             },
         )
     except BaseException:
@@ -186,6 +216,22 @@ def _collect(record, run, transcript):
     return evidence
 
 
+def _categorized(row, run):
+    """Join private metadata only in memory while aggregating operator reports."""
+    if "category" not in run:
+        return row
+    return {**row, "category": run["category"]}
+
+
+def _round(folder):
+    folder = _external(folder)
+    row = _read(folder / "score.json")
+    run = state.load(folder.parent, "run", {})
+    if run and (run["id"] != row["run"] or run.get("case", row["case"]) != row["case"]):
+        raise ValueError("Round does not match its private run record")
+    return _categorized(row, run)
+
+
 def grade(folder: Path, judgment: Path | None):
     folder = _external(folder)
     if (folder / "score.json").exists():
@@ -219,7 +265,7 @@ def grade(folder: Path, judgment: Path | None):
             and not out.is_symlink()
         ):
             shutil.rmtree(out)
-    compare([result], folder)
+    compare([_categorized(result, run)], folder)
     return result
 
 
@@ -240,6 +286,17 @@ def main(argv=None):
     p = subs.add_parser("compare", help="Compare previously scored rounds")
     p.add_argument("rounds", type=Path, nargs="+")
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--triage", type=Path)
+    triage = subs.add_parser("triage", help="Classify clean-control findings by hand")
+    actions = triage.add_subparsers(dest="operation", required=True)
+    p = actions.add_parser("list", help="Show findings and any existing human verdicts")
+    p.add_argument("rounds", type=Path, nargs="+")
+    p.add_argument("--triage", type=Path)
+    p = actions.add_parser("mark", help="Record a human verdict in a private ledger")
+    p.add_argument("path", type=Path)
+    for field in ("run", "round", "finding", "by", "note"):
+        p.add_argument(f"--{field}", required=True)
+    p.add_argument("--verdict", choices=eval_triage.VERDICTS, required=True)
     args = parser.parse_args(argv)
     try:
         if args.action == "prepare":
@@ -248,9 +305,22 @@ def main(argv=None):
             result = collect(args.record, args.label, args.transcript)
         elif args.action == "score":
             result = grade(args.round, args.judgment)
+        elif args.action == "triage":
+            if args.operation == "list":
+                result = eval_triage.listing([_external(p) for p in args.rounds], args.triage)
+            else:
+                result = eval_triage.mark(
+                    args.path,
+                    run=args.run,
+                    label=args.round,
+                    finding=args.finding,
+                    verdict=args.verdict,
+                    by=args.by,
+                    note=args.note,
+                )
         else:
-            rows = [_read(_external(p) / "score.json") for p in args.rounds]
-            result = compare(rows, _external(args.out))
+            rows = [_round(p) for p in args.rounds]
+            result = compare(rows, _external(args.out), triage_path=args.triage)
         print(json.dumps(result, indent=2))
     except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))

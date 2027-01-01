@@ -216,6 +216,21 @@ def test_transcript_distinguishes_successful_notes_from_failures(run, tmp_path):
     assert result["metrics"]["validation_errors"] == 5
 
 
+def test_transcript_counts_streamed_and_nested_tool_errors_once_per_line(run, tmp_path):
+    log = tmp_path / "stream.jsonl"
+    lines = [
+        {"type": "tool_result", "is_error": True},
+        {"result": json.dumps({"is_error": True}, separators=(",", ":"))},
+        {"exit": 1, "is_error": True, "isError": True},
+        {"is_error": False},
+        {"result": json.dumps({"is_error": False})},
+        {"type": "result", "error": None},
+    ]
+    log.write_text("".join(json.dumps(row) + "\n" for row in lines))
+    result = collect_campaign(run, forbidden=[], transcript=log)
+    assert result["metrics"]["validation_errors"] == 3
+
+
 def test_contaminated_recording_is_still_hashed_to_the_end(run, tmp_path):
     private = tmp_path / "private"
     film = run / "sessions/s1/film.mp4"

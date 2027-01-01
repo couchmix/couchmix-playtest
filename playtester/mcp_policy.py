@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
+from collections import Counter
 from pathlib import Path
 from uuid import uuid4
 
@@ -41,7 +43,28 @@ def _many(value):
     return value if isinstance(value, list) else [value] if value else []
 
 
-def _inside(path: Path, *roots: Path) -> Path:
+def _sample_aliases(folder):
+    """Count only the numbered JPEGs batching.stream can share in a recording."""
+    links = Counter()
+    for name in ("screens", "film"):
+        root = folder / name
+        if not root.is_dir() or root.is_symlink():
+            continue
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if (
+                    entry.name.endswith(".jpg")
+                    and entry.name.isascii()
+                    and entry.name[:-4].isdecimal()
+                    and entry.is_file(follow_symlinks=False)
+                ):
+                    info = entry.stat(follow_symlinks=False)
+                    if info.st_nlink > 1:
+                        links[info.st_dev, info.st_ino] += 1
+    return links
+
+
+def _inside(path: Path, *roots: Path, samples=None) -> Path:
     """Check the lexical path too. Never follow a link into a different recording."""
     absolute = path.absolute()
     if (
@@ -50,7 +73,17 @@ def _inside(path: Path, *roots: Path) -> Path:
         or not any(absolute != root and absolute.is_relative_to(root) for root in roots)
     ):
         raise ValueError(f"Path outside permitted campaign locations or through a link: {path}")
-    if absolute.is_file() and absolute.stat().st_nlink > 1:
+    if absolute.is_file() and (info := absolute.stat()).st_nlink > 1:
+        # Intermediate frames can reuse a past screen or a film sample. Reject
+        # links unless every name for this inode is local to this recording.
+        folder = absolute.parent.parent
+        if samples is None:
+            samples = {}
+        if absolute.parent.name in ("screens", "film") and (folder / "trace.json").is_file():
+            if folder not in samples:
+                samples[folder] = _sample_aliases(folder)
+            if samples[folder][info.st_dev, info.st_ino] == info.st_nlink:
+                return absolute
         raise ValueError(f"Linked file cannot be used as campaign evidence: {path}")
     return absolute
 
@@ -245,8 +278,9 @@ class Access:
                         if key == "replay_from" and not args.get("save_from"):
                             _check_seed(camp, origin)
             if name == "live_sheet":
+                samples = {}
                 for row in state.load(folder, "trace", {}).get("frames", []):
-                    _inside(folder / row["file"], folder)
+                    _inside(folder / row["file"], folder, samples=samples)
         if name in _EXPORTS:
             suffix = _EXPORTS[name]
             if self.role == "reviewer":

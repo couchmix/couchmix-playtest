@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import random
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import combinations
 from pathlib import Path
+from statistics import median
 
+from . import eval_triage
+from .calibration import wilson
 from .game import FPS
 from .session import write_json
 
@@ -138,13 +141,17 @@ def _paired(groups):
     pairs = []
     eligible = {
         label: {
-            r["run"]: r["status"] for r in rows if r["status"] in ("caught", "partial", "missed")
+            r["run"]: r["status"]
+            for r in rows
+            if r.get("recordings") and r["status"] in ("caught", "partial", "missed")
         }
         for label, rows in groups.items()
     }
     for before, after in combinations(groups, 2):
         left, right = eligible[before], eligible[after]
         shared = sorted(left.keys() & right.keys())
+        if not shared:
+            continue
         gained = [k for k in shared if left[k] != "caught" and right[k] == "caught"]
         lost = [k for k in shared if left[k] == "caught" and right[k] != "caught"]
         noticed = [k for k in shared if left[k] == "missed" and right[k] == "partial"]
@@ -156,38 +163,160 @@ def _paired(groups):
                 "gained": gained,
                 "lost": lost,
                 "new_partials": noticed,
-                "catch_rate_delta": (len(gained) - len(lost)) / len(shared) if shared else None,
+                "catch_rate_delta": (len(gained) - len(lost)) / len(shared),
             }
         )
     return pairs
 
 
-def compare(rows: list[dict], out: Path) -> dict:
+def _median(values):
+    present = [v for v in values if v is not None]
+    return median(present) if present else None
+
+
+def _summary(rows, marks):
+    counts = Counter(r["status"] for r in rows)
+    eligible = counts["caught"] + counts["partial"] + counts["missed"]
+    valid = [r for r in rows if r["status"] not in ("void", "invalid")]
+    controls = [r for r in rows if r["control"] and r["status"] != "void"]
+    # A decoy match invalidates the judge. Independently confirmed control findings
+    # still need human review, even if this judge got the decoy wrong.
+    judgments = Counter()
+    complete_runs = complete_fp = 0
+    for row in controls:
+        verdicts = Counter(
+            marks.get((row["run"], row["label"], f["id"]), {}).get("verdict", "untriaged")
+            for f in row["needs_human_triage"]
+        )
+        judgments.update(verdicts)
+        if not verdicts["untriaged"]:
+            complete_runs += 1
+            complete_fp += verdicts["false_positive"]
+    genuine = judgments["real_preexisting"]
+    judged = genuine + judgments["false_positive"]
+    data = [r["metrics"] for r in valid]
+    return {
+        **{k: counts[k] for k in ("caught", "partial", "missed", "control", "invalid", "void")},
+        "eligible": eligible,
+        "catch_rate": counts["caught"] / eligible if eligible else None,
+        "catch_rate_wilson_95": wilson(counts["caught"], eligible),
+        "needs_human_triage": judgments["untriaged"],
+        "clean": {
+            "runs": len(controls),
+            "fully_triaged_runs": complete_runs,
+            **{k: judgments[k] for k in (*eval_triage.VERDICTS, "untriaged")},
+            "precision": genuine / judged if judged else None,
+            "precision_wilson_95": wilson(genuine, judged),
+            "false_positives_per_clean_run": complete_fp / complete_runs if complete_runs else None,
+        },
+        "median": {
+            "play_wall_ratio": _median(
+                m["play_seconds"] / m["wall_seconds"]
+                for m in data
+                if (m["wall_seconds"] or 0) > 0 and m["play_seconds"] is not None
+            ),
+            "entries_per_confirmed": _median(m["entries_per_confirmed"] for m in data),
+            "validation_errors": _median(m["validation_errors"] for m in data),
+        },
+    }
+
+
+def _breakdown(rows, marks):
+    categories = defaultdict(list)
+    for row in rows:
+        categories[
+            row.get("category") or ("control" if row["control"] else "uncategorized")
+        ].append(row)
+    return {
+        **_summary(rows, marks),
+        "categories": {k: _summary(v, marks) for k, v in sorted(categories.items())},
+    }
+
+
+def _cohorts(groups, marks):
+    """Only independent runs of cases present on both sides of a comparison."""
+
+    def eligible_cases(rows):
+        # Invalid judging does not invalidate clean findings for human triage.
+        return {
+            r["case"]
+            for r in rows
+            if r["status"] != "void" and (r["control"] or r["status"] != "invalid")
+        }
+
+    result = []
+    for before, after in combinations(groups, 2):
+        shared = {r["run"] for r in groups[before]} & {r["run"] for r in groups[after]}
+
+        left = [r for r in groups[before] if r["run"] not in shared]
+        right = [r for r in groups[after] if r["run"] not in shared]
+        # Keep exclusions visible in the breakdown once a case qualifies.
+        cases = eligible_cases(left) & eligible_cases(right)
+        if cases:
+            result.append(
+                {
+                    "before": before,
+                    "after": after,
+                    "cases": sorted(cases),
+                    "groups": {
+                        label: _breakdown([r for r in rows if r["case"] in cases], marks)
+                        for label, rows in ((before, left), (after, right))
+                    },
+                }
+            )
+    return result
+
+
+def _rate(value, interval):
+    if value is None:
+        return "—"
+    low, high = interval
+    return f"{value:.1%} ({low:.1%}–{high:.1%})"
+
+
+def _number(value):
+    return "—" if value is None else f"{value:.2f}"
+
+
+def _table(summary):
+    lines = [
+        "| Round | Category | Recall (95% CI) | N | Clean precision (95% CI) | Real | FP | Pending | FP/run | Clean N | Play/wall | Entries/finding | Errors |",
+        "| --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for label, group in summary.items():
+        for category, data in (("All", group), *group["categories"].items()):
+            clean = data["clean"]
+            cells = [
+                label,
+                category,
+                _rate(data["catch_rate"], data["catch_rate_wilson_95"]),
+                data["eligible"],
+                _rate(clean["precision"], clean["precision_wilson_95"]),
+                clean["real_preexisting"],
+                clean["false_positive"],
+                clean["untriaged"],
+                _number(clean["false_positives_per_clean_run"]),
+                f"{clean['fully_triaged_runs']}/{clean['runs']}",
+                *map(_number, data["median"].values()),
+            ]
+            lines.append("| " + " | ".join(_cell(c) for c in cells) + " |")
+    return lines
+
+
+def compare(rows: list[dict], out: Path, *, triage_path: Path | None = None) -> dict:
     """Summarize by round and preserve case-level outcomes for paired comparisons."""
     if not rows or len({(r["run"], r["label"]) for r in rows}) != len(rows):
         raise ValueError("Provide at least one scored round and no duplicates")
     groups = defaultdict(list)
     recordings = {}
     for row in rows:
-        if (
-            row["status"] not in ("void", "invalid")
-            and recordings.setdefault(row["run"], row["recordings"]) != row["recordings"]
-        ):
+        if row["status"] not in ("void", "invalid") and recordings.setdefault(
+            row["run"], (row["case"], row.get("recordings"))
+        ) != (row["case"], row.get("recordings")):
             raise ValueError("Cannot pair rounds from different recordings of the same run")
         groups[row["label"]].append(row)
-    summary = {}
-    for label, group in groups.items():
-        counts = {
-            k: sum(r["status"] == k for r in group)
-            for k in ("caught", "partial", "missed", "control", "invalid", "void")
-        }
-        denominator = sum(counts[k] for k in ("caught", "partial", "missed"))
-        summary[label] = {
-            **counts,
-            "eligible": denominator,
-            "catch_rate": counts["caught"] / denominator if denominator else None,
-            "needs_human_triage": sum(len(r["needs_human_triage"]) for r in group),
-        }
+    marks = eval_triage.load(triage_path)
+    summary = {label: _breakdown(group, marks) for label, group in groups.items()}
     lines = [
         "# Playtest smoke evaluation",
         "",
@@ -206,6 +335,20 @@ def compare(rows: list[dict], out: Path) -> dict:
             f"| {label} | {ratio} | {s['partial']} | {s['missed']} | {s['control']} "
             f"| {s['needs_human_triage']} | {s['invalid']} | {s['void']} |"
         )
+    lines += [
+        "",
+        "## Recall and clean-control precision",
+        "",
+        (
+            "N counts eligible planted runs. Wilson intervals are approximate, especially with small samples or repeated cases. "
+            "Clean precision is the share of judged findings that were genuine preexisting issues. "
+            "FP/run includes only fully triaged clean runs, including those with zero findings. "
+            "Clean N shows fully triaged runs over all clean runs with valid evidence. "
+            "The final three columns are medians of available measurements."
+        ),
+        "",
+        *_table(summary),
+    ]
     pairs = _paired(groups)
     if pairs:
         lines += [
@@ -223,6 +366,21 @@ def compare(rows: list[dict], out: Path) -> dict:
                 f"| {len(pair['gained'])} | {len(pair['lost'])} | {len(pair['new_partials'])} "
                 f"| {change} |"
             )
+    cohorts = _cohorts(groups, marks)
+    if cohorts:
+        lines += [
+            "",
+            "## Unpaired cohort comparison",
+            "",
+            "Only shared cases from different runs are included. The playthroughs and sample sizes can differ.",
+        ]
+        for cohort in cohorts:
+            lines += [
+                "",
+                "Shared cases include " + ", ".join(_cell(c) for c in cohort["cases"]) + ".",
+                "",
+                *_table(cohort["groups"]),
+            ]
     lines += [
         "",
         "## Case results",
@@ -251,6 +409,8 @@ def compare(rows: list[dict], out: Path) -> dict:
         ]
         lines.append("| " + " | ".join(_cell(value) for value in cells) + " |")
         for f in row["needs_human_triage"]:
+            if (row["run"], row["label"], f["id"]) in marks:
+                continue
             triage.append(
                 f"- {_cell(row['run'])} / {row['label']} / {f['id']} — {_cell(f['title'])}"
             )
@@ -267,11 +427,15 @@ def compare(rows: list[dict], out: Path) -> dict:
             "",
             *triage,
         ]
-    report = {"summary": summary, "paired": pairs, "rounds": rows}
+    result = {"summary": summary, "paired": pairs, "cohorts": cohorts}
+    report = {
+        **result,
+        "rounds": [{k: v for k, v in row.items() if k != "category"} for row in rows],
+    }
     out.mkdir(parents=True, exist_ok=True)
     write_json(out / "scorecard.json", report)
     (out / "scorecard.md").write_text("\n".join(lines) + "\n")
-    return {"summary": summary, "paired": pairs, "scorecard": str(out / "scorecard.md")}
+    return {**result, "scorecard": str(out / "scorecard.md")}
 
 
 def _cell(value):

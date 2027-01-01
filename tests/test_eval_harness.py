@@ -33,6 +33,7 @@ def run(tmp_path, monkeypatch):
 def data():
     cited = {"id": "F01", "title": "Observed effect", "evidence": ["start:3"]}
     return {
+        "recordings": "same-tape",
         "confirmed": [cited],
         "unconfirmed": [{**cited, "id": "F02"}],
         "refuted": [{**cited, "id": "F03"}],
@@ -375,6 +376,85 @@ def test_verification_requires_live_replay_and_verifier_success(tmp_path, monkey
         harness.verify(*args)
 
 
+@pytest.mark.parametrize(
+    "case", [{"category": "ui"}, {"category": "control", "patch": "x", "defect": "fault"}]
+)
+def test_category_must_agree_with_control_status(tmp_path, case):
+    game = {"scope": "Explore", "decoys": ["a", "b", "c"]}
+    write_json(
+        tmp_path / "suite.json",
+        {"games": {"demo": game}, "cases": {"trial": {"game": "demo", **case}}},
+    )
+    with pytest.raises(ValueError, match="control category"):
+        harness.prepare(tmp_path, "trial", tmp_path / "work")
+
+
+def test_private_case_overrides_are_used_before_a_blind_handoff(tmp_path, monkeypatch):
+    suite = tmp_path / "recipes"
+    suite.mkdir()
+    game = {
+        "repo": str(tmp_path / "repo"),
+        "commit": "c" * 40,
+        "decoys": ["a", "b", "c"],
+        "inputs": "one.json",
+        "players": 1,
+        "scope": "Solo",
+    }
+    case = {
+        "game": "demo",
+        "players": 2,
+        "scope": "Try both controllers",
+        "inputs": "two.json",
+        "decoys": ["d", "e", "f"],
+        "category": "control",
+        "verify": ["{python}", "-c", "print('{\"ok\":true}')"],
+    }
+    write_json(suite / "two.json", [["p2=a:10"]])
+    write_json(
+        suite / "suite.json",
+        {"version": 2, "games": {"demo": game}, "cases": {"private-key": case}},
+    )
+    moves = []
+
+    def start(target, session, *, players):
+        assert players == 2
+        session.mkdir()
+        for name in ("film.mp4", "audio.wav"):
+            (session / name).touch()
+        write_json(
+            session / "trace.json",
+            {
+                "state": "complete",
+                "runtime": {"audio": {"captured": True}},
+                "source": {"program_sha256": "same"},
+            },
+        )
+        return {"audio": {"recording": True}}
+
+    monkeypatch.setattr(
+        harness, "build_target", lambda suite, game, case, work, log: work / "target"
+    )
+    monkeypatch.setattr(harness, "load_game", lambda path: path)
+    monkeypatch.setattr(harness, "program_hash", lambda game: "same")
+    monkeypatch.setattr(harness.craft, "_has_soundtrack", lambda path: True)
+    monkeypatch.setattr(harness.live, "start_session", start)
+    monkeypatch.setattr(
+        harness.live, "act_session", lambda session, batch, stage: moves.append(batch)
+    )
+    monkeypatch.setattr(harness.live, "stop_session", lambda session: None)
+    result = harness.prepare(suite, "private-key", tmp_path / "bundles")
+    assert moves == [["p2=a:10"]]
+    play = result["play"]
+    assert set(play) == {"scope", "target", "campaign", "players"}
+    assert play["scope"] == case["scope"] and play["players"] == 2
+    assert "private-key" not in json.dumps(play)
+    record = json.loads((Path(result["record"]) / "run.json").read_text())
+    assert record["decoys"] == case["decoys"] and record["category"] == "control"
+
+
 def test_operator_tools_are_absent_from_the_player_surface():
-    assert not re.search(r"\beval\b|eval_harness", cli.parser().format_help().lower())
-    assert all("eval" not in tool["name"].lower() for tool in mcp_server.TOOLS)
+    assert not re.search(r"\beval\b|eval_harness|triage", cli.parser().format_help().lower())
+    assert all(
+        "eval" not in tool["name"].lower() and "triage" not in tool["name"].lower()
+        for tool in mcp_server.TOOLS
+    )

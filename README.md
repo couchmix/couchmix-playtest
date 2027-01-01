@@ -158,6 +158,7 @@ Open the printed `summary.md`, `report.html`, or `index.html` directly. All view
 | `playtest compare A B --out DIR` | Counterbalanced AB/BA blind comparison of two recordings of the same game. Warns when player counts or profiles differ. |
 | `playtest report DIR` | Rebuilds offline HTML reports and study index. |
 | `playtest audit DIR` / `calibrate DIR` | Evaluates automated checks against blind labels (`labels.csv`) or human playtest records (`observations.csv` / `votes.csv`). |
+| `playtest campaign calibrate CAMP [CAMP ...]` | Compares predicted highlights and drags with human votes across campaigns, without modifying evidence. |
 
 Useful flags for `run`:
 - `--game SLUG` — pick one game from a multi-game `couchmix.json`

@@ -243,6 +243,31 @@ def test_live_links_and_destinations(camp, tmp_path):
         cmd(access, camp, "resume", "--save-from", "../other")
 
 
+@pytest.mark.parametrize("role", ["blind-player", "reviewer"])
+def test_streamed_images_allow_only_internal_sample_links(camp, tmp_path, role):
+    access = Access(camp, role)
+    session = camp / "sessions/one"
+    sample = session / "screens/001.jpg"
+    sample.unlink()
+    sample.hardlink_to(session / "screens/000.jpg")
+    film = session / "film"
+    film.mkdir(exist_ok=True)
+    (film / "000002.jpg").hardlink_to(sample)
+    crop = {"source": str(sample), "box": [0, 0, 10, 10]}
+    assert dispatch_tool("live_crop", crop, access)["ok"]
+    assert dispatch_tool("live_sheet", {"session": str(session)}, access)["ok"]
+    other = film / "１２３.jpg"
+    other.hardlink_to(sample)
+    with pytest.raises(ValueError, match="Linked file"):
+        dispatch_tool("live_crop", crop, access)
+    other.unlink()
+    (tmp_path / "elsewhere.jpg").hardlink_to(sample)
+    with pytest.raises(ValueError, match="Linked file"):
+        dispatch_tool("live_crop", crop, access)
+    with pytest.raises(ValueError, match="Linked file"):
+        dispatch_tool("live_sheet", {"session": str(session)}, access)
+
+
 def test_live_metadata_and_implicit_seed_are_scoped(camp, game):
     access = Access(camp, "blind-player")
     folder = camp / "sessions/one"
