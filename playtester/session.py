@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 
-from . import roster
+from . import audio, roster
 from .batching import replay_groups, stream
 from .controls import PAD_PROTOCOL
 from .game import FPS, HEIGHT, WIDTH, Game, Step, parse_resolution
@@ -152,6 +152,7 @@ def run(
     jitter=0.0,
     client=None,
     replay=None,
+    no_audio=False,
 ):
     if not 1 <= steps <= 1000 or not 0 <= jitter <= 0.5:
         raise ValueError("Use 1–1000 decisions and jitter between 0 and 0.5")
@@ -164,7 +165,7 @@ def run(
     rng = random.Random(seed)
     tokens = roster.parse(None, game)
     resolution = (WIDTH, HEIGHT)
-    launch_options = {}
+    launch_options = {"no_audio": True} if no_audio else {}
     provenance = {}
     if mode == "replay":
         if replay["ticks_per_second"] != FPS:
@@ -256,7 +257,7 @@ def run(
                 except TypeError:
                     image = renderer.step(action)
             else:
-                image = renderer.step(action)
+                image = renderer.step(action, tick=elapsed) if getattr(renderer, "audio", None) else renderer.step(action)
             extra = getattr(renderer, "idle_ticks", 0) - extra
             seconds = time.monotonic() - before
             readbacks = getattr(renderer, "readbacks", [])
@@ -338,6 +339,7 @@ def run(
         trace["error"] = str(exc)[:500] or type(exc).__name__
         raise
     finally:
+        trace["runtime"]["audio"] = audio.finish(directory, getattr(renderer_ref, "audio", None), rows)
         if renderer_ref and getattr(renderer_ref, "frame_summary", None):
             trace["runtime"]["frame_summary"] = renderer_ref.frame_summary
         if game.device == "gamepad":

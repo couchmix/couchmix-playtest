@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import campaign_cli, reproduce, scope, snapshots
+from . import audio, campaign_cli, reproduce, scope, snapshots
 from .campaign import (
     CATEGORIES,
     CLAIMS,
@@ -111,6 +111,7 @@ TOOLS = [
             "properties": {
                 "players": PLAYERS,
                 "resolution": RESOLUTION,
+                "no_audio": {"type": "boolean"},
                 "campaign": {"type": "string"},
                 "name": {"type": "string"},
                 "count": {"type": "integer", "minimum": 1, "default": 1},
@@ -131,6 +132,7 @@ TOOLS = [
                     key: {"type": "string"}
                     for key in ("campaign", "finding", "session", "snapshot", "target", "build_dir")
                 },
+                "no_audio": {"type": "boolean"},
                 "from": {
                     "type": "integer",
                     "minimum": 0,
@@ -274,6 +276,7 @@ TOOLS = [
             "properties": {
                 "players": PLAYERS,
                 "resolution": RESOLUTION,
+                "no_audio": {"type": "boolean"},
                 "target": {"type": "string"},
                 "directory": {"type": "string"},
                 "slug": {"type": "string"},
@@ -356,6 +359,20 @@ TOOLS = [
                 "clear": {"type": "boolean"},
             },
             "required": ["session"],
+        },
+    },
+    {
+        "name": "live_audio",
+        "description": "Export a WAV between two frame numbers for direct listening. Excludes frozen time.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "from": {"type": "integer"},
+                "to": {"type": "integer"},
+                "out_path": {"type": "string"},
+            },
+            "required": ["session", "from", "to"],
         },
     },
     {
@@ -475,6 +492,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             count=args.get("count", 1),
             players=args.get("players"),
             resolution=args.get("resolution"),
+            no_audio=bool(args.get("no_audio", False)),
         )
     if name == "campaign_reproduce":
         return reproduce.reproduce(
@@ -482,6 +500,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             start=args.get("from"), end=args.get("to"), snapshot=args.get("snapshot"),
             target=args.get("target"), build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
             box=args.get("box"),
+            no_audio=bool(args.get("no_audio", False)),
         )
     if name == "campaign_note":
         close = args.get("close_lead")
@@ -555,6 +574,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
             players=args.get("players"),
             resolution=args.get("resolution"),
+            no_audio=bool(args.get("no_audio", False)),
             replay_from=Path(args["replay_from"]) if args.get("replay_from") else None,
             until=args.get("until"),
             save_from=Path(args["save_from"]) if args.get("save_from") else None,
@@ -587,6 +607,11 @@ def dispatch_tool(name: str, args: dict) -> dict:
     if name == "live_watch":
         return watch_session(
             Path(args["session"]), args.get("boxes"), clear=bool(args.get("clear", False))
+        )
+    if name == "live_audio":
+        return audio.export(
+            Path(args["session"]), int(args["from"]), int(args["to"]),
+            out_path=Path(args["out_path"]) if args.get("out_path") else None,
         )
     if name == "live_strip":
         return strip_session(

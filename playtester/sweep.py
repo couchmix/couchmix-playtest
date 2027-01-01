@@ -55,7 +55,7 @@ def alternatives(trial, game, number, commands):
     return cases
 
 
-def sweep(game, source, out, number, holds=None, *, commands=None):
+def sweep(game, source, out, number, holds=None, *, commands=None, no_audio=False):
     trial = load_trace(source)
     replay_actions(trial, game)
     if trial["state"] != "complete":
@@ -86,7 +86,7 @@ def sweep(game, source, out, number, holds=None, *, commands=None):
     for label, variant in cases:
         folder = out / label
         command = Step.parse(variant["frames"][number]["input"])
-        run(game, folder, "replay", replay=variant)
+        run(game, folder, "replay", replay=variant, **({"no_audio": True} if no_audio else {}))
         trace, results = render(folder)
         study["trials"].append(
             {

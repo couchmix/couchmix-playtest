@@ -52,11 +52,16 @@ def _pairs(items, *, kinds=False) -> dict[str, str]:
     return out
 
 
+def audio_option(parser):
+    parser.add_argument("--no-audio", action="store_true", help="Disable capture and use dummy audio")
+
+
 def add_parsers(subs):
     p = subs.add_parser("next", help="Where the campaign stands and what to do next")
     p.add_argument("campaign", type=Path)
 
     p = subs.add_parser("resume", help="Reattach to the running game or start from a campaign save")
+    audio_option(p)
     p.add_argument("campaign", type=Path)
     choice = p.add_mutually_exclusive_group()
     p.add_argument("--players", help="1–4 or a roster. Use --save-from or --fresh to change players")
@@ -75,6 +80,7 @@ def add_parsers(subs):
     p.add_argument("--note", help="What was saved and where to continue")
 
     p = subs.add_parser("branch", help="Start isolated live sessions from a named snapshot")
+    audio_option(p)
     p.add_argument("campaign", type=Path)
     p.add_argument("name", help="Snapshot name")
     p.add_argument("--count", type=int, default=1, help="Number of parallel sessions")
@@ -86,6 +92,7 @@ def add_parsers(subs):
     )
 
     p = subs.add_parser("reproduce", help="Replay a finding or range from its original save")
+    audio_option(p)
     p.add_argument("campaign", type=Path)
     p.add_argument("finding", nargs="?", help="Finding ID with cited session frames")
     p.add_argument("--session", help="Recorded session name for a range")
@@ -216,9 +223,14 @@ def add_parsers(subs):
     p = subs.add_parser("look", help="Record what a close look at one part of the game showed")
     p.add_argument("campaign", type=Path)
     p.add_argument("surface", choices=list(craft.SURFACES))
-    p.add_argument("--note", required=True, help="What you saw, good or bad")
+    p.add_argument("--note", required=True, help="What you saw or heard, or why you could not assess it")
     p.add_argument("--at", action="append", help=AT)
     p.add_argument("--image", action="append", help="Strip, sheet or crop you judged from (repeatable)")
+    p.add_argument("--clip", action="append", help="WAV or MP4 in this campaign you listened to (repeatable)")
+    p.add_argument(
+        "--unassessed-listener", action="store_true",
+        help="Audio was captured but nobody could listen. Explain in --note.",
+    )
     p.add_argument("--absent", action="store_true", help="This game doesn't have it")
 
     p = subs.add_parser("story", help="Read the game's text in order")
@@ -295,17 +307,19 @@ def run(args) -> dict:
             fresh=args.fresh,
             players=args.players,
             resolution=args.resolution,
+            no_audio=args.no_audio,
         )
     if command == "snapshot":
         return snapshot(camp, args.name, args.session, args.note)
     if command == "branch":
         return snapshots.branch(
-            camp, args.name, count=args.count, players=args.players, resolution=args.resolution
+            camp, args.name, count=args.count, players=args.players, resolution=args.resolution, no_audio=args.no_audio
         )
     if command == "reproduce":
         return reproduce.reproduce(
             camp, args.finding, session=args.session, start=args.start, end=args.end,
             snapshot=args.snapshot, target=args.target, build_dir=args.build_dir, box=args.box,
+            no_audio=args.no_audio,
         )
     if command == "checkpoint":
         return resume.checkpoint(camp, args.session, args.note)
@@ -378,7 +392,8 @@ def run(args) -> dict:
         }
     if command == "look":
         return craft.look(
-            camp, args.surface, args.note, at=args.at, images=args.image, absent=args.absent
+            camp, args.surface, args.note, at=args.at, images=args.image, absent=args.absent,
+            clips=args.clip, unassessed_listener=args.unassessed_listener,
         )
     if command == "story":
         if action == "extract":

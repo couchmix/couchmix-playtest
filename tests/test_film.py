@@ -291,6 +291,7 @@ def test_an_error_leaves_the_game_frozen_and_no_late_picture(tmp_path, fails):
         return screen()
 
     runtime = object.__new__(CouchmixRuntime)
+    runtime.audio = None
     runtime.tokens = ("local",)
     runtime.game = SimpleNamespace(validate=broken if fails == "validate" else lambda action, **_: action)
     runtime.proxy = SimpleNamespace(

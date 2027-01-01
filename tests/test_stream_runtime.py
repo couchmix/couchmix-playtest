@@ -51,6 +51,16 @@ def batch(runner, *inputs, **kwargs):
     return runner.batch(actions, tick=200, step_id=7, watching=True, **kwargs)
 
 
+def test_failed_final_picture_does_not_advance_the_audio_clock(rig):
+    runner, _ = rig
+    runner.audio = Mock()
+    runner._capture.side_effect = OSError("screenshot failed")
+    with pytest.raises(OSError, match="screenshot failed"):
+        batch(runner, "right:12")
+    runner.audio.begin.assert_called_once_with(200)
+    runner.audio.pause.assert_called_once_with(200)
+
+
 def test_batch_freezes_and_captures_once_with_per_action_evidence(rig):
     runner, clock = rig
     final, steps = batch(

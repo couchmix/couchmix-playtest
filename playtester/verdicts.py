@@ -9,7 +9,7 @@ import shlex
 from pathlib import Path
 from textwrap import indent
 
-from . import attempts, scope, state
+from . import attempts, audio_metrics, scope, state
 from .batching import sample_label
 from .campaign import inspection_resolution, session_inputs
 from .game import FPS, ROOT
@@ -122,6 +122,12 @@ def _facts(sessions: dict) -> list[str]:
             f"{text}, {details['players']}P roster `{','.join(details['roster'])}`, "
             f"frame_summary {rate} (whole session)"
         )
+        if details["audio"].get("captured"):
+            lines.append(f"  - Audio · {audio_metrics.describe(details['audio'])}")
+        elif details["audio"].get("error"):
+            lines.append("  - Audio capture failed. Check the session trace.")
+        elif details["audio"].get("recording"):
+            lines.append("  - Audio recording in progress.")
         for pad, controls in details["controls_by_pad"].items():
             alive = details["pads_live"].get(pad, "unknown")
             drops = details["stalled_drops"].get(pad, "unknown")
@@ -133,7 +139,14 @@ def _facts(sessions: dict) -> list[str]:
         lines.append("- No sessions recorded.")
     if not state.audio_captured(sessions.items()):
         audio = "- Audio: Not assessed."
-        if sessions:
+        tracks = [(t.get("runtime") or {}).get("audio") or {} for t in sessions.values()]
+        if any(t.get("error") for t in tracks):
+            audio += " Capture failed. Check the session traces."
+        elif any(t.get("recording") for t in tracks):
+            audio += " Recording in progress."
+        elif any(t.get("driver") == "pulse-null-sink" for t in tracks):
+            audio += " No active game audio was recorded."
+        elif sessions:
             audio += " Sessions ran with headless dummy audio (`SDL_AUDIODRIVER=dummy`)."
         lines.append(audio)
     return lines
@@ -259,6 +272,8 @@ def _critique_context(directory: Path, base: Path, frame, *, targeted: bool) -> 
         "",
     ]
     for look in state.load(directory, "looks", []):
+        if look["surface"] == "audio":
+            continue
         surface = look["surface"] + (" (absent)" if look.get("absent") else "")
         links = [frame(p) for p in look.get("at", [])]
         links += [f"[{Path(f).name}]({_link(directory / f, base)})" for f in look.get("images", [])]
@@ -361,6 +376,20 @@ def packet(directory: Path) -> dict:
         *_impressions(directory, frame),
         *_snapshot_attempts(directory, frame),
     ]
+    if state.audio_captured(sessions.items()):
+        heard, status = audio_metrics.listening(state.load(directory, "looks", []))
+        lines += [f"### Audio · {status}", ""]
+        for name, session in sessions.items():
+            if not ((session.get("runtime") or {}).get("audio") or {}).get("captured"):
+                continue
+            wav = state.session_dir(directory, name) / "audio.wav"
+            if wav.is_file():
+                lines.append(f"- [{name} WAV]({_link(wav, folder)})")
+        for look in heard:
+            links = [frame(place) for place in look.get("at", [])]
+            links += [f"[{Path(c).name}]({_link(directory / c, folder)})" for c in look.get("clips", [])]
+            lines.append(" · ".join([f"- {look['note']}", *links]))
+        lines += ["", "Signal measurements cannot establish how a game sounds to a listener.", ""]
     mode = campaign.get("scope")
     if not any(item.get("key") == "stress" for item in items):
         lines += _probe_lines(directory, state.load(directory, "stress", []), frame)

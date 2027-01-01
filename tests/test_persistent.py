@@ -555,7 +555,7 @@ def test_default_full_campaign_can_finish_with_one_race_and_no_chapters(camp, fi
     story.read(camp)
     story.read(camp, note="Read all race instructions")
     strip_session(session, 4, 7, out_path=camp / "evidence/turn.png")
-    for surface in craft.SURFACES:
+    for surface in craft.VISUAL_SURFACES:
         craft.look(camp, surface, "Checked the race", at=["race:5"], images=["evidence/turn.png"])
     moments.add(camp, "Sharp turn", "unsure", "race", 4, 7, why="Narrow gap", question="Fair?")
     scope.audit(
@@ -597,7 +597,7 @@ def test_legacy_chapter_can_finish_and_expand_without_rewriting_reviews(camp, ex
     strip_session(a, 0, 3, out_path=camp.parent / "reviewer.png")
     assert not (a / "strips.json").exists()  # A reviewer looking elsewhere leaves no trace.
     strip_session(a, 0, 3, out_path=camp / "evidence/drift.png")
-    for surface in craft.SURFACES:
+    for surface in craft.VISUAL_SURFACES:
         craft.look(camp, surface, "Looked closely", at=["a:3"], images=["evidence/drift.png"])
     story.extract(camp)
     story.stop(camp, "enough for a test")

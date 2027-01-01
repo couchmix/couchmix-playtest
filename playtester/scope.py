@@ -432,7 +432,9 @@ def save_critique(directory: Path, name: str, data) -> None:
     rows = state.load(directory, "goals", [])
     item = _inventory(rows)
     if item and item["status"] == "reached" and (
-        name in ("impressions", "stress") or not summary(rows, directory)["audited"]
+        name in ("impressions", "stress")
+        or (name == "looks" and data and data[-1]["surface"] == "audio")
+        or not summary(rows, directory)["audited"]
     ):
         invalidate(rows)
         item["reason"] = "Evidence changed since the last check."
@@ -502,7 +504,7 @@ def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]
         leads=leads,
         closed=state.now(),
     )
-    if mode == "targeted" or any((directory / f"{name}.json").exists() for name in ("impressions", "stress")):
+    if mode == "targeted" or any((directory / f"{name}.json").exists() for name in ("impressions", "stress", "looks")):
         item["critique_fingerprint"] = critique_fingerprint(directory)
     state.save(directory, "goals", rows)
     return {"ok": True, "goal": item}

@@ -333,6 +333,7 @@ def reproduce(
     target: str | None = None,
     build_dir: Path | None = None,
     box: list[int] | None = None,
+    no_audio: bool = False,
 ) -> dict:
     """Replay only this session. The requested range is the observation window, not a seek."""
     directory = directory.resolve()
@@ -359,6 +360,7 @@ def reproduce(
             replay_from=folder,
             until=0,
             save_from=seed,
+            **({"no_audio": True} if no_audio else {}),
         )
         started = True
         interruption = _play(run, trace, end)

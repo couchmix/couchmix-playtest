@@ -8,7 +8,18 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
-from . import attempts, briefing, craft, moments, snapshots, state, story, verdicts
+from . import (
+    attempts,
+    audio_metrics,
+    briefing,
+    craft,
+    film,
+    moments,
+    snapshots,
+    state,
+    story,
+    verdicts,
+)
 from .campaign import SEVERITY_RANK, STOPPED, inspection_resolution
 
 STYLE = """
@@ -157,7 +168,14 @@ def _link_losses(directory: Path, goals: list[dict]):
 
 def audio_notice(coverage: dict) -> str:
     if coverage.get("audio_captured"):
-        return "Audio captured."
+        return "Audio captured. " + audio_metrics.describe(coverage.get("audio", {})) + ". No listening review recorded."
+    tracks = [s.get("audio", {}) for s in coverage.get("sessions", [])]
+    if any(t.get("error") for t in tracks):
+        return "Not assessed. Audio capture failed. Check the session traces."
+    if any(t.get("recording") for t in tracks):
+        return "Recording. Stop the session to measure and review audio."
+    if any(t.get("driver") == "pulse-null-sink" for t in tracks):
+        return "Not assessed. No active game audio was recorded."
     if not coverage["sessions_total"]:
         return "Not assessed. No sessions recorded."
     return "Not assessed. Sessions ran with headless dummy audio (SDL_AUDIODRIVER=dummy)."
@@ -166,7 +184,7 @@ def audio_notice(coverage: dict) -> str:
 def _observations(directory: Path, targeted: bool, coverage: dict) -> dict:
     looks = state.load(directory, "looks", [])
     notes = {}
-    for name in craft.SURFACES:
+    for name in craft.VISUAL_SURFACES:
         seen = [x["note"] for x in looks if x["surface"] == name]
         if seen or not targeted:
             notes[name.capitalize()] = " ".join(seen) if seen else "Not looked at."
@@ -227,6 +245,10 @@ def gather(directory: Path, coverage: dict) -> dict:
         progress = (progress + " " + _route_summary(route, goals, targeted=targeted)).strip()
     groups = _target_groups(goals) if targeted and route else _goal_groups(route, goals)
     clips = state.load(directory, "moments", [])
+    if coverage.get("audio_captured"):
+        for clip in clips:
+            if "has_audio" not in clip:
+                clip["has_audio"] = film.has_audio(directory / clip["clip"])
     return {
         "campaign": campaign,
         "headline": headline,
@@ -247,6 +269,11 @@ def gather(directory: Path, coverage: dict) -> dict:
         "protected": [m for m in clips if any(a["verdict"] == "fun" for a in m["answers"])],
         "impressions": state.load(directory, "impressions", []),
         "stress": state.load(directory, "stress", []),
+        "listening": audio_metrics.listening(state.load(directory, "looks", [])),
+        "wav_files": {
+            s["path"] for s in coverage["sessions"]
+            if (directory / s["path"] / "audio.wav").is_file()
+        },
         "balance": attempts.assess(directory),
         "snapshots": snapshots.list_snapshots(directory),
         "reproductions": state.load(directory, "reproductions", []),
@@ -345,6 +372,27 @@ def _bookmarks(g):
         yield "First impressions", [_impression(row) for row in rows]
     if g["stress"]:
         yield "Stress tests", [_stress_probe(row) for row in g["stress"]]
+    if g["coverage"].get("audio_captured"):
+        tracks = []
+        for s in g["coverage"]["sessions"]:
+            audio = s["audio"]
+            if audio.get("captured"):
+                links = [("WAV", f"{s['path']}/audio.wav")] if s["path"] in g["wav_files"] else []
+                tracks.append((s["name"], audio_metrics.describe(audio), links))
+            elif audio.get("error"):
+                tracks.append((s["name"], "Capture failed", []))
+            elif audio.get("recording"):
+                tracks.append((s["name"], "Recording in progress", []))
+            else:
+                tracks.append((s["name"], "No audio recorded", []))
+        heard, status = g["listening"]
+        if not heard:
+            tracks.append((status, "Signal measurements alone cannot establish how the game sounds.", []))
+        for row in heard:
+            links = [(Path(c).name, c) for c in row.get("clips", [])]
+            links += [(place, _frame_path(place)) for place in row.get("at", [])]
+            tracks.append((status, row["note"], links))
+        yield "Audio", tracks
     inspections = []
     for session in g["coverage"]["sessions"]:
         if size := inspection_resolution(session):
@@ -661,7 +709,7 @@ def _moment(m: dict) -> str:
         f'<article class="moment" id="moment-{key}" data-id="{key}">'
         f'<div class="badges">Agent guess <span class="badge {badge}">{label}</span></div>'
         f'<h3>{escape(m["title"])}</h3>'
-        f'<video controls loop muted playsinline preload="metadata" src="{quote(m["clip"])}"></video>'
+        f'<video controls loop{"" if m.get("has_audio") else " muted"} playsinline preload="metadata" src="{quote(m["clip"])}"></video>'
         f"<fieldset><legend>{escape(m['question'])}</legend>{choices}</fieldset>"
         f'<textarea rows="2" placeholder="Anything to add?" aria-label="Comment on {escape(m["title"])}"></textarea>'
         f'<p class="muted">{escape(_opinions(m))}</p>'

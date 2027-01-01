@@ -27,7 +27,7 @@ from pathlib import Path
 
 from PIL import Image, ImageStat
 
-from . import roster
+from . import audio, roster
 from .film import Filmer
 from .game import FPS, HEIGHT, WIDTH, Game, Step, parse_resolution
 from .proxy import CONSOLE, RUNTIME, Proxy, awaiting_read
@@ -230,8 +230,11 @@ class CouchmixRuntime:
         save_seed: Path | None = None,
         save_export: Path | None = None,
         resolution: tuple[int, int] = (WIDTH, HEIGHT),
+        no_audio: bool = False,
     ):
         self.game = game
+        self.no_audio = no_audio
+        self.audio: audio.Capture | None = None
         self.width, self.height = parse_resolution(resolution)
         self.directory = directory
         self.work = work
@@ -375,6 +378,8 @@ class CouchmixRuntime:
         jail_mod, manifest_mod, Session, _, _ = _import_console()
         self.children_fn = jail_mod.children
         self._start_compositor()
+        if not self.no_audio:
+            self.audio = audio.start(self.directory, Path(self.wl_env["XDG_RUNTIME_DIR"]))
 
         app_root = self.game.app_root
         if self.game.archive:
@@ -400,12 +405,17 @@ class CouchmixRuntime:
         shared_cache = Path.home() / ".cache/couchmix-playtest/shaders" / f"{self.game.slug}-{key}"
         shared_cache.mkdir(parents=True, exist_ok=True)
 
+        environ = {**os.environ, **self.wl_env}
+        # A host or CI audio override can silently divert SDL2 or SDL3 away from
+        # the session's socket, even when the monitor itself works normally.
+        environ.pop("SDL_AUDIODRIVER", None)
+        environ.pop("SDL_AUDIO_DRIVER", None)
         self.jail = jail_mod.Jail(
             str(app_root),
             save_dir,
             man,
             fullscreen=True,
-            environ={**os.environ, **self.wl_env},
+            environ=environ,
             cache_dir=str(xdg_cache) if save_dir else None,
             shared_cache_dir=str(shared_cache),
             data_dir=str(self.work / "data"),
@@ -462,8 +472,10 @@ class CouchmixRuntime:
             "PLAYTEST_PAD_COUNT",
             str(self.proxy.pad_count),
             "--setenv",
-            "SDL_AUDIODRIVER",
-            "dummy",
+            *(
+                ["PULSE_SERVER", f"unix:/run/user/{os.getuid()}/pulse/native"]
+                if self.audio else ["SDL_AUDIODRIVER", "dummy"]
+            ),
         ]
 
         logf = self.log.open("wb")
@@ -695,7 +707,11 @@ class CouchmixRuntime:
         self.readbacks = []
         self.last_action = None
         executed: list[ExecutedStep] = []
+        sound = None if boot else self.audio
+        first_tick = tick
         try:
+            if sound:
+                sound.begin(tick)
             self._unfreeze()
             if boot:
                 # Wait until non-blank content appears and any attached game drains
@@ -754,11 +770,15 @@ class CouchmixRuntime:
             final = self._capture()
             if film:
                 film.end(final, tick)
+            if sound:
+                sound.pause(tick)
         except BaseException:
             # An error must not leave the game running while the agent thinks, or a late picture behind.
             if film:
                 film.drop()
             self._freeze()
+            if sound:
+                sound.pause(first_tick)
             raise
         executed[-1].seconds += time.monotonic() - ended
         self.last_image = final
@@ -822,6 +842,10 @@ class CouchmixRuntime:
                     self._export_saves()
                     self.save_status = {"clean": True}
         finally:
+            # The game still needs its audio driver while flushing saves and
+            # shutting down. The monitor discards everything after the last tick.
+            if self.audio:
+                self.audio.close()
             if self.notify:
                 with contextlib.suppress(OSError):
                     self.notify.close()
@@ -860,6 +884,7 @@ def launch(
     save_seed: Path | None = None,
     save_export: Path | None = None,
     resolution: tuple[int, int] = (WIDTH, HEIGHT),
+    no_audio: bool = False,
 ):
     with (
         tempfile.TemporaryDirectory(prefix="couchmix-playtest-") as tmp,
@@ -882,6 +907,7 @@ def launch(
             save_seed=save_seed,
             save_export=save_export,
             resolution=resolution,
+            no_audio=no_audio,
         )
         stack.callback(renderer.close)
         renderer.start()

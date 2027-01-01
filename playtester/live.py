@@ -25,7 +25,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import roster
+from . import audio, roster
 from .batching import replay_groups, sample_label, stream
 from .controls import AXES, BUTTONS, PAD_PROTOCOL
 from .film import FILM_FPS, Watch, finish
@@ -416,6 +416,7 @@ def _serve(config_path: Path):
         return {
             "players": list(tokens),
             "resolution": list(size),
+            "audio": trace["runtime"]["audio"],
             **{k: controller[k] for k in ("pads_live", "stalled_drops") if k in controller},
         }
 
@@ -631,10 +632,13 @@ def _serve(config_path: Path):
             directory,
             players=tokens,
             resolution=size,
+            no_audio=cfg.get("no_audio", False),
             save_seed=save_seed,
             save_export=directory / "save-snapshot",
         ) as renderer:
             renderer_ref = renderer
+            if getattr(renderer, "audio", None):
+                trace["runtime"]["audio"] = {"captured": False, "driver": "pulse-null-sink", "recording": True}
             web_rt = getattr(renderer, "web_runtime", None)
             if web_rt:
                 trace["runtime"]["web_runtime"] = web_rt.name
@@ -903,6 +907,7 @@ def _serve(config_path: Path):
             trace["runtime"]["frame_summary"] = renderer_ref.frame_summary
         if renderer_ref and getattr(renderer_ref, "save_status", None):
             trace["save_export"] = renderer_ref.save_status
+        trace["runtime"]["audio"] = audio.finish(directory, getattr(renderer_ref, "audio", None), rows)
         trace["runtime_errors"] = _extract_runtime_errors(directory / "game.log")
         write_json(directory / "trace.json", trace)
         if renderer_ref and renderer_ref.film:
@@ -967,6 +972,7 @@ def start_session(
     save_from: Path | None = None,
     players: int | str | None = None,
     resolution: str | tuple[int, int] | list[int] | None = None,
+    no_audio: bool = False,
     idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
 ) -> dict:
     """Launch a persistent frozen-between-turns Couchmix live session daemon."""
@@ -1014,6 +1020,7 @@ def start_session(
         "players": list(tokens),
         "resolution": list(size),
         "directory": str(directory),
+        "no_audio": no_audio,
         "socket": str(sock_path),
         "slug": game.slug,
         "build_dir": str(game.app_root) if not game.archive else None,
@@ -1063,7 +1070,7 @@ def start_session(
                     "pad_opened": meta.get("pad_opened", False),
                     "branch_drift": meta.get("branch_drift"),
                     "branch_reference": meta.get("branch_reference"),
-                    **{k: meta[k] for k in ("players", "pads_live", "stalled_drops") if k in meta},
+                    **{k: meta[k] for k in ("players", "pads_live", "stalled_drops", "audio") if k in meta},
                     **provenance,
                     "stats": meta.get("stats", {}),
                 }
@@ -1187,7 +1194,7 @@ def status_session(directory: Path) -> dict:
         "title": meta.get("title"),
         "state": meta.get("state", "stopped"),
         "resolution": list(parse_resolution(meta.get("resolution"))),
-        **{k: meta[k] for k in ("save_from", "snapshot", "players", "pads_live", "stalled_drops") if k in meta},
+        **{k: meta[k] for k in ("save_from", "snapshot", "players", "pads_live", "stalled_drops", "audio") if k in meta},
         "frame_id": meta.get("frame_id"),
         "screen": meta.get("screen"),
         "frame_summary": meta.get("frame_summary"),

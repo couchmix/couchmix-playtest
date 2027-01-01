@@ -218,7 +218,7 @@ def reserve(root: Path) -> Path:
 
 
 def start(
-    game: dict, destination: Path, save_from: Path | None, *, players=None, resolution=None
+    game: dict, destination: Path, save_from: Path | None, *, players=None, resolution=None, no_audio=False
 ) -> dict:
     """Use the same build and isolated save handling for resumes and named branches."""
     return live.start_session(
@@ -229,6 +229,7 @@ def start(
         save_from=save_from,
         **({"players": players} if players is not None else {}),
         **({"resolution": resolution} if resolution is not None else {}),
+        **({"no_audio": True} if no_audio else {}),
     )
 
 
@@ -251,6 +252,7 @@ def resume(
     fresh: bool = False,
     players=None,
     resolution=None,
+    no_audio=False,
 ) -> dict:
     """Reattach without sending input, or reserve and launch one new session."""
     with session_lock(directory) as folder:
@@ -277,6 +279,10 @@ def resume(
 
         if choice["action"] == "attach":
             result = running[name]
+            if no_audio and ((state.read_trace(folder, name).get("runtime") or {}).get("audio") or {}).get("recording"):
+                raise ValueError(
+                    f"This session is recording audio. Stop {name} with live stop before resuming with --no-audio"
+                )
             if (
                 resolution is not None
                 and "resolution" in result
@@ -296,6 +302,7 @@ def resume(
                 root / name if name else None,
                 players=players,
                 resolution=resolution,
+                no_audio=no_audio,
             )
         if campaign.get("phase") == "stopped-early":
             _clear_stop(folder, campaign.get("stopped"))

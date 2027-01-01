@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import shutil
 import subprocess
 import tempfile
@@ -20,6 +21,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
+from .audio import BYTES_PER_TICK, CHANNELS, RATE
 from .game import FPS, HEIGHT, WIDTH
 from .visuals import make_contact_sheet
 
@@ -393,7 +395,7 @@ def _length(start: int, end: int) -> str:
     return f"{(micro[1] - micro[0]) / 1_000_000:.6f}"
 
 
-def _encode(folder: Path, rows: list[dict], start: int, end: int, out: Path):
+def _encode(folder: Path, rows: list[dict], start: int, end: int, out: Path, *, live=False):
     """Write pictures as constant-rate video, holding each one until the next was taken."""
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg is needed to make clips")
@@ -416,15 +418,77 @@ def _encode(folder: Path, rows: list[dict], start: int, end: int, out: Path):
     with tempfile.TemporaryDirectory(prefix="couchmix-film-") as tmp:
         listing = Path(tmp) / "list.txt"
         listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        _ffmpeg(
+        _encode_mp4(folder.parent, start, end, out, listing=listing, live=live)
+
+
+def _audio_input(directory: Path, start: int, end: int, *, live: bool) -> list[str]:
+    """Seek by game time, independently of which video frame straddles the start."""
+    wav = directory / "audio.wav"
+    seek = ["-ss", _length(0, start)]
+    if wav.is_file():
+        return [*seek, "-i", str(wav)]
+    if live:
+        raw = directory / "audio/active.pcm"
+        if raw.is_file() and raw.stat().st_size >= end * BYTES_PER_TICK:
+            return [
+                "-f", "s16le", "-ar", str(RATE), "-ac", str(CHANNELS), *seek, "-i", str(raw),
+            ]
+    return []
+
+
+def _encode_mp4(
+    directory: Path, start: int, end: int, out: Path, *, listing: Path | None = None, live=False
+):
+    # Pad before resampling so even a single picture survives the fps filter.
+    filters = f"tpad=stop_mode=clone:stop=-1,fps={FILM_FPS}"
+    embedded = []
+    if listing is not None:
+        source = ["-f", "concat", "-safe", "0", "-i", str(listing)]
+    else:
+        film = str(directory / "film.mp4")
+        # The last fraction of a picture can round down during encoding. Seek
+        # one picture early, then skip it after padding to cover that tail.
+        interval = FPS // FILM_FPS
+        picture = start - start % interval
+        if picture:
+            picture -= interval
+            filters += ",trim=start_frame=1,setpts=PTS-STARTPTS"
+        source = ["-ss", _length(0, picture), "-i", film]
+        embedded = ["-ss", _length(0, start), "-i", film]
+    video = ["-map", "0:v:0", "-vf", filters, "-t", _length(start, end)]
+    try:
+        recorded = _audio_input(directory, start, end, live=live)
+    except OSError:
+        recorded = []
+    # If the sidecar was damaged we can still recover the original film's track.
+    for sound in (recorded, embedded):
+        if sound:
+            try:
+                _ffmpeg(
+                    [*source, *sound, *video, "-map", "1:a:0?", "-c:a", "aac", "-b:a", "128k"],
+                    out,
+                )
+                return
+            except RuntimeError as exc:
+                logging.getLogger(__name__).warning("Audio mux failed for %s. %s", out, exc)
+    _ffmpeg([*source, *video, "-an"], out)
+
+
+def has_audio(path: Path) -> bool:
+    """Check the clip itself, including video-only fallbacks and older recordings."""
+    if not path.is_file() or not shutil.which("ffprobe"):
+        return False
+    try:
+        probe = subprocess.run(
             [
-                *("-f", "concat", "-safe", "0", "-i", str(listing)),
-                # Hold the last picture until the end, however long ago it was taken.
-                *("-vf", "fps=12,tpad=stop_mode=clone:stop=-1"),
-                *("-t", f"{(end - start) / FPS:.4f}"),
+                "ffprobe", "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path),
             ],
-            out,
+            capture_output=True, timeout=5, check=False,
         )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0 and probe.stdout.strip() == b"audio"
 
 
 def _ffmpeg(source: list[str], out: Path):
@@ -459,16 +523,13 @@ def cut(directory: Path, start: int, end: int, out: Path) -> Path:
     """Export the film between two ticks of a running or stopped session."""
     if end <= start:
         raise ValueError("A clip needs to end after it starts")
-    film = directory / "film.mp4"
-    if film.is_file():
-        # A cut that begins inside the last picture would come out empty.
-        start = max(0, min(start, end - FPS // FILM_FPS))
-        _ffmpeg(["-ss", f"{start / FPS:.4f}", "-i", str(film), "-t", f"{(end - start) / FPS:.4f}"], out)
+    if (directory / "film.mp4").is_file():
+        _encode_mp4(directory, start, end, out)
         return out
     rows = read_index(directory)
     if not rows:
         raise ValueError(f"{directory.name} was not filmed")
-    _encode(directory / "film", rows, start, end, out)
+    _encode(directory / "film", rows, start, end, out, live=True)
     return out
 
 

@@ -33,7 +33,9 @@ Use three perspectives in one campaign.
 - **Experienced player.** Compare decisions, downtime and rewards across consecutive units. Mark promising highlights with `campaign moment <camp> add` and `--guess delight`, and slow stretches with `--guess tedium`. A person's vote of **fun** puts a clip in **What to Protect**.
 - **Mischievous player.** Branch from saved progress for short experiments. Try ignoring a mechanic, bypassing an obstacle and replaying the same challenge with a different build. Record the results with `campaign stress <camp> add`. New Full campaigns require evidence or an explanation for each missing dimension. Claiming a dominant tactic takes at least three completed tries with the same approach.
 
-An independent reviewer checks the evidence and sets severity. See [how campaigns work](docs/persistent-campaigns.md) for examples and the [command reference](skills/couchmix-playtest/references/live-tools.md) for options. Clips need `ffmpeg` on the path.
+An independent reviewer checks the evidence and sets severity. See [how campaigns work](docs/persistent-campaigns.md) for examples and the [command reference](skills/couchmix-playtest/references/live-tools.md) for options.
+
+When available, Playtester records each game's audio in isolation and keeps film and moment clips in sync with play. Reports separate [signal measurements and listening notes](docs/persistent-campaigns.md#audio). If nobody can listen, the report says so.
 
 ### Play in fewer turns
 
@@ -130,6 +132,7 @@ Open the printed `summary.md`, `report.html`, or `index.html` directly. All view
 | Command / Mode | What it does |
 | --- | --- |
 | `playtest campaign ...` | Goals, tries, findings, second-agent review, script reading and clips for one long playtest. Writes `summary.md` and `index.html`. |
+| `playtest live audio SESSION --from A --to B --out CLIP.wav` | Export a [listening clip](skills/couchmix-playtest/references/live-tools.md#audio-clips) between two recorded frames, excluding time frozen between inputs. |
 | `playtest live start\|act\|probe\|watch\|strip\|status\|stop\|sheet\|crop` | Persistent interactive Couchmix game daemon frozen between turns: supports `--burst N` motion strips, systematic control probing, `--replay-from ... --until N` state branching, `--save-from` save carry-over, novel contact sheets, and zoomed crops. |
 | `playtest mcp` | Zero-dependency stdio JSON-RPC 2.0 MCP server exposing `campaign_*` and `live_*` tools to any MCP client. |
 | `playtest list` | Scans `--games-root` (default `~/Code`) for `couchmix.json` manifests and reports each game’s slug, package kind (`native`/`web`), players, and entry point. |
@@ -166,6 +169,8 @@ Use `a b x y`, `lb rb`, `back start`, `ls rs` for stick clicks, `up down left ri
 ## Setup
 
 Requires Linux with Python 3.11+, a C compiler (`cc`), `labwc`, `grim`, `wlr-randr`, `wlrctl`, `bwrap`, `zstd`, `python3-seccomp`, and a local Couchmix checkout (`COUCHMIX_ROOT`, default `../couchmix`).
+
+For film and moment clips, put `ffmpeg` and `ffprobe` on the path. For optional audio capture, install `pulseaudio` and `pulseaudio-utils` (provides `parec`). Play continues silently if capture is unavailable or you pass `--no-audio`.
 
 ```sh
 python3 -m venv .venv

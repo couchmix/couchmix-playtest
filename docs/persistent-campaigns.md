@@ -159,11 +159,28 @@ sends the same thing. Unsent commands are listed in `dropped_commands`. Persiste
 
 ## 4. Looking and reading
 
-Record a `campaign look` with evidence and a concrete observation. Full covers all seven surfaces. Targeted covers the surfaces relevant to the request. Judge motion from a film strip made with `live strip` and cite it with `--image`.
+Record a `campaign look` with evidence and a concrete observation. Full covers all seven visual surfaces. Targeted covers the surfaces relevant to the request. Judge motion from a film strip made with `live strip` and cite it with `--image`.
 
 For `world`, compare regions with `live sheet <session> --novel`, then inspect native screenshots for material response to light, ground contact, shadow density, gaps in the scenery and consistency of art direction. For `motion`, follow anticipation, contact and recovery. Check for sliding, clipping and hits that disagree with the visible action. Include turns, transitions and the first frames after releasing the stick to see whether the camera settles.
 
 After live play, enter critique. `campaign story <camp> extract` finds player-facing text in the source or cart. Full requires reading every extracted batch, with a note on each. Targeted examines text relevant to the request, such as the prompts and dialogue for a particular mission. If you extract text in Targeted, filter with `read --path PATH` and explain any unrelated text left unread with `stop --reason "..."`. Cross-check the text against what appeared during play. Text in pictures, audio, compiled packs and comments can escape extraction.
+
+### Audio
+
+Each session uses a private PulseAudio sink when available. `live stop` finalizes `audio.wav` at 48 kHz stereo, aligned to game ticks. Film and moment clips keep the soundtrack. Time frozen between inputs drops out, while in-game pauses remain audible. Missing capture tools or `--no-audio` leave audio unassessed.
+
+Check `runtime.audio` in `trace.json` and the campaign's `coverage.json`. Tag gameplay with `--stage play` or `--stage combat` and menus with `--stage menu` to make stage comparisons useful.
+
+| Measurement | How to use it |
+| --- | --- |
+| `rms_dbfs`, `peak_dbfs` | Compare average and peak signal levels across stages. Digital silence gives null levels. |
+| `clip_count`, `discontinuity_count` | Listen for distortion near full scale and clicks at abrupt jumps. |
+| `silent_play_fraction` | Check quiet stretches below −60 dBFS during play or combat. Without tagged play or combat this is unknown. |
+| `pause_audio_leak` | Check a transition where levels barely changed. Music may continue intentionally. |
+
+These measurements guide listening. In either scope, once any finished session has captured audio, [export a clip](../skills/couchmix-playtest/references/live-tools.md#audio-clips). Listen or delegate to an agent with audio input. Record a `campaign look <camp> audio` with `--note` and either `--clip evidence/clip.wav` or a captured live frame such as `--at run:18`. Speech transcription is optional. With no local speech model, `transcript` is `null`. Check speech by ear.
+
+If nobody listened, use `campaign look <camp> audio --unassessed-listener --note "No listener with audio input was available"` without a clip or frame. Reports and review packets keep this deferral separate from measured levels and listening notes. Never use `--absent` for sound. If nothing was captured, no audio entry is required.
 
 ## 5. A second agent sets severity
 

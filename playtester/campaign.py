@@ -9,8 +9,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from . import audio_metrics, impressions, roster, state
 from . import goals as goal_book
-from . import impressions, roster, state
 from . import scope as scopes
 from .game import FPS, HEIGHT, WIDTH, load_game, parse_resolution
 from .live import PRIMARY_CONTROLS, REPLAYED, _controls_by_pad
@@ -288,6 +288,7 @@ def session_inputs(trace: dict, played: list[dict]) -> dict:
         },
         "active_fps": fps,
         "resolution": list(parse_resolution(runtime.get("resolution"))),
+        "audio": runtime.get("audio") or {"captured": False, "driver": "dummy"},
     }
 
 
@@ -407,6 +408,7 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
         "updated": _now(),
         "sessions_total": len(traces),
         "audio_captured": state.audio_captured(traces),
+        "audio": audio_metrics.aggregate(session_rows),
         "sessions_complete": completed,
         "total_steps": total_steps,
         "access_steps": access_steps,

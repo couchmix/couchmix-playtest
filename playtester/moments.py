@@ -55,6 +55,7 @@ def add(
     }
     clip = directory / "moments" / f"{row['id']}.mp4"
     film.cut(folder, first, last, clip)
+    row["has_audio"] = film.has_audio(clip)
     row["clip"] = clip.relative_to(directory).as_posix()
     preview = directory / "moments" / f"{row['id']}.png"
     film.strip(folder, first, last, preview, count=3, title=row["title"])

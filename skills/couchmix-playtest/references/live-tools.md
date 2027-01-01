@@ -88,7 +88,7 @@ Full is the default. Any selector implies Targeted. If you specify `--scope targ
 
 In Targeted, use `--within` to attach a discovery to a requested goal. You may omit it for a single request. A broad `--target` needs at least one reached discovery. Close children before the request. Use `--after` for a route prerequisite. Keep access moves separate with `--stage access`. See the [route examples](full-game.md).
 
-Both scopes require a `campaign look`, resolved leads, a route audit with live evidence, and independent review. For Targeted, explain in `--reason` how you checked the requested content for omissions and what relevant visuals, motion and text you inspected. When extracting text, use `story <camp> read --path PATH` for the relevant sections. Acknowledge a filtered batch with `read --note "..."` to stay on that path or add `--path NEXT` to switch files. When `path_done` is true you can select another file. Use `story <camp> stop --reason "..."` if only unrelated text remains. For a pending batch, add `--note` to record what you read or `--exclude-pending` to leave those unrelated lines unread. Full requires all seven surfaces, all extracted text, and an audit explanation with `--absent` for each missing route kind.
+Both scopes require a visual `campaign look`, an [audio check](#audio-clips) when captured, resolved leads, a route audit with live evidence, and independent review. For Targeted, explain in `--reason` how you checked the requested content for omissions and what relevant visuals, motion and text you inspected. When extracting text, use `story <camp> read --path PATH` for the relevant sections. Acknowledge a filtered batch with `read --note "..."` to stay on that path or add `--path NEXT` to switch files. When `path_done` is true you can select another file. Use `story <camp> stop --reason "..."` if only unrelated text remains. For a pending batch, add `--note` to record what you read or `--exclude-pending` to leave those unrelated lines unread. Full requires all seven visual surfaces, all extracted text, and an audit explanation with `--absent` for each missing route kind.
 
 Finding categories are `graphics`, `ui`, `dialogue`, `mission`, `balance`, `feel` and `crash`. Severities are `blocker`, `major`, `minor` and `polish`. For balance, see [stress checks and the three-try rule](adversarial.md). A finding's `--approach` applies only to `--claim dominant`.
 
@@ -143,6 +143,32 @@ New sessions default to 960×540. For materials, shadows, seams and small split-
 ```
 
 Measure `left,top,right,bottom` on the exact saved screen. At 1080p, frozen screenshots and burst frames are 1920×1080. Watches and reproduction boxes use those coordinates. Film and intermediate film samples stay 960×540. Use the actual source image dimensions for `live crop`.
+
+## Audio clips
+
+Each session tries to capture game audio privately. To disable capture, add `--no-audio` to `live start`, `campaign resume`, `campaign branch`, `campaign reproduce`, `run`, `replay` or `sweep`. Stop a recording session before switching modes. MCP `live_start`, `campaign_branch` and `campaign_reproduce` accept `"no_audio":true`.
+
+Export a WAV during play or after stopping. Give frame numbers around the event. The clip spans the game ticks between them and excludes time frozen between inputs.
+
+```bash
+./playtest live audio <session> --from 12 --to 18 --out <camp>/evidence/clip.wav
+```
+
+MCP `live_audio` accepts `{"session":"/path/to/camp/sessions/run","from":12,"to":18,"out_path":"/path/to/camp/evidence/clip.wav"}`. Open the file at the returned `audio` path to listen.
+
+After `live stop`, check `runtime.audio.captured` in the session's `trace.json`. If true, record [what the listener heard](critique-lenses.md#4-audio). Cite a WAV or an MP4 with sound inside the campaign. Alternatively, cite a live frame from the captured session with `--at run:18`. Replace this example with the listener's actual observation.
+
+```bash
+./playtest campaign look <camp> audio --clip evidence/clip.wav --note "At 2s the chime masks the last spoken word"
+```
+
+If audio was captured but nobody listened, give only the deferral flag and an honest reason. Omit `--at` and `--clip`.
+
+```bash
+./playtest campaign look <camp> audio --unassessed-listener --note "No audio-capable listener was available"
+```
+
+Never use `--absent` for audio. If no finished session captured sound, skip the audio entry.
 
 ## Prefer inline MCP images for live play
 

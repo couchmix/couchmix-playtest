@@ -11,7 +11,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from playtester import campaign_cli, scope
+from playtester import audio, campaign_cli, scope
 from playtester.anchors import rule_id, snapshot_rules, teach
 from playtester.audit import evaluate
 from playtester.campaign import (
@@ -99,6 +99,7 @@ def parser():
     location(p)
 
     p = subs.add_parser("run", help="Play any Couchmix game directory, archive, or slug")
+    campaign_cli.audio_option(p)
     p.add_argument(
         "games",
         nargs="+",
@@ -134,12 +135,14 @@ def parser():
     vision_args(p)
 
     p = subs.add_parser("replay", help="Replay recorded Couchmix controller inputs on a fresh run")
+    campaign_cli.audio_option(p)
     p.add_argument("trial", type=Path)
     p.add_argument("target", nargs="?", help="Optional game directory, archive, or slug override")
     p.add_argument("--out", type=Path)
     location(p)
 
     p = subs.add_parser("sweep", help="Replay while varying a single command or hold duration")
+    campaign_cli.audio_option(p)
     p.add_argument("trial", type=Path)
     p.add_argument("target", nargs="?", help="Optional game directory, archive, or slug override")
     position = p.add_mutually_exclusive_group(required=True)
@@ -208,6 +211,7 @@ def parser():
     live_subs = live_p.add_subparsers(dest="live_cmd", required=True)
 
     ls = live_subs.add_parser("start", help="Launch a live frozen-between-turns Couchmix game")
+    campaign_cli.audio_option(ls)
     ls.add_argument("target", help="Couchmix game directory, .tar.gz archive, or slug")
     ls.add_argument("--out", type=Path, help="Explicit session output directory")
     ls.add_argument("--campaign", type=Path, help="Campaign folder to create the session inside")
@@ -263,6 +267,12 @@ def parser():
         help="name=left,top,right,bottom[@changed fraction] in pixels at the session resolution",
     )
     lw.add_argument("--clear", action="store_true", help="Remove the current boxes first")
+
+    lau = live_subs.add_parser("audio", help="Export a WAV of active game time between two frames")
+    lau.add_argument("session", type=Path)
+    lau.add_argument("--from", dest="start", type=int, required=True)
+    lau.add_argument("--to", dest="end", type=int, required=True)
+    lau.add_argument("--out", type=Path)
 
     lsp = live_subs.add_parser("strip", help="Lay film between two frames out on one PNG")
     lsp.add_argument("session", type=Path)
@@ -544,6 +554,7 @@ def play_batch(args, directory, games):
                     steps=args.steps,
                     seed=seed,
                     client=player,
+                    no_audio=args.no_audio,
                 )
             if review_after and not (folder / "review.json").is_file():
                 print(f"{game.slug} · reviewing sampled screens", flush=True)
@@ -586,14 +597,14 @@ def main(argv=None):
         trace = load_trace(args.trial)
         game = load_for_trace(trace, args)
         folder = (args.out or destination()).resolve()
-        run(game, folder, "replay", replay=trace)
+        run(game, folder, "replay", replay=trace, no_audio=args.no_audio)
         render(folder)
         print(folder / "report.html")
     elif args.command == "sweep":
         trace = load_trace(args.trial)
         game = load_for_trace(trace, args)
         folder = (args.out or destination()).resolve()
-        sweep(game, args.trial, folder, args.move, args.holds, commands=args.commands)
+        sweep(game, args.trial, folder, args.move, args.holds, commands=args.commands, no_audio=args.no_audio)
         print(folder / "index.html")
     elif args.command == "review":
         for folder in args.trials:
@@ -697,6 +708,7 @@ def run_live_cmd(args):
             save_from=args.save_from,
             players=args.players,
             resolution=args.resolution,
+            no_audio=args.no_audio,
             idle_timeout=args.idle_timeout,
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))
@@ -731,6 +743,9 @@ def run_live_cmd(args):
         print(json.dumps(stop_session(args.session), indent=2, ensure_ascii=False))
     elif cmd == "watch":
         res = watch_session(args.session, args.boxes, clear=args.clear)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif cmd == "audio":
+        res = audio.export(args.session, args.start, args.end, out_path=args.out)
         print(json.dumps(res, indent=2, ensure_ascii=False))
     elif cmd == "strip":
         res = strip_session(

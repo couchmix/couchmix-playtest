@@ -43,15 +43,13 @@ def gate(directory: Path, *, running=None) -> dict:
     parts = {
         "play": goals.missing(directory),
         "impressions": impressions.missing(directory),
-        "look": [] if targeted else craft.missing(directory),
+        "look": craft.audio_missing(directory) if mode == "targets" else craft.missing(directory),
         "story": [] if targeted else story.missing(directory),
         "moments": [] if targeted else moments.missing(directory),
         "review": verdicts.missing(directory),
     }
-    if mode == "targeted":
-        parts["look"] = craft.missing(directory)
-        if (directory / "script.json").is_file():
-            parts["story"] = story.missing(directory)
+    if mode == "targeted" and (directory / "script.json").is_file():
+        parts["story"] = story.missing(directory)
     if mode in scope.SCOPES:
         parts["inventory"] = []
         for lead in state.load(directory, "notebook", {}).get("leads", []):

@@ -37,3 +37,13 @@ Compare what appeared on screen with player-facing text and mission data once yo
 - **Navigation.** Count visits to the map or menus to resolve one decision. Compare displayed directions with actual exits. Hold direction through a transition, reverse immediately and try angled entry. Check invisible barriers, solid-looking surfaces you can cross, and whether moving or rotating platforms carry riders and attached objects.
 - **Choices.** Compare the last few encounters. Which changed your tactics? Count real tradeoffs amid repeated inputs or extra menu steps. [Stress-test](adversarial.md) whether a single action wins reliably, a shortcut bypasses a challenge or changing a build alters the result.
 - **Pacing and rewards.** Time the waits, backtracking, long approaches and solved work between decisions. What did a detour cost, and was the reward useful or surprising? Capture strong payoffs and likely drags with `campaign moment <camp> add`. Let a person judge the clips.
+
+## 4. Audio
+
+[Cut short clips](live-tools.md#audio-clips) of a quiet passage, a busy encounter and a pause or transition. Listen directly or give the clips to an audio-capable agent, such as Gemini or Neon with audio input enabled. Ask for specific sounds and timestamps. Record only what someone heard.
+
+- Do effects make success, damage and missed actions distinct? Match the sounds to the action on film. Check whether louder effects drown out warnings or speech.
+- Can you understand spoken or radio cues in a busy scene? Do lines repeat too often or refer to an objective that's already over?
+- Does the music suit the scene? Compare repeated visits and listen through a loop for repetition, abrupt cuts, pops or a gap. Check whether pause and resume change the mix as expected.
+
+Levels, silence, near-full-scale samples and abrupt jumps help select clips. Verify suspected distortion or a loop seam by ear. If nobody can listen, record `--unassessed-listener` with a reason and leave subjective judgments open.
