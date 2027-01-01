@@ -34,7 +34,7 @@ from .runtime import launch
 from .session import _extract_runtime_errors, replay_actions, source_id, visual_change, write_json
 from .visuals import (
     SAME_SCREEN_HAMMING,
-    cluster_dhashes,
+    ScreenClusters,
     crop_image,
     dhash,
     find_closest,
@@ -130,22 +130,53 @@ def live_ticks(frames: list[dict], stages: set[str] | None = None) -> int:
     return total
 
 
-def _session_stats(frames: list[dict]) -> dict:
-    hashes = [row.get("dhash", "") for row in frames if row.get("dhash")]
-    unique = len(cluster_dhashes(hashes))
-    used = _controls_used(frames)
-    tried = [c for c in PRIMARY_CONTROLS if c in used]
-    untried = [c for c in PRIMARY_CONTROLS if c not in used]
-    return {
-        "total_steps": max(0, len(frames) - 1),
-        "live_seconds": round(live_ticks(frames) / FPS, 1),
-        "total_frames": len(frames),
-        "unique_screens": unique,
-        "controls_tried": tried,
-        "controls_untried": untried,
-        "all_buttons_tried": sorted(used & set(BUTTONS)),
-        "all_axes_tried": sorted(used & set(AXES)),
-    }
+class _LiveRecording:
+    """Once a move is recorded its data is immutable. Encode and count it only once."""
+
+    def __init__(self, directory: Path, trace: dict):
+        self.path = directory / "trace.json"
+        self.trace = trace
+        self.controls: set[str] = set()
+        self._ticks = 0
+        self._screens = ScreenClusters()
+        self._encoded = bytearray()
+
+    def append(self, row: dict):
+        rows = self.trace["frames"]
+        data = json.dumps(row, ensure_ascii=False, allow_nan=False).encode()
+        if rows:
+            self._ticks += live_ticks([rows[-1], row])
+            self._encoded.extend(b",\n")
+        self._encoded.extend(data)
+        self._screens.add(row["dhash"])
+        self.controls.update(_controls_used([row]))
+        rows.append(row)
+        self.trace["budget"] = len(rows) - 1
+
+    def save(self):
+        # Keep a complete, atomically readable trace after every move. Only the header
+        # (watches, controller state, etc.) needs to be serialized again.
+        header = {k: v for k, v in self.trace.items() if k != "frames"}
+        prefix = json.dumps(header, ensure_ascii=False, allow_nan=False)[:-1]
+        temp = self.path.with_suffix(f".json.{os.getpid()}.writing")
+        with temp.open("wb") as handle:
+            handle.write((prefix + ', "frames": [\n').encode())
+            handle.write(self._encoded)
+            handle.write(b"\n]}\n")
+        temp.replace(self.path)
+
+    def stats(self) -> dict:
+        used = self.controls
+        return {
+            "total_steps": self.trace["budget"],
+            "live_seconds": round(self._ticks / FPS, 1),
+            "total_frames": len(self.trace["frames"]),
+            "unique_screens": len(self._screens),
+            "controls_tried": [c for c in PRIMARY_CONTROLS if c in used],
+            "controls_untried": [c for c in PRIMARY_CONTROLS if c not in used],
+            "all_buttons_tried": sorted(used & set(BUTTONS)),
+            "all_axes_tried": sorted(used & set(AXES)),
+        }
 
 
 def _send_rpc(sock_path: Path, payload: dict, timeout: float = 180.0) -> dict:
@@ -293,7 +324,8 @@ def _serve(config_path: Path):
         }
     if save_seed:
         trace["save_from"] = str(save_from)
-    write_json(directory / "trace.json", trace)
+    recording = _LiveRecording(directory, trace)
+    recording.save()
 
     rows = trace["frames"]
     seen_hashes: list[tuple[int, str]] = []
@@ -396,12 +428,11 @@ def _serve(config_path: Path):
         trip = renderer.film.trip if renderer.film and watching else None
         if trip:
             row["watch_event"] = trip
-        rows.append(row)
+        recording.append(row)
         seen_hashes.append((row_id, h))
         prev_thumb = thumb
         prev_hash = h
-        trace["budget"] = max(0, len(rows) - 1)
-        write_json(directory / "trace.json", trace)
+        recording.save()
         unread = 0
         if row["controller"]:
             unread = int(row["controller"][-1].get("unread_bytes", 0))
@@ -456,7 +487,7 @@ def _serve(config_path: Path):
                         "expected": str(replay_from / source["file"]),
                     }
             trace["controller"]["pad_opened"] = bool(getattr(renderer, "pad_opened", False))
-            write_json(directory / "trace.json", trace)
+            recording.save()
 
             if sock_path.exists():
                 sock_path.unlink()
@@ -471,7 +502,7 @@ def _serve(config_path: Path):
                 pad_opened=bool(renderer.pad_opened),
                 branch_drift=trace.get("branch_drift"),
                 dhash=last_info["dhash"],
-                stats=_session_stats(rows),
+                stats=recording.stats(),
             )
             last_activity = time.monotonic()
 
@@ -514,7 +545,7 @@ def _serve(config_path: Path):
                                 "stuck_streak": stuck_streak,
                                 "pad_opened": bool(renderer.pad_opened),
                                 "runtime_errors": _extract_runtime_errors(directory / "game.log"),
-                                "stats": _session_stats(rows),
+                                "stats": recording.stats(),
                             }
                         elif cmd == "act":
                             raw_cmds = req.get("commands") or []
@@ -540,7 +571,7 @@ def _serve(config_path: Path):
                                 if info["watch_event"]:
                                     break
                             last = step_results[-1]
-                            stats = _session_stats(rows)
+                            stats = recording.stats()
                             resp = {
                                 "ok": True,
                                 "dropped_commands": [str(s) for s in parsed[len(step_results) :]],
@@ -560,8 +591,7 @@ def _serve(config_path: Path):
                             if req_ctrls:
                                 probe_list = [str(c).lower() for c in req_ctrls]
                             else:
-                                used = _controls_used(rows)
-                                probe_list = [c for c in PROBE_ORDER if c not in used]
+                                probe_list = [c for c in PROBE_ORDER if c not in recording.controls]
                                 if not probe_list:
                                     probe_list = list(PROBE_ORDER[:9])
                             hold = max(1, min(120, int(req.get("hold") or 6)))
@@ -623,7 +653,7 @@ def _serve(config_path: Path):
                                 "sheet": str(sheet_path),
                                 "transitioned_control": transitioned_ctrl,
                                 "results": results,
-                                "stats": _session_stats(rows),
+                                "stats": recording.stats(),
                             }
                             write_meta(
                                 ready=True,
@@ -640,7 +670,7 @@ def _serve(config_path: Path):
                                 watches[item.name] = item
                             renderer.film.forget()
                             trace["watches"] = [w.serializable() for w in watches.values()]
-                            write_json(directory / "trace.json", trace)
+                            recording.save()
                             resp = {
                                 "ok": True,
                                 "session": str(directory),
@@ -693,7 +723,7 @@ def _serve(config_path: Path):
             state=trace["state"],
             frame_summary=trace["runtime"].get("frame_summary"),
             runtime_errors=trace["runtime_errors"],
-            stats=_session_stats(rows),
+            stats=recording.stats(),
             report=str(directory / "report.html") if (directory / "report.html").is_file() else None,
         )
 
@@ -942,14 +972,13 @@ def sheet_session(
         selected = [r for r in rows if r["id"] in wanted]
     elif novel_only:
         selected = []
-        seen_reps: list[str] = []
+        clusters = ScreenClusters()
         for r in rows:
             h = r.get("dhash")
             if not h:
                 with Image.open(directory / r["file"]) as img:
                     h = dhash(img)
-            if not any(hamming(h, rep) <= SAME_SCREEN_HAMMING for rep in seen_reps):
-                seen_reps.append(h)
+            if clusters.add(h):
                 selected.append(r)
     else:
         selected = rows

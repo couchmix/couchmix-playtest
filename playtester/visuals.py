@@ -48,22 +48,39 @@ def find_closest(target: str, seen: list[tuple[int, str]]) -> tuple[int | None, 
     """Return (frame_id, min_hamming) against previously observed (frame_id, dhash) pairs."""
     best_id: int | None = None
     best_dist: int | None = None
+    value = int(target, 16)
     for fid, h in seen:
-        dist = hamming(target, h)
+        dist = (value ^ int(h, 16)).bit_count()
+        if dist == 0:
+            return fid, 0
         if best_dist is None or dist < best_dist:
             best_id, best_dist = fid, dist
     return best_id, best_dist
 
 
+class ScreenClusters:
+    """Keep the first representative of each screen as new frames arrive."""
+
+    def __init__(self, threshold: int = SAME_SCREEN_HAMMING):
+        self.threshold = threshold
+        self._reps: list[int] = []
+
+    def add(self, h: str) -> bool:
+        value = int(h, 16)
+        for rep in self._reps:
+            if (value ^ rep).bit_count() <= self.threshold:
+                return False
+        self._reps.append(value)
+        return True
+
+    def __len__(self) -> int:
+        return len(self._reps)
+
+
 def cluster_dhashes(hashes: list[str], threshold: int = SAME_SCREEN_HAMMING) -> list[str]:
     """Return representative dHashes of distinct visual screens."""
-    reps: list[str] = []
-    for h in hashes:
-        if not h:
-            continue
-        if not any(hamming(h, r) <= threshold for r in reps):
-            reps.append(h)
-    return reps
+    clusters = ScreenClusters(threshold)
+    return [h for h in hashes if h and clusters.add(h)]
 
 
 def _font(size: int = 14):
