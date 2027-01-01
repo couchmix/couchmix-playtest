@@ -13,6 +13,10 @@ Point it at **any** Couchmix game directory, repository, or `.tar.gz` release ar
 
 ## Quick start
 
+Run `./playtest doctor` to check the console checkout, sandbox, GPU, capture tools and local agent logins. Use `--json` for automation. A missing runtime prerequisite gives a nonzero exit code. The report lists optional features separately. Login status cannot confirm model availability or quota.
+
+During critique, `./playtest campaign story <camp> extract` can read dialogue and labels from packaged Godot games, including compiled GDScript v101. Install `zstd` for compressed scripts. Check `script.md` for gaps such as encrypted files, binary scenes and text drawn into images. Confirm player-facing text on screen.
+
 ### 1. Playtest campaign (recommended)
 
 Ask Claude, Codex or Gemini to “playtest Nonsense” with the `couchmix-playtest` skill. The agent plays the game through Couchmix, which pauses while the agent thinks.

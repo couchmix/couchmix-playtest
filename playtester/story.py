@@ -1,7 +1,7 @@
 """Find a game's player-facing text and keep track of what was read and what was seen in play.
 
-Works from string literals and text files, so it needs no knowledge of the engine. It never writes
-to the game. Text painted into pictures, or built from pieces at run time, is out of reach here.
+Reads string literals, text files and exported Godot packs without writing to the game.
+Text painted into pictures, or built from pieces at run time, is out of reach here.
 """
 
 from __future__ import annotations
@@ -9,11 +9,13 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import shutil
 import subprocess
 import tarfile
+import tempfile
 from pathlib import Path, PurePosixPath
 
-from . import scope, state
+from . import pck, scope, state
 
 C_LIKE = {".ts", ".tsx", ".js", ".mjs", ".jsx", ".cs", ".c", ".h", ".cpp", ".hpp", ".cc", ".rs"}
 C_LIKE |= {".java", ".kt", ".go", ".swift", ".json", ".json5", ".hx", ".zig", ".html", ".vue"}
@@ -23,7 +25,9 @@ OTHER = {".lua": "--", ".tscn": ";", ".tres": ";", ".godot": ";", ".rpy": "#"}
 PLAIN = {".ink", ".yarn", ".dialogue", ".po", ".csv", ".tsv", ".fountain"}
 SKIP_DIRS = {"node_modules", "build", "test", "tests", "spec", "docs", "doc", "tools", "scripts"}
 SKIP_DIRS |= {"prompts", "vendor", "third_party", "addons", "target", "coverage", "examples", "bench"}
-MAX_FILE = 4 << 20
+PACKED_SKIP_DIRS = SKIP_DIRS - {"scripts", "prompts"}
+GODOT_SOURCE = (".gd", ".tscn", ".tres", ".godot", ".cs")
+MAX_FILE = pck.MAX_FILE
 CHUNK = 60
 
 # The words just before a literal that is written for developers.
@@ -93,7 +97,13 @@ def literals(text: str, suffix: str):
 
 
 def _clean(value: str) -> str:
-    value = re.sub(r"\\u\{?([0-9a-fA-F]{4,6})\}?", lambda m: chr(int(m[1], 16)), value)
+    def unicode_escape(match):
+        code = int(match[1] or match[2], 16)
+        return chr(code) if code <= 0x10FFFF else "\ufffd"
+
+    value = re.sub(r"\\u(?:\{([0-9a-fA-F]{1,6})\}|([0-9a-fA-F]{4}))", unicode_escape, value)
+    if re.search(r"[\ud800-\udfff]", value):
+        value = value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     value = re.sub(r"\\[nrt]|\s+", " ", value)
     return re.sub(r"\\(['\"`])", r"\1", value).strip()
 
@@ -127,7 +137,7 @@ def kind_of(value: str) -> str | None:
 def scan_text(name: str, text: str) -> list[dict]:
     suffix = PurePosixPath(name).suffix.lower()
     rows = []
-    if suffix in PLAIN:
+    if suffix in PLAIN or suffix == ".txt":
         for number, raw in enumerate(text.splitlines(), 1):
             value = raw.strip()
             if suffix == ".po":
@@ -151,10 +161,11 @@ def scan_text(name: str, text: str) -> list[dict]:
     return rows
 
 
-def _wanted(name: str, skip_built: bool) -> bool:
+def _wanted(name: str, skip_built: bool = False, *, packed=False) -> bool:
     path = PurePosixPath(name)
     folders = {p.lower() for p in path.parts[:-1]}
-    if folders & SKIP_DIRS or any(p.startswith(".") for p in path.parts):
+    skip = PACKED_SKIP_DIRS if packed or name.lower().endswith(GODOT_SOURCE) else SKIP_DIRS
+    if folders & skip or any(p.startswith(".") for p in path.parts):
         return False
     if skip_built and "dist" in folders:
         return False
@@ -169,14 +180,30 @@ def _wanted(name: str, skip_built: bool) -> bool:
         "couchmix-dev.json",
         "tsconfig.json",
         "package-lock.json",
+        "license.txt",
+        "ofl.txt",
+        "notices.txt",
+        "readme.txt",
+        "copying.txt",
+        "changelog.txt",
     ):
         return False
     suffix = path.suffix.lower()
-    return suffix in C_LIKE | HASH | PLAIN | set(OTHER)
+    return suffix in C_LIKE | HASH | PLAIN | set(OTHER) or (packed and suffix in (".txt", ".gdc"))
 
 
 def _natural(name: str):
     return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", name)]
+
+
+def _pack(name: str) -> bool:
+    return name.lower().endswith(".pck") and not any(
+        part.startswith(".") for part in PurePosixPath(name).parts
+    )
+
+
+def _godot_source(name: str) -> bool:
+    return name.lower().endswith(GODOT_SOURCE) and _wanted(name, skip_built=True)
 
 
 def _repo_files(repo: Path) -> list[str]:
@@ -186,12 +213,36 @@ def _repo_files(repo: Path) -> list[str]:
             stderr=subprocess.DEVNULL,
             timeout=60,
         )
-        return [n for n in out.decode("utf-8", "replace").split("\0") if n]
+        names = [n for n in out.decode("utf-8", "replace").split("\0") if n]
+        if not any(_pack(n) for n in names):
+            # An exported cart may live under an ignored build directory. Look
+            # specifically for its pack without admitting ignored source files.
+            packs = subprocess.check_output(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "ls-files",
+                    "-z",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "--",
+                    ":(icase)*.pck",
+                ],
+                stderr=subprocess.DEVNULL,
+                timeout=60,
+            )
+            names.extend(n for n in packs.decode("utf-8", "replace").split("\0") if n)
+        return names
     except (OSError, subprocess.SubprocessError):
         pass
     found = []
     for parent, folders, files in os.walk(repo):
-        folders[:] = [f for f in folders if f.lower() not in SKIP_DIRS and not f.startswith(".")]
+        folders[:] = [
+            f for f in folders
+            if f.lower() not in PACKED_SKIP_DIRS - {"build"} and not f.startswith(".")
+        ]
         found += [(Path(parent) / f).relative_to(repo).as_posix() for f in files]
     return found
 
@@ -200,8 +251,15 @@ def _unshipped(root: Path, names: list[str]) -> list[str]:
     """Godot projects list what they leave out of the build, such as art and sound sources."""
     patterns = []
     for name in names:
-        if PurePosixPath(name).name == "export_presets.cfg" and (root / name).is_file():
-            text = (root / name).read_text(encoding="utf-8", errors="replace")
+        if PurePosixPath(name).name == "export_presets.cfg":
+            path = root / name
+            if (
+                not path.is_file()
+                or not path.resolve().is_relative_to(root)
+                or path.stat().st_size > MAX_FILE
+            ):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
             folder = PurePosixPath(name).parent
             for value in re.findall(r'^exclude_filter="([^"]*)"', text, re.MULTILINE):
                 patterns += [str(folder / p.strip()) for p in value.split(",") if p.strip()]
@@ -211,11 +269,18 @@ def _unshipped(root: Path, names: list[str]) -> list[str]:
 def scan(source: Path) -> dict:
     """Scan a repository or a cart archive. Returns rows in file order, each phrase once per file."""
     rows, files = [], 0
+    gaps = set()
 
     def add(name: str, data: bytes):
         nonlocal files
-        text = data.decode("utf-8", "replace")
-        found = scan_text(name, text)
+        if name.lower().endswith(".gdc"):
+            found = []
+            for line, raw in pck.strings(data, gaps):
+                value = " ".join(raw.split())
+                if len(value) <= 2000 and (kind := kind_of(value)):
+                    found.append({"path": name, "line": line, "kind": kind, "text": value[:1000]})
+        else:
+            found = scan_text(name, data.decode("utf-8", "replace"))
         seen = set()
         for row in found:
             if row["text"] not in seen:
@@ -223,28 +288,50 @@ def scan(source: Path) -> dict:
                 rows.append(row)
         files += bool(found)
 
-    if source.is_file():
+    def packed(name, stream):
+        for path, data in pck.entries(stream, lambda n: _wanted(n, packed=True), gaps):
+            add(f"{name}/{path}", data)
+
+    if source.is_file() and source.suffix.lower() == ".pck":
+        with source.open("rb") as stream:
+            packed(source.name, stream)
+    elif source.is_file():
         with tarfile.open(source, "r:*") as tar:
-            members = [m for m in tar.getmembers() if m.isfile() and m.size <= MAX_FILE]
+            members = [m for m in tar if m.isfile() and pck.safe_path(m.name.removeprefix("./"))]
+            has_godot = any(_godot_source(m.name) for m in members)
             for member in sorted(members, key=lambda m: _natural(m.name)):
-                if _wanted(member.name, skip_built=False):
+                if _pack(member.name) and not has_godot:
+                    if member.size > pck.MAX_PACK:
+                        gaps.add("oversized_pck")
+                        continue
+                    # Random seeks on a compressed tar member would re-inflate the archive.
+                    with tar.extractfile(member) as src, tempfile.TemporaryFile() as stream:
+                        shutil.copyfileobj(src, stream, 1 << 20)
+                        stream.seek(0)
+                        packed(member.name, stream)
+                elif member.size <= MAX_FILE and _wanted(member.name):
                     add(member.name, tar.extractfile(member).read())
     else:
         root = source.resolve()
         names = _repo_files(root)
         unshipped = _unshipped(root, names)
+        names = [
+            n for n in names
+            if (_pack(n) or _wanted(n))
+            and not any(fnmatch.fnmatch(n, pattern) for pattern in unshipped)
+            and (root / n).is_file()
+            and (root / n).resolve().is_relative_to(root)
+        ]
         has_source = any(_wanted(n, skip_built=True) for n in names)
+        has_godot = any(_godot_source(n) for n in names)
         for name in sorted(set(names), key=_natural):
             path = root / name
-            if (
-                _wanted(name, skip_built=has_source)
-                and not any(fnmatch.fnmatch(name, pattern) for pattern in unshipped)
-                and path.is_file()
-                and path.resolve().is_relative_to(root)
-                and path.stat().st_size <= MAX_FILE
-            ):
+            if _pack(name) and not has_godot:
+                with path.open("rb") as stream:
+                    packed(name, stream)
+            elif _wanted(name, skip_built=has_source) and path.stat().st_size <= MAX_FILE:
                 add(name, path.read_bytes())
-    return {"files": files, "rows": rows}
+    return {"files": files, "rows": rows, "gaps": sorted(gaps)}
 
 
 KEYBOARD = (
@@ -290,6 +377,7 @@ def extract(directory: Path) -> dict:
         "source": str(source),
         "extracted": state.now(),
         "rows": rows,
+        "gaps": found["gaps"],
         "notes": state.load(directory, "script", {}).get("notes", []),
     }
     scope.save_critique(directory, "script", script)
@@ -299,6 +387,8 @@ def extract(directory: Path) -> dict:
 
 def _write_script(directory: Path, script: dict):
     lines = ["# Script", "", f"Player-facing text found in `{script['source']}`.", ""]
+    if script.get("gaps"):
+        lines += ["## Extraction gaps", "", *(f"- `{gap}`" for gap in script["gaps"])]
     path = None
     for row in script["rows"]:
         if row["path"] != path:
@@ -317,11 +407,14 @@ def status(directory: Path) -> dict:
     lines = [r for r in script["rows"] if r["kind"] == "line"]
     return {
         "extracted": True,
+        "gaps": script.get("gaps", []),
         "lines": len(lines),
         "labels": len(script["rows"]) - len(lines),
         "read": sum(r["read"] for r in lines),
         "seen_in_play": sum(bool(r["seen"]) for r in lines),
-        "flagged": [{k: r[k] for k in ("id", "text", "flags")} for r in script["rows"] if r["flags"]][:40],
+        "flagged": [
+            {k: r[k] for k in ("id", "text", "flags")} for r in script["rows"] if r["flags"]
+        ][:40],
         "stopped": script.get("stopped"),
         **{k: script[k] for k in ("pending_path", "excluded_pending") if k in script},
     }

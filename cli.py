@@ -94,6 +94,8 @@ def parser():
         description="Universal zero-config playtester running games through Couchmix.",
     )
     subs = root.add_subparsers(dest="command", required=True)
+    p = subs.add_parser("doctor", help="Check console dependencies and local agent login status")
+    p.add_argument("--json", action="store_true", help="Print machine-readable diagnostics")
 
     p = subs.add_parser("list", help="Discover Couchmix games from couchmix.json manifests")
     location(p)
@@ -622,6 +624,10 @@ def main(argv=None):
     if words[:1] == ["campaign"]:
         words = ["campaign", *campaign_cli.normalize_order(words[1:])]
     args = parser().parse_args(words)
+    if args.command == "doctor":
+        from playtester import doctor
+
+        return doctor.run(as_json=args.json)
     if args.command == "list":
         discovered = discover_games(args.games_root)
         if not discovered:
