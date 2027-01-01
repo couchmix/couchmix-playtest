@@ -6,7 +6,7 @@ Use one live session with several controllers. A player slot in the setup tells 
 
 - **Full** adds a multiplayer goal when the game advertises two or more players. Check `campaign goal <camp> list` for the ID. A new Full campaign normally uses G07. Keep the main save safe before testing other rosters.
 - **Targeted** keeps the requested boundaries. For “test room 7 with a guest,” start with `--room 7 --players p1,guest`. Test that roster in the room and cite its actual interactions. For “test all multiplayer,” use `--target "All local multiplayer"`, discover modes and player counts, and attach each to the request with `campaign route <camp> add ... --within G02`. A targeted run gets the general multiplayer goal only if expanded to Full.
-- A count of 1–4 selects that many local players, up to the game's limit. The default is one. Games with profiles also accept a comma-separated list of `p1`, `p2`, `p3`, `p4` and `guest`. Each real profile can appear once. Guests can repeat. On games without profiles, use counts.
+- The local maximum is the smaller of four and the game's advertised player count. If the game advertises more than four, Full reports the untested counts as a coverage gap. The default is one player. Games with profiles also accept a comma-separated list of `p1`, `p2`, `p3`, `p4` and `guest`. Each real profile can appear once. Guests can repeat. On games without profiles, use counts.
 
 For example, start a Targeted run or add a separate 2P session to an existing Full run.
 
@@ -74,8 +74,10 @@ These are separate starts. Stop each session when finished. Snapshot capture sto
 Use `--stage play` on each isolated control test during gameplay. The equivalent MCP argument is `"stage": "play"`. The gate also accepts `combat` and `gameplay`. Menu, lobby and untagged inputs cannot establish actor control.
 
 1. **Two players.** Complete a whole unit and record an unassisted win or a completed run with its score. Cite its end frame. Within that same attempt, cite at least one live gameplay frame for each pad acting alone.
-2. **Maximum players, when three or more.** Get everyone into play in one session at the advertised limit. Cite a separate live gameplay frame for each pad acting alone. Inspect joining, HUD, viewports and FPS. No additional win is required.
-3. Check the trace. `controller.pads_live` records whether the game read from each pad. The held segment of the cited move must have `delivered` true for that pad. A successful release, menu tap, replay, stale picture or simultaneous chord cannot prove independent control. The reviewer still needs to see the correct actor respond.
+2. **Three or more local players.** Get everyone into play in one session at the local maximum. Cite a separate live gameplay frame for each pad acting alone. Inspect joining, HUD, viewports and FPS. No additional win is required.
+3. Check the trace. `controller.pads_live` shows the latest read status for each pad. The held segment of the cited move must have `delivered` true for that pad. A successful release, menu tap, replay, stale picture or simultaneous chord cannot prove independent control. The reviewer still needs to see the correct actor respond.
+
+An engine can open the same pad several times. `drained_clients` counts readers that received input and emptied their queues. One is enough for delivery. `unread_bytes` sums all queues, so a secondary reader can leave bytes pending even when the move was delivered. Record any `stalled_drops` when investigating a missed input. Older traces without reader counts required all queues to drain.
 
 Example for a four-player game, using session names and frame numbers from that run.
 
@@ -104,6 +106,6 @@ Retry from a clean start, verify the advertised player limit, vary join order, i
 ./playtest campaign gate <camp>
 ```
 
-Link the actual finding ID from a 2P or maximum-player session. If the game crashed before the first playable picture, use `--category crash --session NAME` without frames only when the interrupted trace records the error. The requested roster describes the attempted launch. It cannot establish that players joined.
+Link the actual finding ID from a 2P session or one at the local maximum. If the game crashed before the first playable picture, use `--category crash --session NAME` without frames only when the interrupted trace records the error. The requested roster describes the attempted launch. It cannot establish that players joined.
 
 Give the packet to an independent reviewer. Both the finding and the blocked goal need approval. If the finding changes, link the current finding again and request another review. This exception applies only to the dedicated multiplayer goal. It never waives a requested target or another route item. The coverage gap stays visible in the report. Never mark advertised multiplayer `not-applicable`.

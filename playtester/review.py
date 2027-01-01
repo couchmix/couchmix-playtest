@@ -11,7 +11,14 @@ from pathlib import Path
 
 from . import roster
 from .batching import sample_label
-from .controls import AXIS_CHECK, LAYOUT, LEGACY_PAD_PROTOCOLS, PAD_PROTOCOL, State
+from .controls import (
+    AXIS_CHECK,
+    LAYOUT,
+    LEGACY_PAD_PROTOCOLS,
+    MULTIPLAYER_INPUTS,
+    PAD_PROTOCOL,
+    State,
+)
 from .game import Step
 from .session import write_json
 from .vision import InferenceError, Vision, enum, many, obj, words
@@ -38,7 +45,7 @@ def _pad_keys(trace):
     if (
         not isinstance(pads, list)
         or type(limit) is not int
-        or not 1 <= len(pads) <= min(limit, 4)
+        or not 1 <= len(pads) <= roster.local_limit(limit)
         or any(type(pad) is not int or pad != i for i, pad in enumerate(pads, 1))
     ):
         raise ValueError("Invalid active pads")
@@ -191,7 +198,16 @@ def _check_pad_state(names, frames, report):
     for field in ("frames", "evdev_clients", "unread_bytes", "stalled_drops"):
         if type(report[field]) is not int or report[field] < 0:
             raise ValueError(f"Invalid {field}")
-    delivered = report["evdev_clients"] > 0 and report["unread_bytes"] == 0
+    readers = report["evdev_clients"]
+    empty = report["unread_bytes"] == 0
+    if "drained_clients" in report:
+        drained = report["drained_clients"]
+        if type(drained) is not int or not 0 <= drained <= readers or (drained == readers) != empty:
+            raise ValueError("Inconsistent evdev reader counts")
+        delivered = drained > 0
+    else:
+        # Earlier protocol 6 recordings only proved a read when every queue drained.
+        delivered = readers > 0 and empty
     if report["delivered"] is not delivered:
         raise ValueError("Inconsistent delivery evidence")
     if (
@@ -438,11 +454,7 @@ def review(directory: Path, client: Vision, sample=12, *, replace=False):
         system += " " + LAYOUT
         count = len(roster.players(trace))
         if count > 1:
-            system += (
-                f" This trial has {count} gamepads. p1=,p2= and similar prefixes identify "
-                "simultaneous inputs. Unprefixed controls refer to P1. Omitted pads are neutral. "
-                "Distinguish each player's actions and verify who joined from the screen."
-            )
+            system += f" This trial has {count} gamepads. {MULTIPLAYER_INPUTS}"
     task = (
         f"Game: {trace['game']['title']}. Check these outcomes:\n"
         + "\n".join(f"{k}: {v}" for k, v in checks.items())

@@ -11,6 +11,7 @@ import tarfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import roster
 from .controls import CONTROLS, State, control
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -163,8 +164,11 @@ class Game:
 
     def validate(self, action: Step, *, pad_count=1) -> Step:
         if self.device == "gamepad":
-            if type(pad_count) is not int or not 1 <= pad_count <= 4:
-                raise ValueError("Use 1–4 active pads")
+            limit = roster.local_limit(self.players)
+            if type(pad_count) is not int or not 1 <= pad_count <= limit:
+                raise ValueError(
+                    "Use one active pad" if limit == 1 else f"Use 1–{limit} active pads"
+                )
             if action.pads and action.pads[0][0] == 0:
                 action = Step(
                     frames=action.frames,

@@ -72,6 +72,11 @@ LAYOUT = (
     "@50 is half tilt or squeeze. Without @, use full deflection. "
     "Combine adjacent directions for diagonals. Never press opposite directions."
 )
+MULTIPLAYER_INPUTS = (
+    "p1=,p2= and similar prefixes identify simultaneous inputs. Unprefixed controls refer "
+    "to P1. Omitted pads are neutral. Distinguish each player's actions and verify who joined "
+    "from the screen. A single agent controls all pads."
+)
 
 
 def control(name: str) -> bool:

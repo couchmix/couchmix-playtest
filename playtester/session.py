@@ -226,6 +226,12 @@ def run(
     write_json(directory / "trace.json", trace)
     prev = None
     elapsed = 0
+    renderer_ref = None
+
+    def save_trace():
+        if game.device == "gamepad" and getattr(renderer_ref, "proxy", None):
+            roster.refresh(trace["controller"], renderer_ref)
+        write_json(directory / "trace.json", trace)
 
     def take(renderer, action, source, stage=None, cue="", thinking=0.0, *, streamed=None):
         nonlocal prev, elapsed
@@ -274,10 +280,9 @@ def run(
         rows.append(row)
         prev = thumb
         if not sample:
-            write_json(directory / "trace.json", trace)
+            save_trace()
         print(f"{game.slug} #{row_id:02} {source:8} {action!s:19} {cue}", flush=True)
 
-    renderer_ref = None
     try:
         with contextlib.ExitStack() as resources, launch(game, directory, **launch_options) as renderer:
             renderer_ref = renderer
@@ -285,8 +290,6 @@ def run(
             if web_rt:
                 trace["runtime"]["web_runtime"] = web_rt.name
                 trace["source"] = source_id(game, web_rt)
-            if game.device == "gamepad" and getattr(renderer, "proxy", None):
-                roster.refresh(trace["controller"], renderer)
             take(renderer, Step((), game.boot), "boot")
             if mode == "replay" and any(row.get("sample") for row in replay["frames"]):
                 # Mirror the original uninterrupted sequences. Keep only selected pictures
@@ -323,8 +326,6 @@ def run(
                     else:
                         action, stage, cue = decide(client, game, rows, previous, mode == "guided")
                     take(renderer, action, mode, stage, cue, time.monotonic() - start)
-            if game.device == "gamepad" and getattr(renderer, "proxy", None):
-                roster.refresh(trace["controller"], renderer)
         trace["state"] = "complete"
     except BaseException as exc:
         trace["state"] = "interrupted"
@@ -335,5 +336,5 @@ def run(
             trace["runtime"]["frame_summary"] = renderer_ref.frame_summary
         if game.device == "gamepad":
             trace["runtime_errors"] = _extract_runtime_errors(directory / "game.log")
-        write_json(directory / "trace.json", trace)
+        save_trace()
     return trace

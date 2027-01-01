@@ -148,8 +148,9 @@ class SocketEvdev:
             pressed.append("down")
         return sorted(pressed)
 
-    def _unread_bytes(self) -> int:
-        total = 0
+    def _reader_queues(self) -> tuple[int, int]:
+        """Count readers that drained a broadcast and track total queued data separately."""
+        total = drained = 0
         # Unchanged holds do not emit a new packet. TIOCOUTQ can return zero
         # after the reader has closed, so also check for hangups between writes.
         poller = select.poll()
@@ -162,15 +163,17 @@ class SocketEvdev:
                     buf = array.array("i", [0])
                     fcntl.ioctl(client.fileno(), termios.TIOCOUTQ, buf)
                     total += max(0, buf[0])
+                    if self.clients[client] and buf[0] == 0:
+                        drained += 1
                     continue
                 except OSError:
                     pass
             del self.clients[client]
             client.close()
-        return total
+        return drained, total
 
     def snapshot(self) -> dict:
-        unread_bytes = self._unread_bytes()
+        drained, unread_bytes = self._reader_queues()
         return {
             "buttons": self._buttons(),
             "axes": [v / (32768 if v < 0 else 32767) for v in self.axes],
@@ -178,6 +181,7 @@ class SocketEvdev:
             "unread_bytes": unread_bytes,
             "clients": len(self.clients),
             "broadcast_clients": sum(self.clients.values()),
+            "drained_clients": drained,
             "stalled_drops": self.stalled_drops,
             "total_opens": self.total_opens,
             "reports_sent": self.reports_sent,

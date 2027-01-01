@@ -148,6 +148,39 @@ def test_two_player_game_needs_one_real_unit_and_no_larger_session(tmp_path, pad
     assert "P2 · pads_live=True, stalled_drops=0, controls tried: b" in packet
 
 
+@pytest.mark.parametrize("expanded", [False, True])
+def test_eight_player_manifest_uses_four_local_pads_and_discloses_limit(
+    tmp_path, pad_game_fixture, expanded
+):
+    manifest = pad_game_fixture.repo / "couchmix.json"
+    game = json.loads(manifest.read_text())
+    game["games"]["padgame"]["players"] = 8
+    write_json(manifest, game)
+    camp = tmp_path / "large"
+    init_campaign(pad_game_fixture.repo, camp, rooms=["7"] if expanded else [])
+    if expanded:
+        scope.expand(camp)
+    goal = next(g for g in state.active_goals(camp) if g.get("key") == "multiplayer")
+    assert "2P and 4P" in goal["text"]
+    assert state.load(camp, "campaign", {})["game"]["players"] == 8
+    with pytest.raises(ValueError, match="1–4"):
+        record(camp, "too-many", 5)
+    record(camp, "duo", 2)
+    record(camp, "four", 4)
+    attempts.add(camp, "Tower", "win", "duo", 0, 2, approach="Cover the exit")
+    at = ["duo:1", "duo:2", "four:1", "four:2", "four:3", "four:4"]
+    goals.close(camp, goal["id"], "reached", at=at, reason=NOTE)
+    assert "Local testing is limited to 4" in render_campaign(camp)["headline"]
+    goals.close(camp, goal["id"], "open")
+    finding(camp, "four")
+    blocked = goals.close(
+        camp, goal["id"], "blocked", finding="F01", reason="Fourth player cannot join"
+    )["goal"]
+    assert not goals.confirmed_block(camp, blocked)
+    review(camp, "F01")
+    assert goals.confirmed_block(camp, blocked)
+
+
 def test_only_cited_isolated_reads_in_one_session_and_inside_the_unit_count(camp):
     record(camp, "duo", 2, ["a:60", "p2=b:60", "p1=a,p2=b:60", "a:60"])
     record(camp, "four", 4)

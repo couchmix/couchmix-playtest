@@ -13,7 +13,7 @@ Choose between **Full** and **Targeted**. The [skill](../skills/couchmix-playtes
 
 ### Full
 
-“Playtest Nonsense” and “test the whole game” both start a Full campaign. `campaign init <game>` defaults to `--scope full`. In a new Full campaign, `goals.json` starts with five general goals and an inventory check. Multiplayer games add a goal for two-player play and verification at the maximum supported count.
+“Playtest Nonsense” and “test the whole game” both start a Full campaign. `campaign init <game>` defaults to `--scope full`. In a new Full campaign, `goals.json` starts with five general goals and an inventory check. Multiplayer games add a goal for two-player play and verification at the game's local maximum, up to four players. For games advertising more than four players, the report flags those higher counts as untested.
 
 | Goal | What to verify |
 | --- | --- |
@@ -48,7 +48,7 @@ Tag unrelated prerequisite play with `--stage access`. Reaching a locked area ca
 
 A campaign's `--players` selects a default roster. `campaign resume` follows the same players in the same order, or a pinned checkpoint's roster. Change players deliberately with `--fresh --players 2` or `--save-from NAME --players p1,guest`. A named save contains all household profiles and shared data. Branches inherit the roster unless overridden. Replays preserve it exactly. Guests have no personal save.
 
-The dedicated Full multiplayer goal needs an unassisted two-player win or score, isolated input evidence for each pad in that attempt and, for games supporting more players, the same independent controls check in one maximum-player session. Tag each isolated move with `--stage play`. Describe joining, HUD layout and frame rate. If a verified defect prevents this check, close that goal with `blocked --finding F01 --reason "..."`. The exception applies only while the linked finding has independent confirmation. [See the evidence checklist](../skills/couchmix-playtest/references/multiplayer.md).
+The dedicated Full multiplayer goal needs an unassisted two-player win or score and isolated input evidence for each pad in that attempt. For games supporting more players, repeat the independent controls check in one session at the local maximum. Tag each isolated move with `--stage play`. Describe joining, HUD layout and frame rate. If a verified defect prevents this check, close that goal with `blocked --finding F01 --reason "..."`. The exception applies only while the linked finding has independent confirmation. [See the evidence checklist](../skills/couchmix-playtest/references/multiplayer.md).
 
 Use `campaign expand` to extend a shorter run to Full while retaining its evidence, saves and review history. Check the updated goals and account for the rest of the game.
 

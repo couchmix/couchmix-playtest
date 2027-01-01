@@ -3,7 +3,7 @@
 Holds a single sandboxed Couchmix game open (frozen between turns via wlproxy +
 SIGSTOP) so an autonomous agent can act, inspect screenshots and motion strips,
 probe controls, branch from any recorded frame, and stop cleanly with full
-provenance (protocol-5 trace.json, wlproxy FPS summary, and offline report.html).
+provenance (controller trace, wlproxy FPS summary, and offline report.html).
 """
 
 from __future__ import annotations
@@ -876,7 +876,6 @@ def _serve(config_path: Path):
                     last_activity = time.monotonic()
                     with contextlib.suppress(OSError):
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
-            roster.refresh(trace["controller"], renderer)
         trace["state"] = "interrupted" if trace.get("error") else "complete"
     except BaseException as exc:
         trace["state"] = "interrupted"
@@ -890,6 +889,8 @@ def _serve(config_path: Path):
         if sock_path.exists():
             with contextlib.suppress(OSError):
                 sock_path.unlink()
+        if renderer_ref is not None:
+            roster.refresh(trace["controller"], renderer_ref)
         if renderer_ref and getattr(renderer_ref, "frame_summary", None):
             trace["runtime"]["frame_summary"] = renderer_ref.frame_summary
         if renderer_ref and getattr(renderer_ref, "save_status", None):

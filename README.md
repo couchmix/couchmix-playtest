@@ -82,7 +82,7 @@ Ask for “room 7 with a guest” or “the first three levels with two players.
 
 Choose multiplayer in the game and follow its prompts to join. An unqualified command drives pad 1. Omitted pads are neutral. `all=a:6:20` presses A on every pad and then releases them together. The [multiplayer guide](skills/couchmix-playtest/references/multiplayer.md) covers changing rosters, controller evidence, saves and HUD checks.
 
-New Full campaigns on multiplayer games require a completed two-player unit and a check at the maximum supported count. Cite each pad acting alone during gameplay with `--stage play`. A multiplayer defect that prevents the check needs a linked, independently upheld finding. The report retains the gap.
+New Full campaigns on multiplayer games require a completed two-player unit and a check at the game's local maximum, up to four players. The report flags any advertised counts above four as untested. Cite each pad acting alone during gameplay with `--stage play`. A multiplayer defect that prevents the check needs a linked, independently upheld finding. The report retains the gap.
 
 ### Try another route or recheck a finding
 
@@ -133,7 +133,7 @@ Open the printed `summary.md`, `report.html`, or `index.html` directly. All view
 | `playtest replay TRIAL [TARGET]` | Replays all recorded pads and their original roster against the same game or a different build/checkout. |
 | `playtest sweep TRIAL [TARGET] --move N --holds ...` | Varies a single hold duration (or `--commands` / `--next`) to isolate sensitive timing or interaction questions. |
 | `playtest review TRIAL ...` | Runs a fresh-context visual review of sampled screens without seeing actor captions. |
-| `playtest compare A B --out DIR` | Counterbalanced AB/BA blind comparison between two recordings of the same game. |
+| `playtest compare A B --out DIR` | Counterbalanced AB/BA blind comparison of two recordings of the same game. Warns when player counts or profiles differ. |
 | `playtest report DIR` | Rebuilds offline HTML reports and study index. |
 | `playtest audit DIR` / `calibrate DIR` | Evaluates automated checks against blind labels (`labels.csv`) or human playtest records (`observations.csv` / `votes.csv`). |
 

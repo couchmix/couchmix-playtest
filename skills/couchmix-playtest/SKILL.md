@@ -56,7 +56,7 @@ Inspect the returned picture and `campaign goal <camp> list`. Close G01 with liv
 
 When the game supports multiple players in Full, or the user asks to test with others, follow the [multiplayer guide](references/multiplayer.md). Set `--players 2` or `--players p1,guest` at campaign creation for a requested roster. One agent drives all pads. Use `p2=a:6:20` for pad 2 and `p1=ls-left,p2=ls-right:30` for simultaneous movement. Confirm each player actually joins.
 
-For Full, complete a real 2P unit, check maximum-player control, HUD and frame pacing, and cite each pad acting alone in gameplay with `--stage play`. Keep solo difficulty evidence separate. Only the dedicated multiplayer goal allows a linked, independently upheld blocking defect to satisfy the gate while retaining the coverage gap.
+For Full, complete a real 2P unit. Check controls, HUD and frame pacing at the game's local maximum (up to four players). Cite each pad acting alone in gameplay with `--stage play`. Keep solo difficulty evidence separate. Only the dedicated multiplayer goal allows a linked, independently upheld blocking defect to satisfy the gate while retaining the coverage gap.
 
 ### Choose the pace
 

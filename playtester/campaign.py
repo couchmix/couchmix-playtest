@@ -411,6 +411,12 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
             f"Multiplayer blocked ({g['finding']}). {g['reason']}"
             for g in rows if g.get("key") == "multiplayer" and g["status"] == "blocked"
         ]
+        advertised = campaign["game"].get("players", 1)
+        maximum = roster.local_limit(advertised)
+        if coverage["scope"] == "full" and advertised > maximum:
+            coverage["gaps"].append(
+                f"The game advertises {advertised} players. Local testing is limited to {maximum}."
+            )
     if coverage["scope"] in ("targets", "targeted"):
         coverage["targets"] = [g for g in state.load(directory, "goals", []) if g.get("requested")]
     if visuals:

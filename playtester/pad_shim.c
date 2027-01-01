@@ -78,26 +78,43 @@ static void init_meta(void) {
     }
 }
 
-static unsigned char path_pad(const char *path) {
-    const char prefix[] = "/dev/input/";
-    if (!path || strncmp(path, prefix, sizeof(prefix) - 1) != 0) return 0;
-    path += sizeof(prefix) - 1;
-    if (*path == '/') ++path;
-    if (strncmp(path, "event", 5) || path[5] < '0' || path[5] >= '0' + MAX_PADS || path[6])
-        return 0;
-    pthread_once(&meta_once, init_meta);
-    unsigned slot = (unsigned)(path[5] - '0');
-    return slot < pad_count ? slot + 1 : 0;
-}
-
 static unsigned char fd_pad(int fd) {
     if (fd < 0 || fd >= MAX_TRACKED_FD) return 0;
     return atomic_load_explicit(&tracked[fd], memory_order_relaxed);
 }
 
+/* A dirfd may come from opendir, duplication or inheritance. Check its
+ * identity only for candidate event names, without depending on /proc. */
+static int input_dir(int dirfd) {
+    struct stat input, base;
+    int saved = errno;
+    int match = stat("/dev/input", &input) == 0 &&
+                (dirfd == AT_FDCWD ? stat(".", &base) : fstat(dirfd, &base)) == 0 &&
+                input.st_dev == base.st_dev && input.st_ino == base.st_ino;
+    errno = saved;
+    return match;
+}
+
 static unsigned char at_pad(int dirfd, const char *path, int flags) {
-    if ((flags & AT_EMPTY_PATH) && (!path || !*path)) return fd_pad(dirfd);
-    return path_pad(path);
+    if (!path || !*path) return (flags & AT_EMPTY_PATH) ? fd_pad(dirfd) : 0;
+    int relative = *path != '/';
+    if (!relative) {
+        const char prefix[] = "/dev/input/";
+        if (strncmp(path, prefix, sizeof(prefix) - 1) != 0) return 0;
+        path += sizeof(prefix) - 1;
+    }
+    while (*path == '/' || (path[0] == '.' && path[1] == '/'))
+        path += *path == '/' ? 1 : 2;
+    if (strncmp(path, "event", 5) || path[5] < '0' || path[5] >= '0' + MAX_PADS || path[6])
+        return 0;
+    if (relative && !input_dir(dirfd)) return 0;
+    pthread_once(&meta_once, init_meta);
+    unsigned slot = (unsigned)(path[5] - '0');
+    return slot < pad_count ? slot + 1 : 0;
+}
+
+static unsigned char path_pad(const char *path) {
+    return at_pad(AT_FDCWD, path, 0);
 }
 
 static void mark_fd(int fd, unsigned char pad) {
@@ -173,7 +190,7 @@ int openat(int dirfd, const char *path, int flags, ...) {
         mode = va_arg(ap, mode_t);
         va_end(ap);
     }
-    unsigned char pad = path_pad(path);
+    unsigned char pad = at_pad(dirfd, path, 0);
     if (pad) return connect_pad(pad, flags);
     static int (*real_openat)(int, const char *, int, ...) = NULL;
     if (!real_openat) real_openat = dlsym(RTLD_NEXT, "openat");
@@ -190,7 +207,7 @@ int openat64(int dirfd, const char *path, int flags, ...) {
         mode = va_arg(ap, mode_t);
         va_end(ap);
     }
-    unsigned char pad = path_pad(path);
+    unsigned char pad = at_pad(dirfd, path, 0);
     if (pad) return connect_pad(pad, flags);
     static int (*real_openat64)(int, const char *, int, ...) = NULL;
     if (!real_openat64) real_openat64 = dlsym(RTLD_NEXT, "openat64");
@@ -200,9 +217,9 @@ int openat64(int dirfd, const char *path, int flags, ...) {
 }
 
 /* glibc's fortified open variants omit the mode argument. */
-#define WRAP_OPEN2(name, params, args)                                  \
+#define WRAP_OPEN2(name, params, args, dir)                             \
     int name params {                                                   \
-        unsigned char pad = path_pad(path);                             \
+        unsigned char pad = at_pad(dir, path, 0);                       \
         if (pad) return connect_pad(pad, flags);                        \
         static __typeof__(&name) real;                                  \
         if (!real) real = dlsym(RTLD_NEXT, #name);                      \
@@ -211,10 +228,10 @@ int openat64(int dirfd, const char *path, int flags, ...) {
         return fd;                                                      \
     }
 
-WRAP_OPEN2(__open_2, (const char *path, int flags), (path, flags))
-WRAP_OPEN2(__open64_2, (const char *path, int flags), (path, flags))
-WRAP_OPEN2(__openat_2, (int dirfd, const char *path, int flags), (dirfd, path, flags))
-WRAP_OPEN2(__openat64_2, (int dirfd, const char *path, int flags), (dirfd, path, flags))
+WRAP_OPEN2(__open_2, (const char *path, int flags), (path, flags), AT_FDCWD)
+WRAP_OPEN2(__open64_2, (const char *path, int flags), (path, flags), AT_FDCWD)
+WRAP_OPEN2(__openat_2, (int dirfd, const char *path, int flags), (dirfd, path, flags), dirfd)
+WRAP_OPEN2(__openat64_2, (int dirfd, const char *path, int flags), (dirfd, path, flags), dirfd)
 
 int close(int fd) {
     mark_fd(fd, 0);
@@ -287,7 +304,7 @@ int access(const char *path, int mode) {
 }
 
 int faccessat(int dirfd, const char *path, int mode, int flags) {
-    if (path_pad(path)) return 0;
+    if (at_pad(dirfd, path, flags)) return 0;
     static int (*real_faccessat)(int, const char *, int, int) = NULL;
     if (!real_faccessat) real_faccessat = dlsym(RTLD_NEXT, "faccessat");
     return real_faccessat(dirfd, path, mode, flags);

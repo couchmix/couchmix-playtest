@@ -6,10 +6,15 @@ PROFILES = ("playtest", "playtest2", "playtest3", "playtest4")
 TOKENS = ("p1", "p2", "p3", "p4")
 
 
+def local_limit(advertised: int) -> int:
+    """Couchmix manifests allow eight players, but a console has four local slots."""
+    return min(len(TOKENS), advertised)
+
+
 def parse(players, game) -> tuple[str, ...]:
     """Validate an external selector against a manifest or its recorded copy."""
     multi = game.get("multi_profile", False) if isinstance(game, dict) else game.multi_profile
-    limit = min(4, game.get("players", 1) if isinstance(game, dict) else game.players)
+    limit = local_limit(game.get("players", 1) if isinstance(game, dict) else game.players)
     limit_error = (
         "This game supports only one player"
         if limit == 1
@@ -86,12 +91,15 @@ def controller(tokens) -> dict:
 def refresh(controller: dict, renderer):
     """Snapshot post-broadcast state alongside the controls that just ran."""
     proxy = renderer.proxy
+    # evdev_state updates these maps in place even during an interrupted move.
+    # Derive the compatibility flag from the very same copy that we record.
+    opened = proxy.pads_opened.copy()
     controller.update(
         players=renderer.players,
         seeded_profiles=renderer.seeded_profiles,
         axis_check=proxy.axis_check,
-        pads_live=proxy.pads_live,
-        pads_opened=proxy.pads_opened,
-        pad_opened=any(proxy.pads_opened.values()),
-        stalled_drops=proxy.stalled_drops,
+        pads_live=proxy.pads_live.copy(),
+        pads_opened=opened,
+        pad_opened=any(opened.values()),
+        stalled_drops=proxy.stalled_drops.copy(),
     )

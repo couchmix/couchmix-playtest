@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 from playtester.pad_host import SocketEvdev, _free_minors
-from playtester.proxy import CONSOLE, Proxy, fingerprint
+from playtester.proxy import CONSOLE, Proxy, awaiting_read, fingerprint
+from playtester.runtime import _isolate_input
 
 
 def test_distinct_minors_or_fail(monkeypatch):
@@ -40,6 +41,52 @@ def test_delivery_requires_reading_a_broadcast():
         assert pad.snapshot()["broadcast_clients"] == 0
 
 
+def test_only_a_reader_that_drained_the_broadcast_proves_delivery():
+    with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+        pad = SocketEvdev(Path(tmp), slot=0, minor=255)
+        stack.callback(pad.destroy)
+        idle, reader, late = [stack.enter_context(socket.socket(socket.AF_UNIX)) for _ in range(3)]
+        for client in (idle, reader):
+            client.connect(pad.server.getsockname())
+        pad._broadcast(b"first")
+        late.connect(pad.server.getsockname())
+        pad.accept_clients()
+        before = pad.snapshot()
+        assert before["clients"] == 3 and before["broadcast_clients"] == 2
+        assert before["drained_clients"] == 0 and awaiting_read({"1": before})
+        assert reader.recv(64) == b"first"
+        after = pad.snapshot()
+        assert after["unread_bytes"] > 0 and after["drained_clients"] == 1
+        assert not awaiting_read({"1": after})
+        assert awaiting_read({"1": after, "2": before})
+        pad._broadcast(b"second")
+        assert pad.snapshot()["drained_clients"] == 0
+        assert late.recv(64) == b"second"
+        assert pad.snapshot()["drained_clients"] == 1
+        late.close()
+        assert pad.snapshot()["drained_clients"] == 0
+
+
+def test_isolation_keeps_graphics_devices_and_existing_private_input_dir():
+    args = [
+        "--dev-bind",
+        "/dev/dri/node",
+        "/dev/dri/node",
+        "--dir",
+        "/dev/input",
+        "--remount-ro",
+        "/",
+        "--",
+        "game",
+    ]
+    original = args.copy()
+    _isolate_input(args)
+    assert args == original
+    args[3:5] = ["--dev-bind", "/dev/couchmix-pads", "/dev/input"]
+    _isolate_input(args)
+    assert args == original
+
+
 @pytest.mark.parametrize("count", [True, 0, -1, 1.5, 5])
 def test_bad_pad_counts(tmp_path, count):
     with pytest.raises(ValueError, match="1 to 4"):
@@ -66,6 +113,12 @@ def _probe_command(proxy, large_files):
     if large_files:
         args.append("-D_FILE_OFFSET_BITS=64")
     subprocess.run([*args, Path(__file__).with_name("pad_probe.c"), "-o", binary], check=True)
+    # Simulate a console that already has controller clones attached. Never
+    # mount actual host devices in this test, even if isolation regresses.
+    host = proxy.work / "console-pads"
+    host.mkdir()
+    (host / "event3").touch()
+    (host / "host-marker").touch()
     args = [
         "bwrap",
         "--die-with-parent",
@@ -80,6 +133,9 @@ def _probe_command(proxy, large_files):
         "/lib64",
         "--dev",
         "/dev",
+        "--dev-bind",
+        host,
+        "/dev/input",
         "--ro-bind",
         proxy.ipc,
         "/run/couchmix/pad",
@@ -89,6 +145,9 @@ def _probe_command(proxy, large_files):
         "--ro-bind",
         binary,
         "/probe",
+        "--ro-bind",
+        binary,
+        "/other/event0",
         "--setenv",
         "LD_PRELOAD",
         "/shim.so",
@@ -102,7 +161,9 @@ def _probe_command(proxy, large_files):
         args.extend(["--unsetenv", "PLAYTEST_PAD_COUNT"])
     for slot in reversed(range(proxy.pad_count)):
         args.extend(["--ro-bind", proxy.work / f"event{slot}", f"/dev/input/event{slot}"])
-    return [*args, "--", "/probe", str(proxy.pad_count)]
+    args.extend(["--remount-ro", "/", "--", "/probe", str(proxy.pad_count)])
+    _isolate_input(args)
+    return args
 
 
 def _expect(proc, line):
@@ -129,6 +190,7 @@ def test_evdev_probe(count, large_files):
         assert "pad_host.py" in fingerprint()
         cmd = _probe_command(proxy, large_files)
         subprocess.run([*cmd, "0"], check=True, timeout=5)
+        assert not (proxy.work / "console-pads/event0").exists()
         assert proxy.wait_for_client()
         assert all(proxy.pads_opened.values())
         assert not any(proxy.pads_live.values())
@@ -162,8 +224,15 @@ def test_evdev_probe(count, large_files):
         press = proxy.verify(proxy.send(keys), 5)
         assert press["frames"] == 5
         assert all(rep["delivered"] for rep in press["pads"].values())
-        states = proxy.send(())
-        assert all(rep["delivered"] for rep in proxy.verify(states, 3)["pads"].values())
+        # A second fd on the same pad stays open without reading the release.
+        with socket.socket(socket.AF_UNIX) as idle:
+            idle.connect(str(proxy.ipc / "evdev0.sock"))
+            states = proxy.send(())
+            releases = proxy.verify(states, 3)["pads"]
+            assert all(rep["delivered"] for rep in releases.values())
+            assert releases["1"]["evdev_clients"] == 2
+            assert releases["1"]["drained_clients"] == 1
+            assert releases["1"]["unread_bytes"] > 0
         for frame in range(2, repeats):
             states = proxy.send(keys if frame % 2 == 0 else ())
         _expect(proc, b"DONE")

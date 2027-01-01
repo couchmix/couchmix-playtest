@@ -7,9 +7,10 @@ import json
 from collections import Counter
 from pathlib import Path
 
+from . import roster
 from .analysis import first_play_action
 from .anchors import resolve
-from .controls import LAYOUT
+from .controls import LAYOUT, MULTIPLAYER_INPUTS
 from .game import PROFILES
 from .review import digest, load_trace, sample_indices, screens
 from .session import write_json
@@ -65,6 +66,9 @@ def paired_judgment(client, pair, sample):
     )
     if pair[0][1]["game"].get("device") == "gamepad":
         system += " " + LAYOUT
+        counts = [len(roster.signature(trace)) for _, trace in pair]
+        if max(counts) > 1:
+            system += f" Gamepad counts are A = {counts[0]}, B = {counts[1]}. {MULTIPLAYER_INPUTS}"
     task = (
         "For each question predict A, B, tie, or unknown if evidence is insufficient.\n"
         + "\n".join(f"{k}: {v}" for k, v in QUESTIONS.items())
@@ -122,6 +126,11 @@ def compare(a: Path, b: Path, out: Path, client, sample=5):
         )
     both_played = True
     warnings = []
+    rosters = {}
+    if ta["game"].get("device") == "gamepad":
+        rosters = {"A": list(roster.signature(ta)), "B": list(roster.signature(tb))}
+        if rosters["A"] != rosters["B"]:
+            warnings.append("Player rosters differ. The comparison cannot isolate a build change.")
     for p, t in pair:
         audit = resolve(p, t)
         if first_play_action(t, audit) is None:
@@ -153,6 +162,7 @@ def compare(a: Path, b: Path, out: Path, client, sample=5):
         "sample": paired_indices(ta, tb, sample),
         "paths": {side: str(p.resolve()) for side, (p, _) in zip("AB", pair, strict=True)},
         "traces": {side: digest(t) for side, (_, t) in zip("AB", pair, strict=True)},
+        "rosters": rosters,
         "warnings": warnings,
         "questions": QUESTIONS,
         "dimensions": reconcile(forward, reverse, both_played),
@@ -169,7 +179,8 @@ def compare(a: Path, b: Path, out: Path, client, sample=5):
         "",
     ]
     for side, p in zip("AB", (a, b), strict=True):
-        lines.append(f"- [{side} · {p.parent.name}/{p.name}]({p.resolve()}/report.html)")
+        players = f" · {', '.join(rosters[side])}" if rosters else ""
+        lines.append(f"- [{side} · {p.parent.name}/{p.name}]({p.resolve()}/report.html){players}")
     lines.extend(
         ["", *warnings, "", "| Question | A first | B first | Prediction |", "|---|---|---|---|"]
     )

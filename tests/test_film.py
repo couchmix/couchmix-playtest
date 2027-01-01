@@ -294,10 +294,11 @@ def test_an_error_leaves_the_game_frozen_and_no_late_picture(tmp_path, fails):
     runtime.tokens = ("local",)
     runtime.game = SimpleNamespace(validate=broken if fails == "validate" else lambda action, **_: action)
     runtime.proxy = SimpleNamespace(
+        pads_opened={"1": True},
         send=broken if fails == "send" else lambda _keys: None,
         verify=lambda _state, _frames: {"pads": {"1": {"evdev_clients": 1}}},
     )
-    runtime.last_image, runtime.ticks, runtime.pad_opened, runtime.frozen = None, 0, True, True
+    runtime.last_image, runtime.ticks, runtime.frozen = None, 0, True
     runtime._ensure_alive = lambda: None
     runtime._capture = broken
     runtime._unfreeze = lambda: setattr(runtime, "frozen", False)

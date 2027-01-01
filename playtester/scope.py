@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 
-from . import state
+from . import roster, state
 
 SCOPES = ("full", "targeted")
 KINDS = ("main", "side", "mode", "choice", "system", "ending")
@@ -68,10 +68,11 @@ def append_inventory(rows, text=INVENTORY):
 
 
 def _append_multiplayer(rows: list[dict], players: int):
-    if players < 2 or any(g.get("key") == "multiplayer" for g in rows):
+    maximum = roster.local_limit(players)
+    if maximum < 2 or any(g.get("key") == "multiplayer" for g in rows):
         return
     text = "Finish a unit with two players. Show each pad controlling its own actor"
-    text += f" at 2P and {players}P." if players > 2 else "."
+    text += f" at 2P and {maximum}P." if maximum > 2 else "."
     text += " Tag independent moves with --stage play. Check the HUD, viewports and FPS."
     rows.append(
         {"id": state.next_id(rows, "G"), "key": "multiplayer", "text": text, "status": "open"}

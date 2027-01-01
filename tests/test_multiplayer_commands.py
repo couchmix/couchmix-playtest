@@ -2,15 +2,20 @@
 
 import hashlib
 import os
+import shutil
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
-from playtester import roster
+from playtester import live, roster, session
 from playtester.analysis import condition, responses
 from playtester.anchors import guard_inputs
+from playtester.comparison import QUESTIONS, compare
 from playtester.controls import AXIS_CHECK, PAD_PROTOCOL, State
 from playtester.game import Step
 from playtester.report import controller_summary, pad_readout, render
@@ -49,6 +54,16 @@ def test_parse_multiplayer(pad_game_fixture):
     expanded = pad_game_fixture.validate(pending, pad_count=4)
     assert str(expanded) == "p1=rt,p2=rt,p3=rt,p4=rt:50:10"
     assert expanded == Step.parse(str(expanded))
+
+
+@pytest.mark.parametrize(("players", "limit"), [(1, 1), (2, 2), (3, 3), (4, 4), (8, 4)])
+def test_all_pads_respects_manifest_and_local_limit(pad_game_fixture, players, limit):
+    game = replace(pad_game_fixture, players=players)
+    action = Step.parse("all=a:5")
+    assert len(game.validate(action, pad_count=limit).pads) == limit
+    for invalid in (0, True, limit + 1):
+        with pytest.raises(ValueError, match="active pad"):
+            game.validate(action, pad_count=invalid)
 
 
 @pytest.mark.parametrize(
@@ -187,6 +202,114 @@ def test_condition_accounts_for_ordered_profiles(trial):
     check_device(other)
 
 
+@pytest.mark.parametrize("recorder", [live, session])
+def test_late_pad_opens_survive_interrupted_recording(
+    recorder, trial, tmp_path, pad_game_fixture, monkeypatch
+):
+    folder, source = trial
+    dest = tmp_path / "late"
+    info = source["controller"]
+    proxy = SimpleNamespace(
+        pads_opened={"1": False, "2": False},
+        pads_live={"1": False, "2": False},
+        stalled_drops={"1": 0, "2": 0},
+        axis_check=info["axis_check"],
+    )
+    renderer = SimpleNamespace(
+        proxy=proxy,
+        players=info["players"],
+        seeded_profiles=info["seeded_profiles"],
+        idle_ticks=0,
+        burst_frames=[],
+        film=None,
+        readbacks=source["frames"][0]["controller"],
+    )
+    original = roster.controller(("p1", "guest"))
+    roster.refresh(original, renderer)
+
+    def fail(*_):
+        recorded = load_trace(dest)["controller"]
+        assert recorded["pads_opened"] == {"1": False, "2": True}
+        assert recorded["pad_opened"] is True
+        proxy.pads_opened["1"] = True
+        proxy.stalled_drops["1"] += 1
+        raise RuntimeError("Lost the window")
+
+    def step(action, *, boot=False, **kwargs):
+        if not boot:
+            fail()
+        proxy.pads_opened["2"] = proxy.pads_live["2"] = True
+        with Image.open(folder / "screens/000.jpg") as screen:
+            return screen.copy()
+
+    renderer.step = step
+    renderer.start_film = fail
+    monkeypatch.setattr(recorder, "launch", lambda *a, **kw: nullcontext(renderer))
+    monkeypatch.setattr(recorder, "source_id", lambda game: source["source"])
+    with pytest.raises(RuntimeError, match="Lost the window"):
+        if recorder is live:
+            cfg = tmp_path / "live-config.json"
+            write_json(
+                cfg,
+                {
+                    "target": str(pad_game_fixture.repo),
+                    "directory": str(dest),
+                    "socket": str(tmp_path / "sock"),
+                    "players": ["p1", "guest"],
+                    "boot": pad_game_fixture.boot,
+                },
+            )
+            monkeypatch.setattr(live.signal, "signal", lambda *args: None)
+            live._serve(cfg)
+        else:
+            session.run(pad_game_fixture, dest, "replay", replay=source)
+    interrupted = load_trace(dest)
+    assert interrupted["state"] == "interrupted"
+    assert interrupted["controller"]["pads_opened"] == {"1": True, "2": True}
+    assert interrupted["controller"]["stalled_drops"]["1"] == 1
+    assert not any(original["pads_live"].values())
+    assert not any(original["pads_opened"].values())
+    assert not any(original["stalled_drops"].values())
+
+
+@pytest.mark.parametrize("change", ["none", "profile", "count"])
+def test_comparison_accounts_for_rosters_in_both_orders(trial, tmp_path, change):
+    a, trace = trial
+    b = tmp_path / "second"
+    write_json(a / "trace.json", trace)
+    shutil.copytree(a, b)
+    ctrl = trace["controller"]
+    if change == "profile":
+        ctrl["players"][1].update(kind="profile", id="playtest2")
+        ctrl["requested_players"][1] = "p2"
+    elif change == "count":
+        ctrl["players"].append(
+            {"slot": 2, "device": "/dev/input/event2", "kind": "guest", "id": None}
+        )
+        ctrl["requested_players"].append("guest")
+        ctrl["pads"].append(3)
+        for name in ("pads_opened", "pads_live", "axis_check", "stalled_drops"):
+            ctrl[name]["3"] = ctrl[name]["2"]
+        for row in trace["frames"]:
+            for seg in row["controller"]:
+                seg["pads"]["3"] = _state((), seg["frames"])
+    write_json(b / "trace.json", trace)
+    prompts = []
+
+    def ask(system, *args, **kwargs):
+        prompts.append(system)
+        return {k: {"choice": "tie", "a": 1, "b": 1, "reason": "Same menu"} for k in QUESTIONS}
+
+    out = tmp_path / "pair"
+    doc = compare(a, b, out, SimpleNamespace(model="mock", ask=ask), sample=4)
+    size = len(ctrl["pads"])
+    assert f"A = 2, B = {size}" in prompts[0] and f"A = {size}, B = 2" in prompts[1]
+    assert all("p1=,p2=" in system and "Omitted pads are neutral" in system for system in prompts)
+    assert doc["rosters"] == {"A": ["p1", "guest"], "B": ctrl["requested_players"]}
+    assert any("rosters differ" in w for w in doc["warnings"]) == (change != "none")
+    assert ", ".join(ctrl["requested_players"]) in (out / "comparison.md").read_text()
+
+
 def test_trace_requires_consistent_pad_and_player_metadata(trial):
     _, trace = trial
     for change in [
@@ -226,6 +349,23 @@ def test_every_segment_needs_all_pads_and_delivery_evidence(trial):
         change(changed)
         with pytest.raises(ValueError, match="readback"):
             check_controller(trace, changed)
+
+
+def test_delivery_with_two_readers_preserves_backlog_and_validates_counts(trial):
+    _, trace = trial
+    row = trace["frames"][1]
+    pad = row["controller"][0]["pads"]["2"]
+    pad.update(evdev_clients=2, drained_clients=1, unread_bytes=768)
+    check_controller(trace, row)
+    for bad in (-1, 0, 2, 3, True, 1.0):
+        pad["drained_clients"] = bad
+        with pytest.raises(ValueError, match="readback"):
+            check_controller(trace, row)
+    pad.update(drained_clients=0, delivered=False)
+    check_controller(trace, row)
+    pad.update(unread_bytes=0)
+    with pytest.raises(ValueError, match="readback"):
+        check_controller(trace, row)
 
 
 @pytest.mark.runtime

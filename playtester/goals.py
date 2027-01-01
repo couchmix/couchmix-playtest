@@ -73,8 +73,8 @@ def _isolated_pad(frame: dict, trace: dict) -> int | None:
 
 
 def _check_multiplayer(directory: Path, places, frames, update):
-    """One real 2P unit and, separately, a demonstration at the game's player limit."""
-    maximum = state.load(directory, "campaign", {})["game"]["players"]
+    """One real 2P unit and a demonstration at the game's local player limit."""
+    maximum = roster.local_limit(state.load(directory, "campaign", {})["game"]["players"])
     traces = {name: state.read_trace(directory, name) for name in {s for s, _ in places}}
     sizes = {name: len(roster.signature(trace)) for name, trace in traces.items()}
     isolated = {name: {} for name in traces}
@@ -124,7 +124,7 @@ def _block_finding(directory: Path, finding_id: str) -> dict:
     if entry["status"] == "dropped" or not entry.get("session"):
         raise ValueError("Link a current finding with live multiplayer evidence")
     trace = state.read_trace(directory, entry["session"])
-    allowed = {2, state.load(directory, "campaign", {})["game"]["players"]}
+    allowed = {2, roster.local_limit(state.load(directory, "campaign", {})["game"]["players"])}
     if len(roster.signature(trace)) not in allowed:
         raise ValueError("Link a finding from a 2P or maximum-player session")
     if entry.get("seen_in_play") and entry["frames"]:

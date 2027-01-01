@@ -30,7 +30,7 @@ from PIL import Image, ImageStat
 from . import roster
 from .film import Filmer
 from .game import FPS, HEIGHT, WIDTH, Game, Step
-from .proxy import CONSOLE, RUNTIME, Proxy
+from .proxy import CONSOLE, RUNTIME, Proxy, awaiting_read
 
 WEB_RUNTIME_CACHE = Path.home() / ".cache/couchmix/runtimes/web"
 SYSTEM_SITE = "/usr/lib/python3/dist-packages"
@@ -206,6 +206,16 @@ def _moving(keys: tuple[str, ...] | dict[int, tuple[str, ...]]) -> bool:
     )
 
 
+def _isolate_input(argv: list[str]):
+    """Keep the jail's private /dev but omit the console's physical controller clones."""
+    # Jail uses --dir on development hosts and --dev-bind on consoles. Binding
+    # event0 alone over the latter would leave the other real pads visible.
+    for i in range(argv.index("--remount-ro")):
+        if argv[i] == "--dev-bind" and argv[i + 2] == "/dev/input":
+            argv[i : i + 3] = ["--dir", "/dev/input"]
+            break
+
+
 class CouchmixRuntime:
     """Runs any Couchmix game in Couchmix's sandboxed Wayland + input stack."""
 
@@ -239,7 +249,6 @@ class CouchmixRuntime:
         self.children_fn = None
         self.wl_env: dict[str, str] = {}
         self.web_runtime: Path | None = None
-        self.pad_opened = False
         self.frozen = False
         self.ticks = 0
         self.idle_ticks = 0
@@ -250,6 +259,10 @@ class CouchmixRuntime:
         self.last_action: Step | None = None
         self.last_image: Image.Image | None = None
         self.frame_summary: dict | None = None
+
+    @property
+    def pad_opened(self):
+        return any(self.proxy.pads_opened.values())
 
     def _start_compositor(self):
         for tool in ("labwc", "grim", "wlr-randr", "bwrap"):
@@ -413,9 +426,10 @@ class CouchmixRuntime:
                 app_binds += ["--ro-bind", str(target), f"/app/{item.name}"]
         argv[idx : idx + 3] = app_binds
 
+        _isolate_input(argv)
         ro_idx = argv.index("--remount-ro")
         pad_dir = "/run/couchmix/pad"
-        ipc = self.work / "pads-ipc"
+        ipc = self.proxy.ipc
         pad_binds = ["--ro-bind", str(self.proxy.shim_path), f"{pad_dir}/libpad_shim.so"]
         for slot in range(self.proxy.pad_count):
             pad_binds += [
@@ -480,7 +494,6 @@ class CouchmixRuntime:
             )
         self.proxy.wait_for_client(timeout=3.0)
         self.proxy.check_axes()
-        self.pad_opened = any(self.proxy.pads_opened.values())
 
     def _wait_for_map(self, timeout: float):
         deadline = time.monotonic() + timeout
@@ -554,11 +567,11 @@ class CouchmixRuntime:
             time.sleep(min(0.05, remaining))
 
     def _wait_evdev_drain(self, deadline: float):
-        """Wait while an attached game still has unread boot/probe evdev events."""
+        """Wait for a reader on each connected pad to drain its boot events."""
         while time.monotonic() < deadline:
             self._ensure_alive()
             status = self.proxy.evdev_state()
-            if not any(s["clients"] and s["unread_bytes"] for s in status.values()):
+            if not awaiting_read(status):
                 return
             time.sleep(0.2)
 
@@ -644,8 +657,6 @@ class CouchmixRuntime:
             evidence = self.proxy.verify(state, frames)
             evidence["duration_ms"] = round((time.monotonic() - seg_start) * 1000, 1)
             readbacks.append(evidence)
-            if any(p["evdev_clients"] for p in evidence["pads"].values()):
-                self.pad_opened = True
             self.ticks += frames
             tick += frames
         if not held:

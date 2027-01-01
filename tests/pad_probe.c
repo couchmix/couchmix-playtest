@@ -17,7 +17,9 @@
 #define __lxstat __lxstat64
 #define __fxstat __fxstat64
 #define __fxstatat __fxstatat64
+#define __openat_2 __openat64_2
 #endif
+extern int __openat_2(int, const char *, int);
 extern int __xstat(int, const char *, struct stat *);
 extern int __lxstat(int, const char *, struct stat *);
 extern int __fxstat(int, int, struct stat *);
@@ -33,6 +35,46 @@ static void identity(int slot, int fd) {
     snprintf(expected, sizeof(expected), "couchmix/pad%d", slot);
     assert(fstat(fd, &st) == 0 && st.st_rdev == devices[slot] && S_ISCHR(st.st_mode));
     assert(ioctl(fd, EVIOCGPHYS(sizeof(phys)), phys) > 0 && !strcmp(phys, expected));
+}
+
+static void relative_discovery(int slot) {
+    char name[32];
+    snprintf(name, sizeof(name), "event%d", slot);
+    int dir = open("/dev/input", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    assert(dir >= 0);
+    struct stat st;
+    struct statx sx;
+    assert(faccessat(dir, name, R_OK, 0) == 0);
+    assert(fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0);
+    assert(S_ISCHR(st.st_mode) && st.st_rdev == devices[slot]);
+    assert(__fxstatat(0, dir, name, &st, 0) == 0 && st.st_rdev == devices[slot]);
+    assert(statx(dir, name, 0, STATX_BASIC_STATS, &sx) == 0);
+    assert(sx.stx_rdev_major == 13 && sx.stx_rdev_minor == minor(devices[slot]));
+    int fd = openat(dir, name, O_RDONLY | O_CLOEXEC);
+    assert(fd >= 0);
+    identity(slot, fd);
+    close(fd);
+    fd = __openat_2(dir, name, O_RDONLY);
+    assert(fd >= 0);
+    identity(slot, fd);
+    close(fd);
+    assert(fchdir(dir) == 0);
+    assert(stat(name, &st) == 0 && st.st_rdev == devices[slot]);
+    fd = open(name, O_RDONLY);
+    assert(fd >= 0);
+    identity(slot, fd);
+    close(fd);
+    assert(chdir("/") == 0);
+    close(dir);
+
+    /* A game asset called event0 must remain an ordinary file. */
+    dir = open("/other", O_RDONLY | O_DIRECTORY);
+    assert(dir >= 0);
+    assert(fstatat(dir, "event0", &st, 0) == 0 && S_ISREG(st.st_mode));
+    fd = openat(dir, "event0", O_RDONLY);
+    assert(fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode));
+    close(fd);
+    close(dir);
 }
 
 static void discover(int slot) {
@@ -91,7 +133,10 @@ int main(int argc, char **argv) {
     assert(argc == 3);
     int count = atoi(argv[1]), repeats = atoi(argv[2]);
     assert(count >= 1 && count <= 4);
+    assert(access("/dev/input/host-marker", F_OK) < 0);
+    if (count < 4) assert(access("/dev/input/event3", F_OK) < 0);
     for (int i = 0; i < count; ++i) discover(i);
+    for (int i = 0; i < count; ++i) relative_discovery(i);
     assert(access("/dev/input/event4", F_OK) < 0);
     if (!repeats) return 0; /* Discovery probe closes before a single report. */
     puts("READY");

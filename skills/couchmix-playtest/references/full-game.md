@@ -6,7 +6,9 @@ Start with `campaign init <game>` for Full or add selectors for Targeted. Read m
 
 ### Full
 
-Follow the game wherever it leads, including after the first ending. In a new Full campaign G01–G05 cover play, a complete unit, setback and recovery, starting choices and saved progress. G06 is the inventory check. The first added route item is G07. An expanded campaign retains its earlier IDs, so check `campaign goal <camp> list`.
+Follow the game wherever it leads, including after the first ending. In a new Full campaign G01–G05 cover play, a complete unit, setback and recovery, starting choices and saved progress. G06 is the inventory check. The first added route item is G07 for solo games. Multiplayer games reserve G07 for the multiplayer check, so their routes start at G08. An expanded campaign retains its earlier IDs, so check `campaign goal <camp> list`.
+
+In this example, the game supports multiplayer and the cave requires finishing 1-1 River. Substitute the ID returned for that prerequisite.
 
 ```bash
 ./playtest campaign route <camp> add main "1-1 River" "1-2 Falls" "1-3 Dam boss"

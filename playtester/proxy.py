@@ -27,6 +27,11 @@ SHIM_BIN = RUNTIME / "libpad_shim.so"
 SHIM_HASH = RUNTIME / "libpad_shim.sha256"
 
 
+def awaiting_read(pads: dict) -> bool:
+    """One reader per pad suffices even if an engine also keeps a probe open."""
+    return any(p["broadcast_clients"] and not p["drained_clients"] for p in pads.values())
+
+
 def ensure_pad_shim() -> Path:
     """Compile the zero-dependency evdev preload shim on demand."""
     digest = hashlib.sha256(SHIM_SRC.read_bytes()).hexdigest()
@@ -215,7 +220,7 @@ class Proxy:
         for key, slot in observed.items():
             self.pads_opened[key] = slot["total_opens"] > 0
             self.stalled_drops[key] = slot["stalled_drops"]
-            self.pads_live[key] = slot["broadcast_clients"] > 0 and slot["unread_bytes"] == 0
+            self.pads_live[key] = slot["drained_clients"] > 0
         return observed
 
     def wait_for_client(self, timeout: float = 2.0) -> bool:
@@ -247,10 +252,7 @@ class Proxy:
                 state.matches(observed[str(pad)]["buttons"], observed[str(pad)]["axes"])
                 for pad, state in states.items()
             )
-            if matched and (
-                not any(slot["unread_bytes"] for slot in observed.values())
-                or time.monotonic() >= drain_deadline
-            ):
+            if matched and (not awaiting_read(observed) or time.monotonic() >= drain_deadline):
                 break
             if time.monotonic() >= deadline:
                 break
@@ -262,6 +264,7 @@ class Proxy:
             reports[key] = {
                 **state.check(slot, None, frames, pad=pad),
                 "evdev_clients": slot["broadcast_clients"],
+                "drained_clients": slot["drained_clients"],
                 "unread_bytes": slot["unread_bytes"],
                 "delivered": self.pads_live[key],
                 "stalled_drops": slot["stalled_drops"],
