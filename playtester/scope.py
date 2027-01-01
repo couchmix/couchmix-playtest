@@ -79,11 +79,23 @@ def _inventory(rows):
     return next((g for g in rows if g.get("key") == "inventory"), None)
 
 
+def is_target(goal):
+    """Expanding a campaign keeps its original requests alongside the route."""
+    return bool(goal.get("kind") or goal.get("requested"))
+
+
+def lead_claims(notebook):
+    return [
+        {key: lead.get(key, "") for key in ("id", "text", "status", "note")}
+        for lead in notebook.get("leads", [])
+    ]
+
+
 def invalidate(rows):
     """A discovery or a changed claim reopens the inventory, even after review."""
     item = _inventory(rows)
     if item:
-        for key in ("reason", "closed", "evidence", "targets"):
+        for key in ("reason", "closed", "evidence", "targets", "target_fingerprints", "leads"):
             item.pop(key, None)
         item["status"] = "open"
 
@@ -164,7 +176,7 @@ def defer(directory: Path, goal_id: str, note: str) -> dict:
     state.need_current(directory)
     rows = state.load(directory, "goals", [])
     item = state.pick(rows, goal_id, "goal")
-    if item["status"] not in ("open", "blocked") or not (item.get("kind") or item.get("requested")):
+    if item["status"] not in ("open", "blocked") or not is_target(item):
         raise ValueError("Defer an open or blocked route or requested target")
     item["defer"] = state.required(note, "where to retry and what to change")
     item["turn"] = 1 + max((r.get("turn", 0) for r in rows), default=0)
@@ -178,7 +190,7 @@ def pending(rows):
     ready = [
         g
         for g in rows
-        if (g.get("kind") or g.get("requested"))
+        if is_target(g)
         and g["status"] in ("open", "blocked")
         and (not g.get("after") or g["after"] in cleared)
     ]
@@ -203,13 +215,26 @@ def _check_name(item, challenge):
         return
     wanted = item["text"].casefold().removeprefix(noun + " ")
     actual = challenge.casefold()
-    # Never infer an ordinal from a compound game ID such as 2-1.
-    number = re.match(rf"^(?:{noun} )?(\d+)(?:$|\s)", actual)
+    # A bare number or explicit label is checkable. The first word of a title
+    # ("24 Hours to Live") or part of a compound ID ("2-1") isn't an ordinal.
+    number = re.match(rf"^{noun} #?(\d+)(?:$|\s|:\s)", actual)
+    if not number:
+        number = re.match(r"^(\d+)(?:$|:\s)", actual)
     if number and wanted.isdecimal() and int(number[1]) != int(wanted):
         raise ValueError(f"{challenge} doesn't match {item['text']}")
-    letter = re.match(rf"^{noun} ([a-z])(?:$|\s)", actual)
+    letter = re.match(rf"^{noun} ([a-z])(?:$|\s|:\s)", actual)
     if letter and re.fullmatch("[a-z]", wanted) and letter[1] != wanted:
         raise ValueError(f"{challenge} doesn't match {item['text']}")
+
+
+def _play_frame(frame, *, include_result=False):
+    """Stage tags are optional and game-specific. Probes also record live, untagged moves."""
+    stage = (frame.get("stage_before") or "").strip().casefold()
+    return (
+        frame.get("source") == "live"
+        and stage not in ("menu", "transition", "loading")
+        and (include_result or stage != "result")
+    )
 
 
 def check_evidence(directory, rows, item, places, frames, challenge, update):
@@ -228,14 +253,14 @@ def check_evidence(directory, rows, item, places, frames, challenge, update):
         "blocked",
     ):
         raise ValueError(f"Resolve {item['after']} first")
-    if (
-        item.get("kind") != "system"
-        and item.get("requested") != "focus"
-        and not any(
-            f.get("stage_before") in ("play", "combat", "dialogue", "result") for f in frames
-        )
-    ):
-        raise ValueError("Cite actual play, tagged --stage play, combat, dialogue or result")
+    menus_count = item.get("kind") == "system" or item.get("requested") == "focus"
+    fresh = {
+        location
+        for location, frame in zip(update["evidence"], frames, strict=True)
+        if menus_count or _play_frame(frame, include_result=True)
+    }
+    if not fresh:
+        raise ValueError("Cite actual play, e.g. --stage play, combat, dialogue or result")
     if item.get("requested"):
         state.required(update["reason"], "a --reason describing what happened at this target")
     if item.get("kind") == "main" or item.get("requested") in ("level", "mission"):
@@ -251,13 +276,8 @@ def check_evidence(directory, rows, item, places, frames, challenge, update):
         attempt = matches[0]
         trace = state.read_trace(directory, attempt["session"])
         moves = trace["frames"][attempt["start"] + 1 : attempt["end"] + 1]
-        if not any(
-            r.get("source") == "live" and r.get("stage_before") in ("play", "combat", "dialogue")
-            for r in moves
-        ):
-            raise ValueError(
-                "Record live gameplay in the attempt, including --stage play, combat or dialogue"
-            )
+        if not any(_play_frame(r) for r in moves):
+            raise ValueError("Record live gameplay in the attempt, e.g. --stage play or combat")
         if challenge and challenge.casefold() != attempt["challenge"].casefold():
             raise ValueError("The challenge must match the recorded attempt")
         challenge = attempt["challenge"]
@@ -267,28 +287,42 @@ def check_evidence(directory, rows, item, places, frames, challenge, update):
     if challenge:
         _check_name(item, challenge)
         update["challenge"] = challenge
+    # Several goals may share a map or other context, but each new goal needs
+    # at least one qualifying moment not already cited for any of its peers.
+    group = "kind" if item.get("kind") else "requested"
+    peers = []
     for other in rows:
-        if other is item or other["status"] != "reached":
+        if other is item or other["status"] != "reached" or other.get(group) != item[group]:
             continue
-        if (item.get("requested") and item["requested"] == other.get("requested")) or (
-            item.get("kind") == "main" and other.get("kind") == "main"
-        ):
-            if challenge and challenge.casefold() == other.get("challenge", "").casefold():
-                raise ValueError(f"{other['id']} already counts {challenge}. Play a different one")
-            if set(update["evidence"]).issubset(other.get("evidence", [])):
-                raise ValueError(f"Cite a different moment than {other['id']}")
+        if challenge and challenge.casefold() == other.get("challenge", "").casefold():
+            message = f"{other['id']} already counts {challenge}."
+            if item.get("requested") and not item.get("counted"):
+                raise ValueError(f"{message} It doesn't match {item['text']}")
+            raise ValueError(f"{message} Play a different one")
+        if fresh.intersection(other.get("evidence", [])):
+            peers.append(other["id"])
+            fresh.difference_update(other["evidence"])
+    if not fresh:
+        raise ValueError(f"Cite a different moment than {', '.join(peers)}")
 
 
 @state.transaction
 def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]) -> dict:
     """The final cross-check is itself reviewed. New discoveries invalidate it."""
-    from . import story
+    from . import story, verdicts
 
     rows = _full(directory)
     if story.missing(directory):
         raise ValueError("Read the extracted script before the final inventory check")
-    if any(g.get("kind") and g["status"] in ("open", "blocked") for g in rows):
-        raise ValueError("Finish all known route targets before the inventory check")
+    targets = [g for g in rows if is_target(g)]
+    if any(g["status"] in ("open", "blocked") for g in targets):
+        raise ValueError("Finish all known route targets and requests before the inventory check")
+    leads = lead_claims(state.load(directory, "notebook", {}))
+    for lead in leads:
+        if lead["status"] == "open":
+            raise ValueError(f"Resolve open lead {lead['id']} before the inventory check")
+        if lead["status"] == "wontfix":
+            state.required(lead["note"], f"a reason for dismissing {lead['id']} with --lead-note")
     have = {g["kind"] for g in rows if g.get("kind") and g["status"] == "reached"}
     if not {"main", "ending"} <= have:
         raise ValueError(
@@ -309,14 +343,17 @@ def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]
     for session, frame in places:
         state.live_frame(directory, session, frame)
     item = _inventory(rows)
-    targets = [
-        f"{g['id']} {g['kind']} · {g['text']} ({g['status']})" for g in rows if g.get("kind")
-    ]
     item.update(
         status="reached",
         reason=reason,
         evidence=[f"{s}:{f}" for s, f in places],
-        targets=targets,
+        targets=[
+            f"{g['id']} {g.get('kind') or 'requested'} · {g['text']} ({g['status']})"
+            for g in targets
+        ],
+        # The list can look identical even after a reviewer refuted a win and it was replayed.
+        target_fingerprints={g["id"]: verdicts.fingerprint(g) for g in targets},
+        leads=leads,
         closed=state.now(),
     )
     state.save(directory, "goals", rows)

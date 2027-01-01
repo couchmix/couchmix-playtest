@@ -12,13 +12,13 @@ COMMANDS = {
 AT = "Where it shows, as session:frame (repeatable)"
 
 
-def _pairs(items) -> dict[str, str]:
+def _pairs(items, *, kinds=False) -> dict[str, str]:
     out = {}
     for item in items or ():
         name, sep, value = item.partition("=")
         if not sep or not name.strip() or not value.strip():
             raise ValueError(f"Use name=value, got {item!r}")
-        out[name] = value
+        out[name.strip().casefold() if kinds else name.strip()] = value.strip()
     return out
 
 
@@ -175,7 +175,7 @@ def run(args) -> dict:
             return scope.add(camp, args.kind, args.names, after=args.after)
         if action == "defer":
             return scope.defer(camp, args.goal, args.note)
-        return scope.audit(camp, at=args.at, reason=args.reason, absent=_pairs(args.absent))
+        return scope.audit(camp, at=args.at, reason=args.reason, absent=_pairs(args.absent, kinds=True))
     if command == "gate":
         return briefing.gate(camp)
     if command == "end-early":

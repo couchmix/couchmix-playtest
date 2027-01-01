@@ -147,7 +147,7 @@ def gather(directory: Path, coverage: dict) -> dict:
     targeted = campaign.get("scope") == "targets"
     route = coverage["route"] if campaign.get("scope") == "full" else None
     left = (stopped or {}).get("missing", [])
-    if (route or targeted) and (stopped or campaign["phase"] == "done"):
+    if campaign["phase"] == "done" or (stopped and (route or targeted)):
         # Discoveries and later reviews can reopen a previously closed route.
         left = briefing.gate(directory)["missing"]
     if stopped:

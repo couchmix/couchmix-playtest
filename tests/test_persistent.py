@@ -530,6 +530,10 @@ def test_a_whole_campaign_can_finish(camp, expand):
     update_notebook(camp, phase="done")
     assert render_campaign(camp)["headline"] == "Finished. Claims checked by Neon."
     if not expand:
+        submit(camp, "G02", "refuted")
+        assert not briefing.gate(camp)["done"]
+        assert briefing.next_step(camp)["phase"] != "done"
+        assert "Finished." not in render_campaign(camp)["headline"]
         return
 
     # Promote the same finished chapter. A previous reading waiver does not carry over.
@@ -606,6 +610,16 @@ def test_every_new_command_is_reachable_over_mcp(camp):
     # Bad words come back as an error. The server has to survive them.
     assert call("goal", str(camp), "close", "G07", "maybe")[0]
     assert call("--help")[0]
+
+
+def test_level_title_with_a_comma_and_trailing_game(tmp_path, game, capsys):
+    assert cli.main([
+        "campaign", "init", "--levels", "1-2 See You Later, Excavator", "4, 5", str(game),
+        "--out", str(tmp_path / "named")
+    ]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["targets"] == ["Level 1-2 See You Later, Excavator", "Level 4", "Level 5"]
+    assert cli.campaign_cli._pairs([" Side = No detours "], kinds=True) == {"side": "No detours"}
 
 
 def test_targeted_mixed_selection_through_cli(tmp_path, game, capsys):

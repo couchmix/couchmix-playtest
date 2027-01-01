@@ -30,7 +30,9 @@ def fingerprint(item: dict) -> str:
     keys = _FINDING if item["id"].startswith("F") else _GOAL
     if item["id"].startswith("G"):
         # Leave fingerprints of pre-scope goals unchanged.
-        keys += tuple(k for k in ("kind", "after", "requested", "counted", "challenge", "targets") if k in item)
+        scoped = ("kind", "after", "requested", "counted", "challenge")
+        scoped += ("targets", "target_fingerprints", "leads")
+        keys += tuple(k for k in scoped if k in item)
     data = json.dumps({k: item.get(k) for k in keys}, sort_keys=True)
     return hashlib.sha256(data.encode()).hexdigest()
 
@@ -136,8 +138,8 @@ def packet(directory: Path) -> dict:
             lines += [
                 ("For the inventory, compare the entire list with the maps, mode and unlock "
                 "screens, endings and available script. Refute omitted paths, unplayed options "
-                "or unsupported exclusions. Confirm that the ending really ends the game or "
-                "the defined endless run."), "",
+                "or unsupported exclusions, including dismissed leads. Confirm that the ending "
+                "really ends the game or the defined endless run."), "",
             ]
     earlier = state.load(directory, "reviews", [])
     for item in items:
@@ -162,6 +164,9 @@ def _describe(directory: Path, base: Path, item: dict, earlier: list[dict]) -> l
             lines.append(f"- Played: {item['challenge']}")
         if item.get("targets"):
             lines += [f"- {target}" for target in item["targets"]]
+        for lead in item.get("leads", []):
+            note = f" — {lead['note']}" if lead["note"] else ""
+            lines.append(f"- {lead['id']} {lead['text']} ({lead['status']}){note}")
         if item.get("reason"):
             lines.append(f"- Reason given: {item['reason']}")
         lines += [f"- Shown in {frame(p)}" for p in item.get("evidence", [])]
@@ -258,7 +263,7 @@ def submit(
             item["status"] = "hypothesis"
         elif verdict == "refuted":
             row["claim"] = {k: item.get(k) for k in _GOAL}
-            if item.get("kind") or item.get("key") == "inventory":
+            if scope.is_target(item) or item.get("key") == "inventory":
                 scope.invalidate(rows)
             for key in ("evidence", "reason", "closed", "attempts", "challenge"):
                 item.pop(key, None)

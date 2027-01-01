@@ -63,9 +63,16 @@ def save(directory: Path, name: str, data):
     write_json(directory / f"{name}.json", data)
     if name != "campaign":
         campaign = load(directory, "campaign", {})
-        if (name == "goals" and campaign.get("scope") in ("full", "targets")
-                and campaign.get("phase") == "done"
-                and any(g["status"] in ("open", "blocked") for g in data)):
+        if (
+            name == "goals"
+            and campaign.get("format", 1) >= FORMAT
+            and campaign.get("phase") == "done"
+            and any(
+                g["status"] == "open"
+                or (g["status"] == "blocked" and campaign.get("scope") in ("full", "targets"))
+                for g in data
+            )
+        ):
             campaign["phase"] = "critique" if (directory / "script.json").exists() else "deep-explore"
         campaign["updated"] = now()
         write_json(directory / "campaign.json", campaign)

@@ -170,6 +170,8 @@ def update_notebook(
     """Update persistent campaign working memory across agent turns."""
     directory = directory.resolve()
     campaign, notebook, _ = load_campaign(directory)
+    full = campaign.get("scope") == "full"
+    previous_leads = scopes.lead_claims(notebook) if full and (add_leads or close_lead) else None
     if phase is not None:
         if phase not in PHASES:
             raise ValueError(f"Invalid phase {phase!r}. Choose from: {', '.join(PHASES)}")
@@ -202,13 +204,27 @@ def update_notebook(
         matched = next((x for x in notebook["leads"] if x["id"].upper() == lid.upper()), None)
         if not matched:
             raise ValueError(f"Unknown lead {lid!r}")
+        if full and status == "wontfix":
+            resolution = state.required(
+                resolution, f"a reason for dismissing {lid} with --lead-note"
+            )
+        if full and matched["status"] != status:
+            matched["note"] = ""
         matched["status"] = status
         if resolution:
             matched["note"] = resolution.strip()
     if note:
         notebook["notes"].append({"at": _now(), "text": note.strip()})
+    changed = previous_leads is not None and previous_leads != scopes.lead_claims(notebook)
+    if changed and phase == "done":
+        raise ValueError("Check the inventory again after changing leads before marking it done")
     campaign["updated"] = _now()
     write_json(directory / "campaign.json", campaign)
+    if changed:
+        rows = state.load(directory, "goals", [])
+        scopes.invalidate(rows)
+        state.save(directory, "goals", rows)
+        campaign = state.load(directory, "campaign", {})
     write_json(directory / "notebook.json", notebook)
     return {
         "ok": True,

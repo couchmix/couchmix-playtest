@@ -94,7 +94,7 @@ def close(
     places = state.places(directory, at)
     frames = [state.live_frame(directory, session, frame) for session, frame in places]
     update = {"status": status, "reason": " ".join(reason.split()), "closed": state.now()}
-    if goal.get("kind") or goal.get("key") == "inventory":
+    if scope.is_target(goal) or goal.get("key") == "inventory":
         scope.invalidate(rows)
     if status == "open":
         for name in ("evidence", "reason", "closed", "attempts", "challenge", "defer", "turn"):
@@ -128,7 +128,7 @@ def close(
             raise ValueError("Try at least two different approaches before giving up")
         update["attempts"] = [a["id"] for a in tries]
     update["evidence"] = [f"{s}:{f}" for s, f in places]
-    if goal.get("requested") or goal.get("kind"):
+    if scope.is_target(goal):
         scope.check_evidence(directory, rows, goal, places, frames, " ".join(challenge.split()), update)
     for field in ("attempts", "challenge", "defer", "turn"):
         goal.pop(field, None)

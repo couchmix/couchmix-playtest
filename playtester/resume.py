@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 from itertools import count
 from pathlib import Path
 
@@ -31,11 +32,15 @@ def has_save(directory: Path, name: str) -> bool:
 
 
 def _on_line(root: Path, traces: dict, name: str, checkpoint: str | None) -> bool:
-    """Walk save parents, never replay branches. A pinned save can itself be a branch."""
+    """Follow save parents to the checkpoint, or to the start of an unpinned save line."""
     seen = set()
     while name != checkpoint:
-        if name in seen or name not in traces or traces[name].get("branched_from"):
+        if name in seen or name not in traces:
             return False
+        if traces[name].get("branched_from"):
+            # A replay is a detour. Explicitly loading its save starts a new line, but
+            # cannot connect that line to a checkpoint before the replay.
+            return checkpoint is None and bool(seen)
         seen.add(name)
         parent = traces[name].get("save_from")
         if not parent or not Path(parent).is_relative_to(root):
@@ -137,59 +142,77 @@ def plan(
     }
 
 
-def _continued(directory: Path, result: dict, choice: dict) -> dict:
-    """Clear the partial-report notice only after a successful return to play."""
+@state.transaction
+def _clear_stop(directory: Path, stopped: dict | None):
+    """A successful launch must not clear a newer stop recorded while it booted."""
     campaign = state.load(directory, "campaign", {})
-    if campaign.get("phase") == "stopped-early":
+    if campaign.get("phase") == "stopped-early" and campaign.get("stopped") == stopped:
         previous = campaign.pop("stopped", {}).get("previous")
         campaign["phase"] = (
             previous if previous in ("cold-start", "critique", "confirm") else "deep-explore"
         )
         campaign["updated"] = state.now()
         state.save(directory, "campaign", campaign)
-    return {**result, "resume": choice}
 
 
-@state.transaction
-def resume(directory: Path, *, save_from: str | None = None, fresh: bool = False) -> dict:
-    """Reattach without sending input, or reserve and launch one new session."""
-    state.need_current(directory)
-    game = state.load(directory, "campaign", {})["game"]
-    root = directory / "sessions"
-    if root.is_symlink():
-        raise ValueError("Expected sessions inside this campaign")
-    sessions = state.sessions(directory)
+def _running(root: Path, sessions: list[tuple[str, dict]], slug: str) -> dict:
     running = {}
     for name, trace in sessions:
         folder = root / name
         if (
             trace.get("state") == "running"
-            and trace.get("game", {}).get("slug") == game["slug"]
+            and trace.get("game", {}).get("slug") == slug
             and (folder / "live.json").is_file()
         ):
             status = live.status_session(folder)
             if status.get("running"):
-                if status.get("session") != str(folder) or status.get("game") != game["slug"]:
+                if status.get("session") != str(folder) or status.get("game") != slug:
                     raise ValueError(f"The running game doesn't match session {name}")
                 running[name] = status
-    choice = plan(directory, sessions, list(running), save_from=save_from, fresh=fresh)
-    name = choice["session"]
-    if choice["action"] == "attach":
-        return _continued(directory, running[name], choice)
-    if choice["action"] == "choose":
-        raise ValueError(choice["reason"])
+    return running
+
+
+def _reserve(root: Path) -> Path:
     for index in count(1):
         destination = root / f"session-{index:02}"
         try:
             destination.mkdir(parents=True)
         except FileExistsError:
             continue
-        break
-    result = live.start_session(
-        game.get("archive") or game["repo"],
-        destination,
-        slug=game["slug"],
-        build_dir=None if game.get("archive") else Path(game["app_root"]),
-        save_from=root / name if name else None,
-    )
-    return _continued(directory, result, choice)
+        return destination
+
+
+def resume(directory: Path, *, save_from: str | None = None, fresh: bool = False) -> dict:
+    """Reattach without sending input, or reserve and launch one new session."""
+    with state.locked(directory) as folder:
+        state.need_current(folder)
+    # Another resume must see the daemon after startup. Notebook and report updates
+    # can proceed while the game boots. Never wait for this lock under state.locked.
+    with (folder / ".resume.lock").open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        with state.locked(folder):
+            campaign = state.load(folder, "campaign", {})
+            game = campaign["game"]
+            root = folder / "sessions"
+            if root.is_symlink():
+                raise ValueError("Expected sessions inside this campaign")
+            sessions = state.sessions(folder)
+            running = _running(root, sessions, game["slug"])
+            choice = plan(folder, sessions, list(running), save_from=save_from, fresh=fresh)
+            if choice["action"] == "choose":
+                raise ValueError(choice["reason"])
+            name = choice["session"]
+
+        if choice["action"] == "attach":
+            result = running[name]
+        else:
+            result = live.start_session(
+                game.get("archive") or game["repo"],
+                _reserve(root),
+                slug=game["slug"],
+                build_dir=None if game.get("archive") else Path(game["app_root"]),
+                save_from=root / name if name else None,
+            )
+        if campaign.get("phase") == "stopped-early":
+            _clear_stop(folder, campaign.get("stopped"))
+        return {**result, "resume": choice}

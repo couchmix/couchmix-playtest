@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import re
 import signal
 import sys
 from datetime import datetime
@@ -274,11 +275,14 @@ def parser():
     camp_subs = camp_p.add_subparsers(dest="camp_cmd", required=True)
 
     ci = camp_subs.add_parser("init", help="Initialize a new campaign workspace for any Couchmix game")
-    ci.add_argument("target", help="Couchmix game directory, .tar.gz archive, or slug")
+    ci.add_argument("target", nargs="?", help="Couchmix game directory, .tar.gz archive, or slug")
     ci.add_argument("--out", type=Path, help="Campaign directory (default: runs/campaigns/<slug>-<ts>)")
     ci.add_argument("--goal", help="Optional focus/goal for the campaign")
     ci.add_argument("--scope", choices=scope.SCOPES, help="Default chapter, or targets when selectors are supplied")
-    ci.add_argument("--level", "--levels", dest="levels", nargs="+", action="extend", help="Level IDs, e.g. 1 4 5 or 1,4,5")
+    ci.add_argument(
+        "--level", "--levels", dest="levels", nargs="+", action="extend",
+        help="Quoted names or IDs, e.g. 1 4 5 or 1,4,5. Put the game first for named lists.",
+    )
     ci.add_argument("--room", dest="rooms", action="append", help="Room name or number (repeatable)")
     ci.add_argument("--mission", dest="missions", action="append", help="Mission name or number (repeatable)")
     ci.add_argument("--focus", action="append", help="Any specific test, e.g. 'Buy and equip a shield' (repeatable)")
@@ -721,6 +725,17 @@ def run_campaign_cmd(args):
     if cmd in campaign_cli.COMMANDS:
         print(json.dumps(campaign_cli.run(args), indent=2, ensure_ascii=False))
     elif cmd == "init":
+        # A trailing positional game immediately after --levels is consumed by nargs="+".
+        if args.target is None:
+            if len(args.levels or []) < 2:
+                raise ValueError("Specify a game with campaign init <game> [--levels ...]")
+            args.target = args.levels.pop()
+        levels = []
+        for name in args.levels or []:
+            if re.fullmatch(r"\d+(?:[-.]\d+)*(?:\s*,\s*\d+(?:[-.]\d+)*)+", name.strip()):
+                levels.extend(part.strip() for part in name.split(","))
+            else:
+                levels.append(name)
         target = args.repo if getattr(args, "repo", None) else args.target
         build_now = args.build
         if args.out:
@@ -736,7 +751,7 @@ def run_campaign_cmd(args):
             out_dir,
             goal=args.goal,
             scope=args.scope,
-            levels=[part for name in args.levels or [] for part in name.split(",")],
+            levels=levels,
             rooms=args.rooms,
             missions=args.missions,
             focus=args.focus,

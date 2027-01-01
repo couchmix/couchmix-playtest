@@ -67,6 +67,12 @@ def test_full_and_targeted_reports_recheck_the_gate(tmp_path, kind, phase):
         assert "Finished." not in text
 
 
+def test_chapter_report_rechecks_stale_finished_metadata(tmp_path):
+    reopened = {"id": "G01", "text": "Check evidence", "key": "play", "status": "open"}
+    for text in _reports(tmp_path, "chapter", [reopened], "done"):
+        assert "G01 is open" in text and "Finished." not in text
+
+
 def test_targeted_reports_show_requested_content_and_only_assessed_surfaces(tmp_path):
     goals = [
         {"id": "G01", "text": "Real play", "key": "play", "status": "reached"},

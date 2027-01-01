@@ -34,11 +34,11 @@ def gate(directory: Path, *, running=None) -> dict:
     }
     if mode == "full":
         parts["inventory"] = []
-        if not scope.summary(state.load(directory, "goals", []))["audited"]:
-            parts["inventory"].append("Check for missed content and submit campaign route audit")
         for lead in state.load(directory, "notebook", {}).get("leads", []):
             if lead["status"] == "open":
                 parts["inventory"].append(f"Resolve {lead['id']}: {lead['text']}")
+        if not scope.summary(state.load(directory, "goals", []))["audited"]:
+            parts["inventory"].append("Check for missed content and submit campaign route audit")
     if running is None:
         running = _running(directory, state.sessions(directory))
     if running:
