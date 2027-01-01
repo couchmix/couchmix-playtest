@@ -990,6 +990,9 @@ def strip_session(
     inputs = " ".join(r["input"] or "" for r in rows[start + 1 : end + 1])
     title = f"{directory.name} #{start:03}-#{end:03} {inputs}"
     film_strip(directory, rows[start]["ticks"], rows[end]["ticks"], out, count=count, title=title)
+    camp = next((p for p in directory.parents if (p / "campaign.json").is_file()), None)
+    if camp and not out.resolve().is_relative_to(camp):
+        return {"ok": True, "strip": str(out.resolve()), "from": start, "to": end}
     # Campaigns check that motion was judged from real film, whatever the file is called.
     log = directory / "strips.json"
     made = json.loads(log.read_text()) if log.is_file() else {}

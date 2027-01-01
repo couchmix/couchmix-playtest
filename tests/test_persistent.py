@@ -226,6 +226,7 @@ def test_reviewer_sets_severity_and_edits_need_a_new_review(camp):
     assert made["items"] == ["F01", "G01"]
     text = (camp / "reviews/packet-01.md").read_text()
     assert "Hat floats" in text and "../sessions/a/screens/003.jpg" in text
+    assert text.count("../sessions/a/screens/003.jpg") == 1
     assert "called this major" not in text and "author_severity" not in text
 
     own = submit(camp, "F01", "upheld", "self", severity="major")
@@ -457,6 +458,8 @@ def test_a_whole_campaign_can_finish(camp):
         extra = goals.add(camp, text)["goal"]["id"]
         goals.close(camp, extra, "reached", at=["a:17"])
     update_notebook(camp, phase="critique")
+    strip_session(a, 0, 3, out_path=camp.parent / "reviewer.png")
+    assert not (a / "strips.json").exists()  # A reviewer looking elsewhere leaves no trace.
     strip_session(a, 0, 3, out_path=camp / "evidence/drift.png")
     for surface in craft.SURFACES:
         craft.look(camp, surface, "Looked closely", at=["a:3"], images=["evidence/drift.png"])

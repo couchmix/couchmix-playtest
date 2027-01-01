@@ -110,7 +110,8 @@ def packet(directory: Path) -> dict:
         '  [--severity minor] --checked "what you opened or replayed" --reason "why"',
         "```",
         "",
-        ("To see more, use `./playtest live strip`, `live crop` and `live sheet` on a session. "
+        ("To see more, use `./playtest live strip`, `live crop` and `live sheet` on a session, "
+        "with `--out` outside this campaign so nothing in it changes. "
         "To try something, start a session outside this campaign with `live start ... --out DIR`."),
         "",
         "## What was played",
@@ -149,9 +150,14 @@ def _describe(directory: Path, base: Path, item: dict, earlier: list[dict]) -> l
         lines += [f"**{item['title']}** ({item['category']})", "", item["summary"], ""]
         seen = "Seen in play." if item.get("seen_in_play") else "Found in the game's text or code, not seen in play."
         lines.append(f"- {seen}")
+        listed = set()
         if item.get("session"):
             lines += [f"- {frame(item['session'] + ':' + str(n))}" for n in item["frames"]]
-        lines += [f"- [{Path(f).name}]({_link(directory / f, base)})" for f in item["evidence_files"]]
+            shown = state.read_trace(directory, item["session"])["frames"]
+            folder = state.session_dir(directory, item["session"]).resolve()
+            listed = {folder / shown[n]["file"] for n in item["frames"]}
+        files = [f for f in item["evidence_files"] if (directory / f).resolve() not in listed]
+        lines += [f"- [{Path(f).name}]({_link(directory / f, base)})" for f in files]
         if item["repro_inputs"]:
             lines.append(f"- Inputs: `{' → '.join(item['repro_inputs'])}`")
         if item["source_ref"]:
