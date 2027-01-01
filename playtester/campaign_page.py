@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import re
+import shlex
 from html import escape
 from pathlib import Path
 from urllib.parse import quote
@@ -13,8 +13,8 @@ from . import (
     audio_metrics,
     briefing,
     craft,
-    film,
     moments,
+    reel_page,
     scope,
     snapshots,
     state,
@@ -34,42 +34,34 @@ STYLE = """
 .goal .not-applicable{color:var(--muted)}
 .goal,.banner{overflow-wrap:anywhere}
 .route summary{padding:8px 0}.route{margin:0;border-bottom:1px solid var(--line)}
-.moment{background:white;border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:0 0 16px}
-.moment video{width:100%;max-width:760px;display:block;border-radius:8px;background:#071115}
-.moment fieldset{border:0;padding:0;margin:12px 0 8px;display:flex;gap:8px;flex-wrap:wrap}
-.moment legend{font-weight:650;padding:0;margin-bottom:8px}
-.moment label{border:1px solid var(--line);border-radius:999px;padding:6px 14px;cursor:pointer}
-.moment label:has(input:checked){background:var(--green);color:white}
-.moment label:has(input:focus-visible){outline:2px solid var(--green);outline-offset:2px}
-.moment input[type=radio]{position:absolute;opacity:0}
-.moment textarea,.save input{width:100%;max-width:760px;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
-.save{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 28px}.save input{max-width:240px}
-.save button{font:inherit;font-weight:650;padding:9px 16px;border:0;border-radius:8px;background:var(--green);color:white;cursor:pointer}
 @media(max-width:640px){.goal{grid-template-columns:minmax(0,1fr);gap:2px}.goal .gallery{margin-top:6px}}
-"""
+""" + reel_page.STYLE
 
-SAVE = """<script>
-const facts=JSON.parse(document.getElementById('facts').textContent), out=document.getElementById('saved');
+SAVE = reel_page.script("""
+const out=document.getElementById('saved');
+function vote(card,verdict){
+ mark(card,verdict);
+ progress(cards.filter(c=>c.querySelector('.result,[aria-pressed=true]')).length,cards.length);
+ statusLine.textContent='Download your picks below.';
+ out.textContent='';
+}
 document.getElementById('save').onclick=()=>{
- const by=document.getElementById('by').value.trim(), answers=[];
- for(const card of document.querySelectorAll('.moment')){
-  const pick=card.querySelector('input:checked');
-  if(pick)answers.push({id:card.dataset.id,verdict:pick.value,comment:card.querySelector('textarea').value.trim()});
+ const by=voter.value.trim(), answers=[];
+ for(const card of cards){
+  const pick=card.querySelector('[aria-pressed=true]');
+  if(pick)answers.push({id:card.dataset.id,verdict:pick.value,comment:card.querySelector('.note').value.trim()});
  }
  if(!by||!answers.length){out.textContent=by?'Pick at least one answer first.':'Add your name first.';return}
  const link=document.createElement('a');
  link.href=URL.createObjectURL(new Blob([JSON.stringify({campaign:facts.campaign,by,answers},null,1)],{type:'application/json'}));
  link.download='answers.json';link.click();
- out.textContent='Saved '+answers.length+' to answers.json. Give that file to your agent, or run: '+facts.command;
+ setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+ statusLine.textContent='';
+ out.textContent='Saved '+answers.length+' to answers.json. Give the file to your agent, or run '+facts.command;
 };
-</script>"""
+""")
 
 CLOSED = {"reached": "Reached", "not-applicable": "Not applicable", "blocked": "Blocked", "open": "Not reached"}
-GUESS_BADGES = {
-    "delight": ("Delight candidate", "b-preserve"),
-    "tedium": ("Tedium / drag", "b-minor"),
-    "unsure": ("Unsure", "b-status"),
-}
 ROUTE_LABELS = {
     "main": "Main path",
     "side": "Side content",
@@ -301,9 +293,7 @@ def gather(directory: Path, coverage: dict) -> dict:
     groups = _target_groups(goals) if targeted and route else _goal_groups(route, goals)
     clips = state.load(directory, "moments", [])
     if coverage.get("audio_captured"):
-        for clip in clips:
-            if "has_audio" not in clip:
-                clip["has_audio"] = film.has_audio(directory / clip["clip"])
+        moments.inspect_audio(directory, clips)
     return {
         "campaign": campaign,
         "headline": headline,
@@ -595,10 +585,14 @@ def markdown(directory: Path, g: dict) -> str:
     if g["moments"]:
         lines += ["## For you to judge", "", "The agent can't tell you whether these are fun.", ""]
         for m in g["moments"]:
+            review = ""
+            if m["answers"]:
+                review = f" · Agent guessed {_md(m['guess'])}"
+                if m.get("why"):
+                    review += f" · {_md(m['why'])}"
             lines.append(
                 f"- [{_md(m['title'])}]({quote(m['clip'])}) ({m['seconds']:.0f}s) · "
-                f"Agent guess **{GUESS_BADGES[m['guess']][0]}** · "
-                f"{_md(m['question'])} _{_md(_opinions(m))}_"
+                f"{_md(m['question'])} _{_md(_opinions(m))}_{review}"
             )
         lines.append("")
     if g["balance"] or not g["targeted"]:
@@ -700,19 +694,29 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
     body.append("</section>")
     script = ""
     if show_clips:
-        body.append('<section id="judge"><h2>For you to judge</h2>')
+        body.append('<section id="judge" class="reel"><h2>For you to judge</h2>')
     if g["moments"]:
-        body.append("<p>The agent picked these but can't tell you whether they're fun.</p>")
-        body += [_moment(m) for m in g["moments"]]
+        body.append(
+            "<p>Pick a verdict for each clip you watch, then download your answers below. "
+            "Import the file and refresh the report to see how your picks compare.</p>"
+        )
+        clips = g["moments"]
+        body.append(reel_page.progress_bar(sum(bool(m["answers"]) for m in clips), len(clips)))
+        body.extend(_moment(m) for m in clips)
+        folder = shlex.quote(str(directory))
         facts = {
             "campaign": g["campaign"]["created"],
-            "command": f"./playtest campaign moment {directory} import answers.json",
+            "command": (
+                f"./playtest campaign moment {folder} import answers.json"
+                f" && ./playtest campaign report {folder}"
+            ),
         }
         body.append(
-            '<div class="save"><input id="by" placeholder="Your name" aria-label="Your name">'
+            f'<div class="save"><input id="by" maxlength="{moments.MAX_NAME}" '
+            'placeholder="Your name" aria-label="Your name">'
             '<button id="save" type="button">Save answers</button>'
             '<span id="saved" class="muted" role="status"></span></div>'
-            f'<script type="application/json" id="facts">{json.dumps(facts).replace("<", chr(92) + "u003c")}</script>'
+            + reel_page.facts(facts)
         )
         script = SAVE
     elif show_clips:
@@ -778,21 +782,12 @@ def _goal_picture(goal: dict, preview: tuple[str, bool] | None) -> str:
 
 
 def _moment(m: dict) -> str:
-    label, badge = GUESS_BADGES[m["guess"]]
-    key = escape(m["id"])
-    choices = "".join(
-        f'<label><input type="radio" name="{key}" value="{a}">{a.capitalize()}</label>'
-        for a in moments.ANSWERS
-    )
-    return (
-        f'<article class="moment" id="moment-{key}" data-id="{key}">'
-        f'<div class="badges">Agent guess <span class="badge {badge}">{label}</span></div>'
-        f'<h3>{escape(m["title"])}</h3>'
-        f'<video controls loop{"" if m.get("has_audio") else " muted"} playsinline preload="metadata" src="{quote(m["clip"])}"></video>'
-        f"<fieldset><legend>{escape(m['question'])}</legend>{choices}</fieldset>"
-        f'<textarea rows="2" placeholder="Anything to add?" aria-label="Comment on {escape(m["title"])}"></textarea>'
-        f'<p class="muted">{escape(_opinions(m))}</p>'
-        f"<details><summary>Why the agent picked it</summary><p>{escape(m['why'])}</p></details></article>"
-    )
-
-
+    review = f'<p class="muted">{escape(_opinions(m))}</p>'
+    if m["answers"]:
+        review += f'<p class="result">Agent guessed {escape(m["guess"])}</p>'
+        if m.get("why"):
+            review += (
+                '<details><summary>Why the agent picked it</summary>'
+                f'<p>{escape(m["why"])}</p></details>'
+            )
+    return reel_page.card(m, review=review)

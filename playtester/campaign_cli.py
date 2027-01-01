@@ -24,7 +24,7 @@ from . import (
 )
 
 COMMANDS = {
-    "snapshot", "branch", "reproduce", "impression", "stress", "watch",
+    "snapshot", "branch", "reproduce", "impression", "stress", "watch", "reel",
     "next", "resume", "expand", "checkpoint", "route", "gate", "end-early", "goal", "attempt", "look", "story", "review", "moment",
 }  # fmt: skip
 AT = "Where it shows, as session:frame (repeatable)"
@@ -287,6 +287,14 @@ def add_parsers(subs):
     target.add_argument("--of", help="Existing finding or moment ID for a duplicate")
     target.add_argument("--reason", help="Why the observation was dismissed")
 
+    p = subs.add_parser("reel", help="Serve a voting reel or export a highlight movie")
+    p.add_argument("campaign", type=Path)
+    p.add_argument("--port", type=int, default=0, help="Local port (default chooses a free port)")
+    p.add_argument("--host", default="127.0.0.1", help="Specific local IPv4 address")
+    p.add_argument("--lan", action="store_true", help="Permit a non-loopback --host on a trusted LAN")
+    p.add_argument("--by", default="", help="Set a single viewer's name")
+    p.add_argument("--export-mp4", type=Path, help="Write a stitched movie and exit without serving")
+
     p = subs.add_parser("review", help="Have a second agent check the claims")
     p.add_argument("campaign", type=Path)
     acts = p.add_subparsers(dest="action", required=True)
@@ -333,6 +341,14 @@ def snapshot(camp, name=None, session=None, note=None):
 def run(args) -> dict:
     camp, command = args.campaign.resolve(), args.camp_cmd
     action = getattr(args, "action", None)
+    if command == "reel":
+        if args.export_mp4 is not None:
+            from . import reel_export
+
+            return reel_export.export(camp, args.export_mp4)
+        from . import reel
+
+        return reel.serve(camp, host=args.host, port=args.port, lan=args.lan, by=args.by)
     if command == "next":
         return briefing.next_step(camp)
     if command == "resume":

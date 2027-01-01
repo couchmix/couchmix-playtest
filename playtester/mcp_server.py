@@ -398,6 +398,7 @@ TOOLS = [
         "description": (
             "Run next, gate, resume, checkpoint, expand, route, end-early, goal, attempt, look, "
             "story, review, moment, watch, stress or impression with campaign CLI arguments. "
+            "Use reel CAMPAIGN --export-mp4 PATH for a movie. Start a voting server in the CLI. "
             "Use stress CAMPAIGN add lazy|shortcut|progression with --what and --result and "
             "attempt IDs or play spans. Use stress CAMPAIGN list for gaps. Use route CAMPAIGN add "
             "--within G02 for discoveries. Before acting, use impression CAMPAIGN expect "
@@ -628,7 +629,10 @@ def dispatch_tool(name: str, args: dict) -> dict:
             out_path=Path(args["out_path"]) if args.get("out_path") else None,
         )
     if name == "campaign_command":
-        return campaign_cli.run(_campaign_arguments(args["args"]))
+        options = _campaign_arguments(args["args"])
+        if options.camp_cmd == "reel" and options.export_mp4 is None:
+            raise ValueError("Start the interactive reel from the CLI or use --export-mp4 here")
+        return campaign_cli.run(options)
     if name == "live_stop":
         return stop_session(Path(args["session"]))
     if name == "live_sheet":

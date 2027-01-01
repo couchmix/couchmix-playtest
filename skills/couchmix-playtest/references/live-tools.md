@@ -175,6 +175,19 @@ If audio was captured but nobody listened, give only the deferral flag and an ho
 
 Never use `--absent` for audio. If no finished session captured sound, skip the audio entry.
 
+## Voting on moments
+
+Use the CLI to give a person a private reel of a single campaign's moments. Open the printed URL on the same machine. Optionally include `--by "Name"` to set a single viewer. Each vote saves immediately and updates both reports. The same person can revise an answer. A `fun` vote puts that clip in **What to Protect**.
+
+```bash
+./playtest campaign reel <camp>
+./playtest campaign reel <camp> --export-mp4 <camp>/highlights.mp4
+```
+
+The link grants access to the clips and voting until you stop the command with Ctrl+C. Keep it private. Only when asked to serve another device on a trusted local network, add `--lan --host <local-ipv4>` with the host machine's LAN address. The connection uses plain HTTP.
+
+The MP4 option exports the questions and clips without starting a server. It also works through `campaign_command`. For offline voting, open `index.html`, save `answers.json`, run `campaign moment <camp> import answers.json` and render `campaign report <camp>` again. The updated page reveals the agent's guesses on answered clips.
+
 ## Independent film watch
 
 After blind play, choose a different model or a fresh agent with **native video and audio**. Calibrate a new viewer or sampling setting first.

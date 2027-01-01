@@ -192,4 +192,4 @@ Stop live sessions with `live stop <session>`. Recheck any reopened goals and re
 ./playtest campaign report <camp>
 ```
 
-Lead with the scope, what you actually tested, and any limits or remaining gaps. Separate prerequisite access from tested content. Then give confirmed problems with the worst first, what you couldn't assess, and where to open the report. Mention clips in `index.html` only if you saved some. The page saves answers to a file. Load it with `campaign moment <camp> import answers.json` and render the report again.
+Lead with the scope, what you actually tested, and any limits or remaining gaps. Separate prerequisite access from tested content. Then give confirmed problems with the worst first, what you couldn't assess, and where to open the report. Mention clips only if you saved some. Keep predictions out of clip titles and questions. Let people judge through the [private voting reel](references/live-tools.md#voting-on-moments) or the offline report, or export one MP4 to watch. Never cast votes for a person.

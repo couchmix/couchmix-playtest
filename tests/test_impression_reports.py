@@ -76,7 +76,8 @@ def test_only_human_fun_answers_highlight_a_clip_and_dissent_stays_visible(tmp_p
             "clip": f"moments/M{i:02}.mp4",
             "title": title,
             "seconds": 4,
-            "why": "Watch the landing",
+            "why": f"Watch landing <{i}>",
+            "preview": f"moments/M{i:02}.png",
             "question": "Would you play again?",
             "answers": [],
         }
@@ -87,9 +88,12 @@ def test_only_human_fun_answers_highlight_a_clip_and_dissent_stays_visible(tmp_p
     state.save(folder, "moments", clips)
     for report in reports(folder):
         assert "What to Protect" not in report and "First impressions" not in report
-        assert "Agent guess" in report
-        assert all(label in report for label in ("Delight candidate", "Tedium / drag", "Unsure"))
+        assert "Agent guess" not in report and "Watch landing" not in report
+        assert all(guess not in report.lower() for guess in moments.GUESSES)
         assert "Audio" in report and "Not assessed" in report
+    page = (folder / "index.html").read_text()
+    assert 'poster="moments/M01.png"' in page and "0 / 3 judged" in page
+    assert "answers.json" in page and "api/answer" not in page
     answers = {
         "campaign": state.load(folder, "campaign", {})["created"],
         "by": "Lee",
@@ -109,6 +113,10 @@ def test_only_human_fun_answers_highlight_a_clip_and_dissent_stays_visible(tmp_p
         assert "Slow &lt;turn&gt;" in highlight and "Big splash" not in highlight
         assert "Lee: fun" in highlight and "Loved the &lt;suspense&gt;" in highlight
         assert "Bo: dull" in highlight
+        assert "Agent guessed delight" in report and "Agent guessed tedium" in report
+        assert "Watch landing &lt;2&gt;" in report
+        assert "Watch landing &lt;3&gt;" not in report and "unsure" not in report.lower()
+    assert "2 / 3 judged" in html
     assert "](moments/M02.mp4)" in md
     assert 'href="#moment-M02"' in html and 'id="moment-M02"' in html
     moments.answer(folder, "M02", "fine", by="Lee")
