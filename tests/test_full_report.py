@@ -2,9 +2,10 @@
 
 import pytest
 
-from playtester import state
-from playtester.campaign import STOPPED
+from playtester import scope, state, verdicts
+from playtester.campaign import STOPPED, init_campaign
 from playtester.campaign_report import render_campaign
+from playtester.session import write_json
 
 
 def _reports(folder, kind, goals, phase="deep-explore"):
@@ -58,7 +59,7 @@ def test_full_report_groups_known_targets_and_links_evidence(tmp_path):
     assert "inventory awaits a second opinion" in _reports(tmp_path, "full", goals)[0]
 
 
-@pytest.mark.parametrize("kind", ["full", "targets"])
+@pytest.mark.parametrize("kind", ["full", "targets", "targeted"])
 @pytest.mark.parametrize("phase", [STOPPED, "done"])
 def test_full_and_targeted_reports_recheck_the_gate(tmp_path, kind, phase):
     reopened = {"id": "G01", "text": "Check new evidence", "key": "play", "status": "open"}
@@ -120,3 +121,129 @@ def test_blocked_target_links_the_recorded_loss_without_changing_the_goal(tmp_pa
         assert "Room 3 — The dam" in text and "sessions/trial/screens/052.jpg" in text
         assert "Balance" in text and "Swept away" in text
     assert state.load(tmp_path, "goals", []) == [goal]
+
+
+def test_default_full_report_has_no_chapter_requirement(tmp_path, game):
+    folder = tmp_path / "default"
+    init_campaign(game.repo, folder)
+    render_campaign(folder)
+    for filename in ("summary.md", "index.html"):
+        text = (folder / filename).read_text()
+        assert "Full-game coverage" in text and "first chapter" not in text.lower()
+
+
+def test_targeted_reports_keep_discoveries_and_prerequisite_play_separate(tmp_path, trial_factory):
+    goals = [
+        {"id": "G01", "key": "play", "text": "Real play", "status": "reached"},
+        {"id": "G02", "requested": "boundary", "text": "Every boss", "status": "reached"},
+        {"id": "G03", "requested": "room", "text": "Room 7", "status": "blocked"},
+        {"id": "G04", "key": "inventory", "text": "Check the boundary", "status": "open"},
+        {
+            "id": "G05",
+            "kind": "main",
+            "within": "G02",
+            "text": "Dragon",
+            "status": "reached",
+            "evidence": ["run:2"],
+        },
+        {
+            "id": "G06",
+            "kind": "side",
+            "within": "G03",
+            "text": "Hidden lever",
+            "status": "blocked",
+            "reason": "Missing key",
+        },
+        {
+            "id": "G07",
+            "kind": "main",
+            "within": "G02",
+            "text": "Hydra",
+            "status": "reached",
+            "after": "G05",
+        },
+    ]
+    folder = trial_factory("sessions/run", total=6, source="live", with_review=False)
+    trace = state.load(folder, "trace", {})
+    trace["game"]["slug"] = "river"
+    trace["frames"][1]["stage_before"] = "access"
+    write_json(folder / "trace.json", trace)
+    for text in _reports(tmp_path, "targeted", goals):
+        assert "Targeted playtest" in text and "Full-game coverage" not in text
+        assert "Reached 1 of 2 requested targets" in text
+        assert "Reached 2 of 3 discovered route items" in text
+        bosses = text.index("Discoveries within G02 · Every boss")
+        room = text.index("Discoveries within G03 · Room 7")
+        assert "Main path · Dragon" in text[bosses:room]
+        assert "G07 (after G05) · Main path · Hydra" in text[bosses:room]
+        assert "sessions/run/screens/002.jpg" in text[bosses:room]
+        assert "Side content · Hidden lever" in text[room:] and "Missing key" in text[room:]
+        assert "2 seconds within the requested targets (4 steps)" in text
+        assert "Prerequisite play is counted separately (0.5 seconds, 1 step)" in text
+        assert "inventory still needs checking" in text and "Endings" not in text
+        assert "Not looked at" not in text and "Script" not in text
+        assert "Balance" not in text and "For you to judge" not in text
+
+
+@pytest.mark.parametrize("kind", ["full", "targeted"])
+def test_inventory_approval_disappears_after_refutation(tmp_path, kind):
+    goals = [
+        {"id": "G01", "key": "inventory", "text": "Check the inventory", "status": "reached"},
+    ]
+    if kind == "targeted":
+        goals[0]["critique_fingerprint"] = scope.critique_fingerprint(tmp_path)
+        goals.append({"id": "G02", "text": "Room 3", "requested": "room", "status": "reached"})
+    for text in _reports(tmp_path, kind, goals):
+        assert "inventory awaits a second opinion" in text
+
+    def review(verdict, reason):
+        verdicts.submit(
+            tmp_path,
+            "G01",
+            verdict,
+            reviewer="Jo",
+            relation="fresh-agent",
+            checked="Compared the map and recorded play",
+            reason=reason,
+        )
+        return _reports(tmp_path, kind, state.load(tmp_path, "goals", []))
+
+    for text in review("upheld", "All visible exits covered"):
+        assert "A second agent checked the inventory." in text
+    for text in review("refuted", "The secret exit was missed"):
+        assert "inventory still needs checking" in text and "The secret exit was missed" in text
+        assert "A second agent checked the inventory." not in text
+
+
+def test_changed_critique_reopens_inventory_without_rewriting_the_review(tmp_path):
+    inventory = {
+        "id": "G03",
+        "key": "inventory",
+        "text": "Check the room",
+        "status": "reached",
+        "critique_fingerprint": scope.critique_fingerprint(tmp_path),
+        "reason": "Original check",
+        "evidence": ["run:3"],
+    }
+    goals = [{"id": "G02", "text": "Room 3", "requested": "room", "status": "reached"}, inventory]
+    _reports(tmp_path, "targeted", goals)
+    verdicts.submit(
+        tmp_path,
+        "G03",
+        "upheld",
+        reviewer="Jo",
+        relation="fresh-agent",
+        checked="Map and exits",
+        reason="All exits covered",
+    )
+    state.save(
+        tmp_path,
+        "looks",
+        [{"surface": "hud", "note": "Another exit on the map", "at": ["run:4"], "absent": False}],
+    )
+    before = state.load(tmp_path, "goals", [])
+    for text in _reports(tmp_path, "targeted", before):
+        assert "inventory still needs checking" in text
+        assert "Evidence changed since the last check" in text
+        assert "A second agent checked the inventory" not in text and "Original check" not in text
+    assert state.load(tmp_path, "goals", []) == before

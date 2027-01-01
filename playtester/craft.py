@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import state
+from . import scope, state
 
 SURFACES = {
     "menus": "Title, selection and settings screens: legible from a couch, consistent, clear how to go on and back.",
@@ -47,6 +47,10 @@ def look(
         raise ValueError(f"Surface must be one of {', '.join(SURFACES)}")
     note = state.required(note, "what you saw")
     places = state.places(directory, at)
+    targeted = state.load(directory, "campaign", {}).get("scope") == "targeted"
+    if targeted:
+        for session, frame in places:
+            state.live_frame(directory, session, frame)
     files = []
     for name in images or []:
         path = Path(name)
@@ -76,8 +80,9 @@ def look(
         "created": state.now(),
     }
     rows.append(row)
-    state.save(directory, "looks", rows)
-    return {"ok": True, "look": row, "remaining": [s for s in SURFACES if s not in seen(directory)]}
+    scope.save_critique(directory, "looks", rows)
+    remaining = missing(directory) if targeted else [s for s in SURFACES if s not in seen(directory)]
+    return {"ok": True, "look": row, "remaining": remaining}
 
 
 def seen(directory: Path) -> set[str]:
@@ -85,5 +90,9 @@ def seen(directory: Path) -> set[str]:
 
 
 def missing(directory: Path) -> list[str]:
+    if state.load(directory, "campaign", {}).get("scope") == "targeted":
+        if any(not r.get("absent") and r.get("at") for r in state.load(directory, "looks", [])):
+            return []
+        return ["Inspect the requested content with campaign look and cite live evidence"]
     done = seen(directory)
     return [f"Look at {name}. {text}" for name, text in SURFACES.items() if name not in done]

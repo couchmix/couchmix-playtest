@@ -59,6 +59,14 @@ def load(directory: Path, name: str, default):
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else default
 
 
+def active_goals(directory: Path) -> list[dict]:
+    """Retain historical milestones on disk without imposing them on a Full run."""
+    rows = load(directory, "goals", [])
+    if load(directory, "campaign", {}).get("scope") == "full":
+        return [g for g in rows if g.get("key") != "chapter"]
+    return rows
+
+
 def save(directory: Path, name: str, data):
     write_json(directory / f"{name}.json", data)
     if name != "campaign":
@@ -69,8 +77,9 @@ def save(directory: Path, name: str, data):
             and campaign.get("phase") == "done"
             and any(
                 g["status"] == "open"
-                or (g["status"] == "blocked" and campaign.get("scope") in ("full", "targets"))
+                or (g["status"] == "blocked" and campaign.get("scope") in ("full", "targeted", "targets"))
                 for g in data
+                if not (campaign.get("scope") == "full" and g.get("key") == "chapter")
             )
         ):
             campaign["phase"] = "critique" if (directory / "script.json").exists() else "deep-explore"
@@ -139,11 +148,16 @@ def sessions(directory: Path) -> list[tuple[str, dict]]:
     return found
 
 
+def is_access(frame: dict) -> bool:
+    """Prerequisite play is recorded separately from the requested test."""
+    return (frame.get("stage_before") or "").strip().casefold() == "access"
+
+
 def live_frame(directory: Path, session: str, frame: int, *, timing_only=False) -> dict:
     """A frame the agent reached by playing. Boot and replayed frames prove nothing new."""
     trace = read_trace(directory, session)
     campaign = load(directory, "campaign", {})
-    if campaign.get("scope") in ("full", "targets"):
+    if campaign.get("scope") in ("full", "targeted", "targets"):
         slug = campaign["game"]["slug"]
         if trace.get("mode") != "live" or trace.get("game", {}).get("slug") != slug:
             raise ValueError(f"{session} is not a live session of {slug}")
@@ -153,6 +167,8 @@ def live_frame(directory: Path, session: str, frame: int, *, timing_only=False) 
     row = frames[int(frame)]
     if row.get("source") != "live":
         raise ValueError(f"Frame {frame} of {session} was replayed or is the boot screen. Cite live play")
+    if is_access(row):
+        raise ValueError("Prerequisite access play cannot establish coverage. Cite the actual test")
     if not timing_only and row.get("sample", {}).get("step", frame) != frame:
         raise ValueError(
             f"Frame {frame} of {session} reuses an earlier image. Cite a fresh picture or use --each"

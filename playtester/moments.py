@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import film, state
+from . import film, scope, state
 from .game import FPS
 
 GUESSES = ("delight", "tedium", "unsure")
@@ -34,6 +34,8 @@ def add(
     if not 0 <= start < end < len(frames):
         raise ValueError(f"Use 0 <= start < end <= {len(frames) - 1} for session {session}")
     state.live_frame(directory, session, end, timing_only=True)
+    if any(state.is_access(row) for row in frames[start + 1 : end + 1]):
+        raise ValueError("Start the test after prerequisite access play")
     first, last = frames[start]["ticks"], frames[end]["ticks"]
     if last - first > LONGEST * FPS:
         raise ValueError(f"Keep clips under {LONGEST}s. This one is {(last - first) / FPS:.0f}s")
@@ -58,7 +60,7 @@ def add(
     film.strip(folder, first, last, preview, count=3, title=row["title"])
     row["preview"] = preview.relative_to(directory).as_posix()
     rows.append(row)
-    state.save(directory, "moments", rows)
+    scope.save_critique(directory, "moments", rows)
     return {"ok": True, "moment": row}
 
 

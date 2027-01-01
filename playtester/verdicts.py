@@ -27,14 +27,18 @@ _FINDING += ("evidence_files", "repro_inputs", "source_ref", "seen_in_play", "li
 _GOAL = ("text", "status", "reason", "evidence", "attempts")
 
 
-def fingerprint(item: dict) -> str:
+def _claim(item: dict) -> dict:
     keys = _FINDING if item["id"].startswith("F") else _GOAL
     if item["id"].startswith("G"):
         # Leave fingerprints of pre-scope goals unchanged.
-        scoped = ("kind", "after", "requested", "counted", "challenge")
-        scoped += ("targets", "target_fingerprints", "leads")
+        scoped = ("kind", "after", "within", "requested", "counted", "challenge", "members")
+        scoped += ("targets", "target_fingerprints", "leads", "critique_fingerprint")
         keys += tuple(k for k in scoped if k in item)
-    data = json.dumps({k: item.get(k) for k in keys}, sort_keys=True)
+    return {k: item.get(k) for k in keys}
+
+
+def fingerprint(item: dict) -> str:
+    data = json.dumps(_claim(item), sort_keys=True)
     return hashlib.sha256(data.encode()).hexdigest()
 
 
@@ -49,7 +53,7 @@ def standing(item: dict, rounds: list[dict]) -> dict | None:
 def waiting(directory: Path) -> list[dict]:
     rounds = state.load(directory, "reviews", [])
     items = [f for f in state.load(directory, "findings", []) if f["status"] != "dropped"]
-    items += [g for g in state.load(directory, "goals", []) if g["status"] != "open"]
+    items += [g for g in state.active_goals(directory) if g["status"] != "open"]
     out = []
     for item in items:
         verdict = standing(item, rounds)
@@ -63,13 +67,21 @@ def _link(path: Path, base: Path) -> str:
     return os.path.relpath(path, base)
 
 
-def _facts(directory: Path) -> list[str]:
+def _facts(sessions: dict) -> list[str]:
     lines = []
-    for name, trace in state.sessions(directory):
+    for name, trace in sessions.items():
         frames = trace["frames"]
         played = live_ticks(frames) / FPS
-        moves = sum(1 for r in frames if r.get("source") == "live")
-        text = f"- `{name}`: {moves} live moves, {played:.0f}s of live play, state {trace.get('state')}"
+        live = [r for r in frames if r.get("source") == "live"]
+        access = [r for r in live if state.is_access(r)]
+        text = f"- `{name}`: "
+        if access:
+            seconds = live_ticks(frames, {r["stage_before"] for r in access}) / FPS
+            text += f"{len(live) - len(access)} test moves ({played - seconds:.1f}s), "
+            text += f"{len(access)} prerequisite moves (`--stage access`, {seconds:.1f}s)"
+        else:
+            text += f"{len(live)} live moves, {played:.0f}s of live play"
+        text += f", state {trace.get('state')}"
         if trace.get("branched_from"):
             text += f", replays {Path(trace['branched_from']['session']).name} to {trace['branched_from']['until']}"
         if trace.get("branch_drift"):
@@ -80,6 +92,64 @@ def _facts(directory: Path) -> list[str]:
             text += f", continues the save from {Path(trace['save_from']).name}"
         lines.append(text)
     return lines or ["- No sessions recorded."]
+
+
+def _targeted_context(directory: Path, base: Path, frame, pending: set[str]) -> list[str]:
+    """Show the original request and evidence even in a later inventory-only packet."""
+    lines = [
+        "### Requested boundaries",
+        "",
+        ("Check every request below, including earlier claims. Limit the inventory to these "
+        "boundaries. Moves tagged `--stage access` only establish how the player got there. "
+        "Verify that each test actually exercises the requested content."),
+        "",
+    ]
+    goals = state.active_goals(directory)
+    children = {}
+    for goal in goals:
+        if goal.get("within"):
+            children.setdefault(goal["within"], []).append(goal)
+    for request in (g for g in goals if g.get("requested")):
+        for g in [request, *children.get(request["id"], [])]:
+            role = g.get("requested") or f"{g['kind']} within {g['within']}"
+            indent = "  " if g.get("within") else ""
+            lines.append(f"{indent}- {g['id']} {role} · {g['text']} ({g['status']})")
+            if g["id"] not in pending:
+                detail = [g.get("challenge"), g.get("reason")]
+                detail.extend(frame(p) for p in g.get("evidence", []))
+                if any(detail):
+                    lines.append(f"{indent}  " + " · ".join(filter(None, detail)))
+    lines += [
+        "",
+        ("Compare each group with the maps, menus, unlocks, paths and text inside it. Refute "
+        "the inventory for missing subtargets, unplayed options, unsupported exclusions or "
+        "dismissed leads that could still matter. Check endings only where relevant."),
+        "",
+        "### Look, Story and motion",
+        "",
+        ("Open the cited screens and strips. Check the visual critique, relevant dialogue and "
+        "objectives, and motion in the requested content. Refute the inventory if relevant "
+        "evidence is missing or an exclusion hides part of the request. Unrelated script and "
+        "film can be skipped. Leave judgments about fun to the player."),
+        "",
+    ]
+    for look in state.load(directory, "looks", []):
+        surface = look["surface"] + (" (absent)" if look.get("absent") else "")
+        links = [frame(p) for p in look.get("at", [])]
+        links += [f"[{Path(f).name}]({_link(directory / f, base)})" for f in look.get("images", [])]
+        lines.append(" · ".join([f"- Look · {surface} · {look['note']}", *links]))
+    script = state.load(directory, "script", None)
+    if script is None:
+        lines.append("- Story · No script extracted. Check whether the request involves text.")
+    else:
+        lines.append("- Story · [Script, reading notes and sightings](../script.json)")
+        for note in script.get("notes", []):
+            lines.append(f"  - {', '.join(note['lines'])} · {note['note']}")
+        if script.get("stopped"):
+            lines.append(f"  - Reading stopped · {script['stopped']}")
+    for moment in state.load(directory, "moments", []):
+        lines.append(f"- Motion · [{moment['title']}]({_link(directory / moment['clip'], base)})")
+    return [*lines, ""]
 
 
 @state.transaction
@@ -95,6 +165,19 @@ def packet(directory: Path) -> dict:
     path = folder / f"packet-{number:02}.md"
     campaign = state.load(directory, "campaign", {})
     game = campaign["game"]
+    sessions = dict(state.sessions(directory))
+
+    def frame(place: str) -> str:
+        session, number = state.place(place)
+        if session not in sessions:
+            sessions[session] = state.read_trace(directory, session)
+        row = sessions[session]["frames"][number]
+        picture = state.session_dir(directory, session) / row["file"]
+        label = sample_label(row)
+        timing = f"({label}) · input" if label else "after"
+        stage = " (access prerequisite)" if state.is_access(row) else ""
+        return f"[{place}]({_link(picture, folder)}){stage} {timing} `{row['input']}`"
+
     lines = [
         f"# Review packet {number}: {game['title']}",
         "",
@@ -125,11 +208,11 @@ def packet(directory: Path) -> dict:
         "",
         "## What was played",
         "",
-        *_facts(directory),
+        *_facts(sessions),
         "",
     ]
     mode = campaign.get("scope")
-    if mode in ("full", "targets"):
+    if mode in ("full", "targeted", "targets"):
         lines += [
             f"## Scope · {mode}", "", campaign["goal"], "",
             ("Match each win or visit to the requested destination. Reject menu highlights, "
@@ -137,7 +220,10 @@ def packet(directory: Path) -> dict:
             "Check the observation against the pictures. For numbered counts, verify distinct "
             "units in game order unless the request specifies otherwise."), "",
         ]
-        if mode == "full":
+        if mode == "targeted":
+            lines += _targeted_context(directory, folder, frame, {item["id"] for item in items})
+            lines += ["### Submit verdicts only for the following claims", ""]
+        elif mode == "full":
             lines += [
                 ("For the inventory, compare the entire list with the maps, mode and unlock "
                 "screens, endings and available script. Refute omitted paths, unplayed options "
@@ -146,25 +232,18 @@ def packet(directory: Path) -> dict:
             ]
     earlier = state.load(directory, "reviews", [])
     for item in items:
-        lines += _describe(directory, folder, item, earlier)
+        lines += _describe(directory, folder, item, earlier, frame)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return {"ok": True, "packet": str(path), "items": [i["id"] for i in items]}
 
 
-def _describe(directory: Path, base: Path, item: dict, earlier: list[dict]) -> list[str]:
-    def frame(place: str) -> str:
-        session, number = state.place(place)
-        row = state.read_trace(directory, session)["frames"][number]
-        folder = state.session_dir(directory, session)
-        label = sample_label(row)
-        timing = f"({label}) · input" if label else "after"
-        return f"[{place}]({_link(folder / row['file'], base)}) {timing} `{row['input']}`"
-
+def _describe(directory: Path, base: Path, item: dict, earlier: list[dict], frame) -> list[str]:
     lines = [f"## {item['id']}", ""]
     if item["id"].startswith("G"):
         lines += [f"Goal: {item['text']}", "", f"Claimed: **{item['status']}**"]
         if item.get("kind"):
-            lines.append(f"- Route: {item['kind']}")
+            within = f" within {item['within']}" if item.get("within") else ""
+            lines.append(f"- Route: {item['kind']}{within}")
         if item.get("challenge"):
             lines.append(f"- Played: {item['challenge']}")
         if item.get("targets"):
@@ -267,10 +346,10 @@ def submit(
         elif finding:
             item["status"] = "hypothesis"
         elif verdict == "refuted":
-            row["claim"] = {k: item.get(k) for k in _GOAL}
+            row["claim"] = _claim(item)
             if scope.is_target(item) or item.get("key") == "inventory":
-                scope.invalidate(rows)
-            for key in ("evidence", "reason", "closed", "attempts", "challenge"):
+                scope.invalidate(rows, within=item.get("within"))
+            for key in ("evidence", "reason", "closed", "attempts", "challenge", "members"):
                 item.pop(key, None)
             item["status"] = "open"
         item["updated"] = state.now()

@@ -329,7 +329,10 @@ def test_live_session_act_burst_probe_branch_and_campaign_report(tmp_path, monke
         watch_session(s1, clear=True)
 
         # Probe button B to transition into room 2.
-        probed = probe_session(s1, controls=["b", "x"], hold=8, rest=12, stop_on_change=True)
+        probed = probe_session(
+            s1, controls=["b", "x"], hold=8, rest=12, stage="play", stop_on_change=True
+        )
+        assert load_trace(s1)["frames"][-1]["stage_before"] == "play"
         assert probed["ok"] and probed["transitioned_control"] == "b"
         assert Path(probed["sheet"]).is_file()
 

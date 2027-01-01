@@ -112,6 +112,10 @@ def test_lead_discovery_dismissal_and_reopening(camp):
 
 def test_chapter_dismissals_only_need_explanation_on_expansion(tmp_path, game):
     init_campaign(game.repo, tmp_path)
+    campaign = state.load(tmp_path, "campaign", {})
+    campaign.pop("scope")
+    state.save(tmp_path, "campaign", campaign)
+    state.save(tmp_path, "goals", goals.seed())
     update_notebook(tmp_path, add_leads=["Check gap"], close_lead=("L01", "wontfix", ""))
     scope.expand(tmp_path)
     state.save(tmp_path, "script", {"rows": []})

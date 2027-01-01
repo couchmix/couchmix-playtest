@@ -224,7 +224,7 @@ def parser():
     la.add_argument("session", type=Path)
     la.add_argument("commands", nargs="+", help="Commands in controls:hold[:release] syntax (e.g. a:5:45)")
     la.add_argument("--note", default="", help="Brief observation before this action")
-    la.add_argument("--stage", help="Optional stage tag (menu, play, dialogue, combat, etc.)")
+    la.add_argument("--stage", help="Stage tag (menu, play, combat, dialogue, result, or access for prerequisites)")
     la.add_argument("--each", action="store_true", help="Freeze and capture each command exactly, and make a sheet")
     la.add_argument("--stop-on-change", action="store_true", help="Interrupt on a sharp scene change or popup")
     la.add_argument("--stop-on-stall", action="store_true", help="Interrupt if a movement input leaves the screen still")
@@ -233,6 +233,7 @@ def parser():
     lp = live_subs.add_parser("probe", help="Systematically probe controls to discover actions or escape stalls")
     lp.add_argument("session", type=Path)
     lp.add_argument("--controls", nargs="+", help="Specific controls to probe (default: untried primary controls)")
+    lp.add_argument("--stage", help="Stage tag for each probe, e.g. access for prerequisites")
     lp.add_argument("--hold", type=int, default=6)
     lp.add_argument("--rest", type=int, default=24)
     lp.add_argument("--move-hold", type=int, default=20)
@@ -277,10 +278,10 @@ def parser():
     camp_subs = camp_p.add_subparsers(dest="camp_cmd", required=True)
 
     ci = camp_subs.add_parser("init", help="Initialize a new campaign workspace for any Couchmix game")
-    ci.add_argument("target", nargs="?", help="Couchmix game directory, .tar.gz archive, or slug")
+    ci.add_argument("target", metavar="game", nargs="?", help="Couchmix game directory, .tar.gz archive, or slug")
     ci.add_argument("--out", type=Path, help="Campaign directory (default: runs/campaigns/<slug>-<ts>)")
-    ci.add_argument("--goal", help="Optional focus/goal for the campaign")
-    ci.add_argument("--scope", choices=scope.SCOPES, help="Default chapter, or targets when selectors are supplied")
+    ci.add_argument("--goal", help="Extra context for the player. Use a selector to limit scope.")
+    ci.add_argument("--scope", choices=scope.SCOPES, help="Full by default. Selectors imply targeted.")
     ci.add_argument(
         "--level", "--levels", dest="levels", nargs="+", action="extend",
         help="Quoted names or IDs, e.g. 1 4 5 or 1,4,5. Put the game first for named lists.",
@@ -288,6 +289,10 @@ def parser():
     ci.add_argument("--room", dest="rooms", action="append", help="Room name or number (repeatable)")
     ci.add_argument("--mission", dest="missions", action="append", help="Mission name or number (repeatable)")
     ci.add_argument("--focus", action="append", help="Any specific test, e.g. 'Buy and equip a shield' (repeatable)")
+    ci.add_argument(
+        "--target", dest="targets", action="append", metavar="BOUNDARY",
+        help="Discover and cover everything in a boundary, e.g. 'Every boss' (repeatable)",
+    )
     ci.add_argument("--count", type=int, help="Play this many distinct units, starting from the first")
     ci.add_argument("--unit", help="Singular unit for --count, e.g. room or race (default level)")
     location(ci)
@@ -685,6 +690,7 @@ def run_live_cmd(args):
         res = probe_session(
             args.session,
             controls=args.controls,
+            stage=args.stage,
             hold=args.hold,
             rest=args.rest,
             move_hold=args.move_hold,
@@ -759,6 +765,7 @@ def run_campaign_cmd(args):
             rooms=args.rooms,
             missions=args.missions,
             focus=args.focus,
+            targets=args.targets,
             count=args.count,
             unit=args.unit,
             games_root=args.games_root,

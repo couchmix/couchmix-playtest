@@ -9,29 +9,44 @@ characters, HUD boxes) as it discovers them on screen.
 
 ## 1. Goals decide when a campaign ends
 
-`goals.json`. `campaign init` seeds six goals that fit most games: reach real play, finish one unit,
-finish the first chapter, fail and recover, play several starting choices, and continue from a save.
-The agent adds at least two of its own.
+Choose between **Full** and **Targeted**. The [skill](../skills/couchmix-playtest/SKILL.md) turns the request into campaign selectors. `--goal` records extra context such as “as Barb”. Use a selector to set the extent of the test.
 
-- `reached` needs frames from live play. Boot and replayed frames are refused. The first three must
-  come in order. Failing needs a recorded loss, saving needs a session started from a save, and
-  breadth needs two places.
-- `not-applicable` needs a reason, which the second agent checks.
-- `blocked` needs three recorded losses at one challenge, with different approaches and different
-  recorded inputs.
+### Full
 
-`campaign gate` lists what is missing. `campaign end-early` always works, sets the phase to
-`stopped-early`, and puts the reason and the missing items at the top of the report. `campaign next`
-lets an agent with no memory of the campaign carry on.
+“Playtest Nonsense” and “test the whole game” both start a Full campaign. `campaign init <game>` defaults to `--scope full`. In a new Full campaign, `goals.json` starts with five general goals and an inventory check.
 
-### Campaign scope
+| Goal | What to verify |
+| --- | --- |
+| G01 | Reach real play. |
+| G02 | Finish a playable unit, such as a puzzle, level, scene or scored run. |
+| G03 | Experience a setback and recover. Record the loss. |
+| G04 | Actually play different starting choices when available. Cite at least two moments. |
+| G05 | Restart from a save and verify progress on screen. |
+| G06 | Check the complete route for omissions and submit it for review. |
 
-Existing campaigns default to `chapter`. The `full` and `targets` scopes use the same goal IDs, evidence, locks and review history. The agent chooses flags from [the user's request](../skills/couchmix-playtest/SKILL.md). `--goal` adds context without changing scope.
+The game defines the units. Follow its menus, maps, counters, unlocks and text to add individual main units, side paths, modes, choices, systems and endings. Include postgame content. Record a win or score for each main unit. For an endless game, finish a run and check its result. Explain what varied across runs and the limits of what was tested.
 
-- Explicit selectors imply `targets`. Each requested destination needs a live observation and a second opinion. Counts require distinct names. A level or mission binds to the cited win or score attempt, which cannot be removed until the goal reopens. A targeted run skips unrelated breadth, story, looks and clip requirements.
-- `full` adds a growing [route inventory](../skills/couchmix-playtest/references/full-game.md) and requires reading the entire extracted script. Each main unit has a recorded result. The inventory needs an ending, evidence of the final cross-check and reasons for absent kinds. A reviewer can challenge omissions. A new discovery or refuted route claim reopens the inventory.
-- For both scopes a block remains unfinished. Defer a target with a retry plan to move other reachable content ahead of it. The briefing includes the next target, notes and the save choice. The report rechecks completion after later edits.
-- `campaign resume` attaches to a running session first. If needed it starts a new session from a populated snapshot of the same game. A pinned checkpoint prefers its own descendants over unrelated restarts. With no usable save after play, choose an earlier save, a replay or a fresh run explicitly. A snapshot might only contain settings. Verify progress on screen.
+### Targeted
+
+A selector implies `--scope targeted`. A count such as `--count 3` means three distinct levels in order. A number such as `--level 3` names one specific level. Combine selectors for mixed requests. Use `--focus` for one check and repeat `--target` for broader requests such as “the first world”, “chapters 2–4”, “every boss”, “crafting” or “every dialogue branch in mission X”.
+
+The agent discovers what belongs inside each request as it plays. Attach concrete goals to the request with `campaign route <camp> add main "Forest boss" --within G02`. Use the ID from `campaign goal <camp> list`. Any requested goal can have children. Each `--target` needs at least one. Resolve the children first, then close the request with live evidence and a specific observation in `--reason`.
+
+Tag unrelated prerequisite play with `--stage access`. Reaching a locked area can require a long detour. Keep that time separate from the work done inside the request. Report what the agent actually exercised there.
+
+### Evidence and completion
+
+- Cite live frames with `--at session:frame`. Boot screens, replayed actions and reused samples cannot establish new results. Include a distinct relevant moment for each goal of the same kind. Supporting context can be shared.
+- Counts require distinct names. Levels, missions and main route goals need a recorded unassisted win or score ending at the cited frame. Reopen the goal before removing its attempt.
+- Use `not-applicable` with a reason for genuinely absent features. A requested target cannot be skipped. A `blocked` claim needs three recorded losses at one challenge with different approaches and inputs. The campaign remains unfinished. Defer with a retry plan, work on other reachable goals and return.
+- Both scopes require a [route audit](../skills/couchmix-playtest/references/full-game.md), resolution of open leads and independent review of the claims and inventory. Cite the live screens checked and explain how you looked for omissions with `--reason`. Full requires a main unit, an ending or equivalent result, and a reason for each missing route kind. Targeted checks only the requested content. Explain the relevant visual, text and motion checks. Leave out `--absent` and unrelated endings, scripts and clips.
+- New discoveries or refuted claims can reopen the inventory. `campaign gate` lists the remaining work. If a hard limit prevents finishing, `campaign end-early` records the reason and outstanding items at the top of the report.
+
+### Continuing a campaign
+
+`campaign next` shows the next target, recent attempts, notes and save choice. `campaign resume` attaches to a running session first. If needed it starts a new session from a populated snapshot of the same game. A pinned checkpoint prefers its own descendants over unrelated restarts. With no usable save after play, choose an earlier save, a replay or a fresh run explicitly. A snapshot might only contain settings. Verify progress on screen.
+
+Use `campaign expand` to extend a shorter run to Full while retaining its evidence, saves and review history. Check the updated goals and account for the rest of the game.
 
 ## 2. Attempts are the only basis for difficulty claims
 
@@ -59,12 +74,9 @@ sends the same thing. Unsent commands are listed in `dropped_commands`. Persiste
 
 ## 4. Looking and reading
 
-Seven surfaces each need a recorded look, and motion has to be judged from a film strip.
+Record a `campaign look` with evidence and a concrete observation. Full covers all seven surfaces. Targeted covers the surfaces relevant to the request. Judge motion from a film strip made with `live strip` and cite it with `--image`.
 
-`campaign story extract` finds player-facing text in the source or cart. It stays closed until the
-critique phase, which itself needs live play first. Reading is tracked in batches, with a note on
-each. Stopping early is allowed and reported. Text in pictures, audio, compiled packs and comments
-is out of reach.
+After live play, enter critique. `campaign story <camp> extract` finds player-facing text in the source or cart. Full requires reading every extracted batch, with a note on each. Targeted examines text relevant to the request, such as the prompts and dialogue for a particular mission. If you extract text in Targeted, filter with `read --path PATH` and explain any unrelated text left unread with `stop --reason "..."`. Cross-check the text against what appeared during play. Text in pictures, audio, compiled packs and comments can escape extraction.
 
 ## 5. A second agent sets severity
 
@@ -76,10 +88,8 @@ the report names them.
 
 ## 6. Fun is a question for a person
 
-The `fun` category and `preserve` severity are refused. `campaign moment add` cuts a clip with a
-question. The report page plays the clips and saves the person's answers to a file.
+`campaign moment <camp> add` cuts a clip with a question. Full requires at least one clip. For Targeted, choose clips only when they help assess the request. The report page plays the clips and saves the person's answers to a file. Save clips before the audit so the reviewer can inspect the evidence.
 
 ## Compatibility
 
-Format 1 campaigns keep their old rules and still render. All campaign writes take a file lock so a
-player and a reviewer can work at the same time.
+Older campaigns remain readable. Resume them with `campaign next` and follow their recorded goals. Format 1 campaigns keep their old rules and still render. All campaign writes take a file lock so a player and a reviewer can work at the same time.

@@ -13,7 +13,7 @@ import subprocess
 import tarfile
 from pathlib import Path, PurePosixPath
 
-from . import state
+from . import scope, state
 
 C_LIKE = {".ts", ".tsx", ".js", ".mjs", ".jsx", ".cs", ".c", ".h", ".cpp", ".hpp", ".cc", ".rs"}
 C_LIKE |= {".java", ".kt", ".go", ".swift", ".json", ".json5", ".hx", ".zig", ".html", ".vue"}
@@ -292,7 +292,7 @@ def extract(directory: Path) -> dict:
         "rows": rows,
         "notes": state.load(directory, "script", {}).get("notes", []),
     }
-    state.save(directory, "script", script)
+    scope.save_critique(directory, "script", script)
     _write_script(directory, script)
     return {"ok": True, "script": str(directory / "script.md"), **status(directory)}
 
@@ -347,7 +347,7 @@ def read(directory: Path, *, note: str = "", path: str | None = None, repeat=Fal
     else:
         script.pop("stopped", None)
         script["pending"] = [r["id"] for r in batch]
-        state.save(directory, "script", script)
+        scope.save_critique(directory, "script", script)
     return {
         "ok": True,
         "lines": [f"{r['id']} {r['path']}:{r['line']} {r['text']}" for r in batch],
@@ -365,7 +365,7 @@ def saw(directory: Path, line_id: str, session: str, frame: int) -> dict:
     place = f"{state.session_name(directory, session)}:{frame}"
     if place not in row["seen"]:
         row["seen"].append(place)
-    state.save(directory, "script", script)
+    scope.save_critique(directory, "script", script)
     return {"ok": True, "line": row}
 
 
@@ -380,7 +380,7 @@ def stop(directory: Path, reason: str) -> dict:
     if state.load(directory, "campaign", {}).get("scope") == "full":
         raise ValueError("Read the remaining text for a full campaign or use campaign end-early")
     script["stopped"] = state.required(reason, "why the rest won't be read")
-    state.save(directory, "script", script)
+    scope.save_critique(directory, "script", script)
     return {"ok": True, **status(directory)}
 
 

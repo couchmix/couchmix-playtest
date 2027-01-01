@@ -40,13 +40,14 @@ def add_parsers(subs):
     p = subs.add_parser("expand", help="Keep existing play and extend the scope to the whole game")
     p.add_argument("campaign", type=Path)
 
-    p = subs.add_parser("route", help="Map full-game content or defer a scoped target for retry")
+    p = subs.add_parser("route", help="Map discoveries, check coverage or defer a target for retry")
     p.add_argument("campaign", type=Path)
     acts = p.add_subparsers(dest="action", required=True)
-    a = acts.add_parser("add", help="Add named full-game targets to the goal list")
+    a = acts.add_parser("add", help="Add discoveries inside the campaign scope")
     a.add_argument("kind", choices=scope.KINDS)
     a.add_argument("names", nargs="+")
     a.add_argument("--after", help="Prerequisite route goal ID")
+    a.add_argument("--within", help="Requested goal containing this discovery (e.g. G02)")
     a = acts.add_parser("defer", help="Try another target first, then retry this one")
     a.add_argument("goal")
     a.add_argument("--note", required=True)
@@ -172,7 +173,7 @@ def run(args) -> dict:
         return scope.expand(camp)
     if command == "route":
         if action == "add":
-            return scope.add(camp, args.kind, args.names, after=args.after)
+            return scope.add(camp, args.kind, args.names, after=args.after, within=args.within)
         if action == "defer":
             return scope.defer(camp, args.goal, args.note)
         return scope.audit(camp, at=args.at, reason=args.reason, absent=_pairs(args.absent, kinds=True))
@@ -189,7 +190,7 @@ def run(args) -> dict:
             )
         if action == "reopen":
             return goals.close(camp, args.goal, "open")
-        return {"ok": True, "goals": state.load(camp, "goals", [])}
+        return {"ok": True, "goals": state.active_goals(camp)}
     if command == "attempt":
         if action == "add":
             return attempts.add(

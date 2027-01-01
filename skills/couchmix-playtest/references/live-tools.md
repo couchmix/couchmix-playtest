@@ -18,15 +18,18 @@ Format: `<controls>:<hold_ticks>[:<release_ticks>]` at **60 ticks = 1 second**.
 
 ## Campaign commands
 
+Full is the default. Any selector implies Targeted. If you specify `--scope targeted` explicitly, supply at least one selector. Use a separate `--target` for each broad request. Use `--focus` for a specific check.
+
 ```bash
-./playtest campaign init <game> [--out <dir>] [--goal "..."] [--build] [--game <slug>] [--scope chapter|full|targets]
-# Selectors imply targets. --level also accepts --levels 1,4,5. Room, mission and focus repeat.
+./playtest campaign init <game> [--out <dir>] [--goal "..."] [--build] [--game <slug>] [--scope full|targeted]
+# --level also accepts --levels 1,4,5. Room, mission, focus and target repeat.
 ./playtest campaign init <game> --levels 1 4 5 --room 7 --mission "The Crossing" --focus "Try the ferry"
 ./playtest campaign init <game> --count 3 [--unit level]
-./playtest campaign expand <camp>                    # extend a chapter or targeted run to the full game
+./playtest campaign init <game> --target "Every boss" --target "Crafting"
+./playtest campaign expand <camp>                    # extend an existing run to Full
 ./playtest campaign resume <camp> [--save-from <name> | --fresh]
 ./playtest campaign checkpoint <camp> <name> --note "Where to continue"
-./playtest campaign route <camp> add main|side|mode|choice|system|ending "name" ["another"] [--after G08]
+./playtest campaign route <camp> add main|side|mode|choice|system|ending "name" ["another"] [--after G08] [--within G02]
 ./playtest campaign route <camp> defer G08 --note "retry plan"
 ./playtest campaign route <camp> audit --at session:frame --reason "how checked" [--absent "choice=only one car"]
 ./playtest campaign next <camp>                     # where things stand, what to do next
@@ -40,8 +43,8 @@ Format: `<controls>:<hold_ticks>[:<release_ticks>]` at **60 ticks = 1 second**.
 
 ./playtest campaign goal <camp> list
 ./playtest campaign goal <camp> add "Beat Smokestack"
-./playtest campaign goal <camp> close G02 reached --at session:frame [--at session:frame] [--reason "..."] [--challenge "..."]
-./playtest campaign goal <camp> close G05 not-applicable --reason "..."
+./playtest campaign goal <camp> close G02 reached --at session:frame [--at session:frame] --reason "..." [--challenge "..."]
+./playtest campaign goal <camp> close G05 not-applicable --reason "..." [--at session:frame]
 ./playtest campaign goal <camp> close G03 blocked --challenge "1-4" --reason "..."
 ./playtest campaign goal <camp> reopen G02
 
@@ -75,8 +78,11 @@ Format: `<controls>:<hold_ticks>[:<release_ticks>]` at **60 ticks = 1 second**.
   --verdict upheld|overstated|refuted|unclear [--severity minor] --checked "..." --reason "..."
 ```
 
-Categories: `graphics`, `ui`, `dialogue`, `mission`, `balance`, `feel`, `crash`.
-Severities: `blocker`, `major`, `minor`, `polish`.
+In Targeted, use `--within` to attach a discovery to a requested goal. You may omit it for a single request. A broad `--target` needs at least one reached discovery. Close children before the request. Use `--after` for a route prerequisite. Keep access moves separate with `--stage access`. See the [route examples](full-game.md).
+
+Both scopes require a `campaign look`, resolved leads, a route audit with live evidence, and independent review. For Targeted, explain in `--reason` how you checked the requested content for omissions and what relevant visuals, motion and text you inspected. When extracting text, use `story <camp> read --path PATH` for the relevant sections. Use `story <camp> stop --reason "..."` if only unrelated text remains. Full requires all seven surfaces, all extracted text, and an audit explanation with `--absent` for each missing route kind.
+
+Finding categories are `graphics`, `ui`, `dialogue`, `mission`, `balance`, `feel` and `crash`. Severities are `blocker`, `major`, `minor` and `polish`.
 
 `--session` takes the name under `<camp>/sessions/`. In attempts, moments and strips, `--from` is the frame before the first move and `--to` is the frame that shows the result. A bonus room played inside a level is its own attempt under its own name, and may lie inside the level's.
 
@@ -84,7 +90,15 @@ Screens are numbered with at least three digits (`007.jpg`, `1000.jpg`), so sort
 
 ## Prefer inline MCP images for live play
 
-Use the `couchmix-playtest` stdio server (`/home/criccomini/Code/couchmix-playtest/playtest mcp`). Pass absolute paths so the working directory of the MCP client does not matter. Use `campaign_init` with `scope`, arrays `levels`, `rooms`, `missions`, `focus`, integer `count` and singular `unit`. For other campaign commands pass the CLI words to `campaign_command`, for example `{"args":["resume","/path/to/camp"]}`.
+Use the `couchmix-playtest` stdio server (`/home/criccomini/Code/couchmix-playtest/playtest mcp`). Pass absolute paths. For `campaign_init`, singular `target` identifies the game. Omit selectors for Full. Targeted accepts arrays of strings in `levels`, `rooms`, `missions`, `focus` and `targets`, plus an integer `count` with optional singular `unit`. Explicit `scope` values are `full` and `targeted`.
+
+Example `campaign_init` arguments for two broad requests
+
+```json
+{"target":"nonsense","directory":"/path/to/camp","targets":["Every boss","Crafting"]}
+```
+
+Use CLI words with `campaign_command`, for example `{"args":["resume","/path/to/camp"]}` or `{"args":["route","/path/to/camp","add","main","Forest boss","--within","G02"]}`.
 
 `live_start`, `live_act`, `live_probe`, `live_strip`, `live_sheet` and `live_crop` return text JSON first and a JPEG image alongside it. Resume also includes a picture when it has a screen. Routine previews fit 640×360. Sheets, strips and crops fit 2048×2048. Inspect that picture in the same turn. For a missing preview, a text-only client or fine detail, open the path in the JSON. Never resend an input just to see its result.
 
@@ -94,8 +108,8 @@ Example `live_act` arguments for a known safe corridor
 {"session":"/path/to/camp/sessions/cold-start","commands":["ls-right:72","ls-up:45"],"stage":"play","stop_on_change":true,"stop_on_stall":true}
 ```
 
-- Commands stream at 1×. Each executed command gets a frame ID, tick count and verified controller state. The final `screen` is a full 960×540 frozen capture on disk. The 12 fps film preserves motion. For exact screenshots after every command, set `each` to true. The inline reply then shows the sheet. A probe also returns its sheet.
-- For an intermediate `steps` entry, `sample.tick` is when the camera sampled the screen. The step's `ticks` is when the input ended. If `sample.step` differs from `frame_id`, that image is from before the command. Use a frozen capture to check an outcome. `live_strip`, attempts and moments use the input boundaries. A replay preserves the original pauses. A branch ending on a sample has a `branch_reference` because drift cannot be measured against an exact picture.
+- Commands stream at 1×. Each executed command gets a frame ID, tick count and verified controller state. The final `screen` is a full 960×540 frozen capture on disk. The 12 fps film preserves motion. For exact screenshots after every command, set `each` to true. The inline reply then shows the sheet. A probe also returns its sheet. With `burst` alone, the motion strip appears inline.
+- For an intermediate `steps` entry, `sample.tick` is when the camera sampled the screen. The step's `ticks` is when the input ended. If `sample.step` differs from `frame_id`, that image is from before the command. Use a frozen capture to check an outcome. `live_strip`, attempts and moments use the input boundaries. An attempt must end on a frame with its own picture. A replay preserves the original pauses. A branch ending on a sample has a `branch_reference` because drift cannot be measured against an exact picture.
 - `stop_on_change` and `stop_on_stall` apply only to this call, including menus. A substantial jump that settles can trigger `screen-change`. About a second of nearly stationary video during continuous directional input can trigger `stall`. Both default off. Small prompts, slow fades and animated walls can evade detection. These hints are best for quiet stretches. Use short observed moves in combat.
 - When any watch trips, inspect `watch_event`, the shortened `input`, and the unsent `dropped_commands`. Reassess before sending more. Map preview coordinates to the original 960×540 image before setting boxes or crops.
 
@@ -113,9 +127,10 @@ Example `live_act` arguments for a known safe corridor
 ./playtest live start <target> --campaign <camp> --name continue-save \
   --save-from <camp>/sessions/cold-start
 
-# Send one or more commands (add --burst 5 to capture a motion strip PNG!)
+# Keep access play separate. Switch stages as soon as the requested test begins.
+./playtest live act <session> "ls-right:48" --note "Reach the mission entrance" --stage access
 ./playtest live act <session> "ls-right:48" --note "Move toward purple door" --stage play --burst 5
-./playtest live act <session> "a:5:45" "a:5:45" --note "Advance dialogue"
+./playtest live act <session> "a:5:45" "a:5:45" --note "Advance dialogue" --stage dialogue
 
 # Stop this batch early if the scene changes or movement appears blocked
 ./playtest live act <session> "ls-right:72" "ls-up:45" --stage play --stop-on-change --stop-on-stall
@@ -126,6 +141,7 @@ Example `live_act` arguments for a known safe corridor
 # Probe untried controls (auto-stops on first screen transition unless --all is passed)
 ./playtest live probe <session>
 ./playtest live probe <session> --controls a b x y rb lb rt lt --all
+./playtest live probe <session> --stage access --controls a start   # prerequisites only
 
 # End an action early when a box on screen changes (960x540 coordinates), such as health.
 # The reply then has watch_event and dropped_commands. Boxes stay set until --clear.

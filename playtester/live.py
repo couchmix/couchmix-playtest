@@ -457,7 +457,7 @@ def _serve(config_path: Path):
             "watch_event": trip,
         }
 
-    def take(renderer, action, source, *, cue=""):
+    def take(renderer, action, source, *, cue="", stage=None):
         """Boot and probes require the exact screen after every input."""
         before = time.monotonic()
         extra = renderer.idle_ticks
@@ -471,6 +471,7 @@ def _serve(config_path: Path):
             time.monotonic() - before,
             extra=renderer.idle_ticks - extra,
             cue=cue,
+            stage=stage,
         )
         recording.save()
         return info
@@ -705,7 +706,9 @@ def _serve(config_path: Path):
                                         move_rest if is_dir else rest,
                                     )
                                 )
-                                info = take(renderer, action, "live", cue=f"probe {ctrl}")
+                                info = take(
+                                    renderer, action, "live", cue=f"probe {ctrl}", stage=req.get("stage")
+                                )
                                 dist = hamming(base_hash, info["dhash"])
                                 transitioned = dist > SAME_SCREEN_HAMMING or (
                                     info["change"] is not None and info["change"] >= 0.04
@@ -965,6 +968,7 @@ def probe_session(
     directory: Path,
     *,
     controls: list[str] | None = None,
+    stage: str | None = None,
     hold: int = 6,
     rest: int = 24,
     move_hold: int = 20,
@@ -980,6 +984,7 @@ def probe_session(
         {
             "cmd": "probe",
             "controls": controls,
+            "stage": stage,
             "hold": hold,
             "rest": rest,
             "move_hold": move_hold,

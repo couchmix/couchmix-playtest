@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from pathlib import Path
 
 from . import state
 
-SCOPES = ("chapter", "full", "targets")
+SCOPES = ("full", "targeted")
 KINDS = ("main", "side", "mode", "choice", "system", "ending")
 FULL_GOAL = "Play through the entire game, check every route and ending, and account for gaps."
 INVENTORY = "Check the route against the game's maps, menus, unlocks, endings and available text."
+TARGET_INVENTORY = "Check for missed content and review the evidence inside the requested boundaries."
 
 
-def select(*, scope=None, levels=(), rooms=(), missions=(), focus=(), count=None, unit=None):
+def select(*, scope=None, levels=(), rooms=(), missions=(), focus=(), targets=(), count=None, unit=None):
     """Named destinations and counts are different: three levels needn't include Level 3."""
     requests = []
     seen = set()
@@ -22,6 +25,7 @@ def select(*, scope=None, levels=(), rooms=(), missions=(), focus=(), count=None
         ("room", rooms),
         ("mission", missions),
         ("focus", focus),
+        ("boundary", targets),
     ):
         if names is not None and (
             not isinstance(names, (list, tuple)) or any(not isinstance(n, str) for n in names)
@@ -29,7 +33,7 @@ def select(*, scope=None, levels=(), rooms=(), missions=(), focus=(), count=None
             raise ValueError(f"Give {noun} names as an array of strings")
         for value in names or ():
             name = state.required(value, f"a {noun} name", 1)
-            label = name if noun == "focus" else f"{noun.title()} {name}"
+            label = name if noun in ("focus", "boundary") else f"{noun.title()} {name}"
             if label.casefold() in seen:
                 raise ValueError(f"Duplicate target: {label}")
             seen.add(label.casefold())
@@ -47,31 +51,29 @@ def select(*, scope=None, levels=(), rooms=(), missions=(), focus=(), count=None
     elif unit is not None:
         raise ValueError("Use --unit with --count")
     if scope is None:
-        scope = "targets" if requests else "chapter"
+        scope = "targeted" if requests else "full"
     if scope not in SCOPES:
         raise ValueError(f"Choose a scope: {', '.join(SCOPES)}")
-    if (scope == "targets") != bool(requests):
+    if (scope == "targeted") != bool(requests):
         raise ValueError(
-            "Use target selectors with --scope targets only, or omit --scope and supply targets"
+            "Use --scope targeted with a selector such as --target, or omit --scope and supply selectors"
         )
     return scope, requests
 
 
-def append_inventory(rows):
+def append_inventory(rows, text=INVENTORY):
     rows.append(
-        {"id": state.next_id(rows, "G"), "key": "inventory", "text": INVENTORY, "status": "open"}
+        {"id": state.next_id(rows, "G"), "key": "inventory", "text": text, "status": "open"}
     )
 
 
 def initial(seed: list[dict], scope: str, requests: list[dict]) -> list[dict]:
-    if scope == "full":
-        append_inventory(seed)
-    if scope == "targets":
-        seed = seed[:1]  # Real play, then exactly what was asked for.
-        if all(r["requested"] == "focus" for r in requests):
-            seed[0]["text"] = "Interact with the requested feature in the live game."
+    if scope == "targeted":
+        seed = seed[:1]
+        seed[0]["text"] = "Interact with the requested content in the live game."
         for i, request in enumerate(requests, 2):
             seed.append({"id": f"G{i:02}", "key": None, "status": "open", **request})
+    append_inventory(seed, TARGET_INVENTORY if scope == "targeted" else INVENTORY)
     return seed
 
 
@@ -91,25 +93,35 @@ def lead_claims(notebook):
     ]
 
 
-def invalidate(rows):
-    """A discovery or a changed claim reopens the inventory, even after review."""
+def invalidate(rows, *, within=None):
+    """A new discovery or changed claim reopens the inventory and its containing request."""
+    if within:
+        parent = state.pick(rows, within, "requested target")
+        if parent.get("requested") and parent["status"] == "reached":
+            for key in ("reason", "closed", "evidence", "challenge", "members", "attempts"):
+                parent.pop(key, None)
+            parent["status"] = "open"
     item = _inventory(rows)
     if item:
-        for key in ("reason", "closed", "evidence", "targets", "target_fingerprints", "leads"):
+        for key in (
+            "reason", "closed", "evidence", "targets", "target_fingerprints", "leads",
+            "critique_fingerprint",
+        ):
             item.pop(key, None)
         item["status"] = "open"
 
 
-def _full(directory):
+def _route(directory):
     state.need_current(directory)
-    if state.load(directory, "campaign", {}).get("scope") != "full":
-        raise ValueError("Use campaign expand first, or initialize with --scope full")
-    return state.load(directory, "goals", [])
+    mode = state.load(directory, "campaign", {}).get("scope")
+    if mode not in SCOPES:
+        raise ValueError("For a legacy campaign, use campaign expand to map the whole game")
+    return mode, state.load(directory, "goals", [])
 
 
 @state.transaction
 def expand(directory: Path) -> dict:
-    """Extend a chapter or a targeted run without discarding saves, evidence or reviews."""
+    """Extend a narrower run without discarding saves, evidence or reviews."""
     state.need_current(directory)
     campaign = state.load(directory, "campaign", {})
     if campaign.get("scope") == "full":
@@ -117,12 +129,19 @@ def expand(directory: Path) -> dict:
     from .goals import seed
 
     rows = state.load(directory, "goals", [])
+    # Keep historical IDs and reviewed claims. An old chapter milestone has no bearing
+    # on Full completion. Its record stays available alongside the original request.
+    if old := next((r for r in rows if r.get("key") == "chapter"), None):
+        campaign["previous_chapter_goal"] = old
+        rows.remove(old)
     for goal in seed():
-        if goal["key"] == "play" and rows[0]["text"] != goal["text"]:
-            rows[0] = goal
-        elif not any(r.get("key") == goal["key"] for r in rows):
+        if not any(r.get("key") == goal["key"] for r in rows):
             rows.append({**goal, "id": state.next_id(rows, "G")})
-    append_inventory(rows)
+    if inventory := _inventory(rows):
+        invalidate(rows)
+        inventory["text"] = INVENTORY
+    else:
+        append_inventory(rows)
     campaign.update(
         scope="full", previous_goal=campaign.get("goal"), goal=FULL_GOAL, updated=state.now()
     )
@@ -140,8 +159,17 @@ def expand(directory: Path) -> dict:
 
 
 @state.transaction
-def add(directory: Path, kind: str, names: list[str], after: str | None = None) -> dict:
-    rows = _full(directory)
+def add(
+    directory: Path, kind: str, names: list[str], after: str | None = None, *, within=None
+) -> dict:
+    mode, rows = _route(directory)
+    if mode == "targeted" or within:
+        requests = [g for g in rows if g.get("requested")]
+        if not within and len(requests) == 1:
+            within = requests[0]["id"]
+        if not within or not state.pick(rows, within, "requested target").get("requested"):
+            raise ValueError("Choose the requested target for this discovery with --within G02")
+        within = within.upper()
     if kind not in KINDS or not names:
         raise ValueError(f"Give names and a kind: {', '.join(KINDS)}")
     if after:
@@ -152,7 +180,10 @@ def add(directory: Path, kind: str, names: list[str], after: str | None = None) 
     added = []
     for name in names:
         text = state.required(name, "the name shown in the game", 1)
-        if any(r.get("kind") == kind and r["text"].casefold() == text.casefold() for r in rows):
+        if any(
+            r.get("kind") == kind and r.get("within") == within
+            and r["text"].casefold() == text.casefold() for r in rows
+        ):
             raise ValueError(f"Already on the route: {text}")
         row = {
             "id": state.next_id(rows, "G"),
@@ -161,11 +192,13 @@ def add(directory: Path, kind: str, names: list[str], after: str | None = None) 
             "text": text,
             "status": "open",
         }
+        if within:
+            row["within"] = within
         if after:
             row["after"] = after
         rows.append(row)
         added.append(row)
-    invalidate(rows)
+    invalidate(rows, within=within)
     state.save(directory, "goals", rows)
     return {"ok": True, "added": added}
 
@@ -187,11 +220,13 @@ def defer(directory: Path, goal_id: str, note: str) -> dict:
 def pending(rows):
     """Follow available content first, then return to deferred and blocked targets."""
     cleared = {g["id"] for g in rows if g["status"] in ("reached", "not-applicable")}
+    parents = {g["within"] for g in rows if g.get("within") and g["id"] not in cleared}
     ready = [
         g
         for g in rows
         if is_target(g)
         and g["status"] in ("open", "blocked")
+        and g["id"] not in parents
         and (not g.get("after") or g["after"] in cleared)
     ]
     return sorted(
@@ -199,13 +234,16 @@ def pending(rows):
     )
 
 
-def summary(rows):
+def summary(rows, directory: Path | None = None):
     counts = {k: dict.fromkeys(("open", "reached", "blocked", "not-applicable"), 0) for k in KINDS}
     for g in rows:
         if g.get("kind"):
             counts[g["kind"]][g["status"]] += 1
     audit = _inventory(rows)
-    return {"counts": counts, "audited": bool(audit and audit["status"] == "reached")}
+    audited = bool(audit and audit["status"] == "reached")
+    if audited and directory is not None and audit.get("critique_fingerprint"):
+        audited = audit["critique_fingerprint"] == critique_fingerprint(directory)
+    return {"counts": counts, "audited": audited}
 
 
 def _check_name(item, challenge):
@@ -232,7 +270,7 @@ def _play_frame(frame, *, include_result=False):
     stage = (frame.get("stage_before") or "").strip().casefold()
     return (
         frame.get("source") == "live"
-        and stage not in ("menu", "transition", "loading")
+        and stage not in ("menu", "transition", "loading", "access")
         and (include_result or stage != "result")
     )
 
@@ -253,7 +291,18 @@ def check_evidence(directory, rows, item, places, frames, challenge, update):
         "blocked",
     ):
         raise ValueError(f"Resolve {item['after']} first")
-    menus_count = item.get("kind") == "system" or item.get("requested") == "focus"
+    members = [g for g in rows if g.get("within") == item["id"]]
+    if item.get("requested") == "boundary" or members:
+        from .verdicts import fingerprint
+
+        if item.get("requested") == "boundary" and not any(g["status"] == "reached" for g in members):
+            raise ValueError(
+                f"Discover and play the content first with campaign route add ... --within {item['id']}"
+            )
+        if any(g["status"] in ("open", "blocked") for g in members):
+            raise ValueError(f"Finish the discoveries within {item['id']} first")
+        update["members"] = {g["id"]: fingerprint(g) for g in members}
+    menus_count = item.get("kind") == "system" or item.get("requested") in ("focus", "boundary")
     fresh = {
         location
         for location, frame in zip(update["evidence"], frames, strict=True)
@@ -306,13 +355,39 @@ def check_evidence(directory, rows, item, places, frames, challenge, update):
         raise ValueError(f"Cite a different moment than {', '.join(peers)}")
 
 
+def critique_fingerprint(directory: Path) -> str:
+    """Tie a scoped coverage claim to what the reviewer can inspect. Human votes are separate."""
+    evidence = {
+        "looks": state.load(directory, "looks", []),
+        "script": state.load(directory, "script", None),
+        "moments": [
+            {k: v for k, v in m.items() if k != "answers"}
+            for m in state.load(directory, "moments", [])
+        ],
+    }
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+
+
+def save_critique(directory: Path, name: str, data) -> None:
+    """Reopen the audit when the evidence a reviewer would see changes."""
+    state.save(directory, name, data)
+    if state.load(directory, "campaign", {}).get("scope") != "targeted":
+        return
+    rows = state.load(directory, "goals", [])
+    item = _inventory(rows)
+    if item and item["status"] == "reached" and not summary(rows, directory)["audited"]:
+        invalidate(rows)
+        item["reason"] = "Evidence changed since the last check."
+        state.save(directory, "goals", rows)
+
+
 @state.transaction
 def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]) -> dict:
     """The final cross-check is itself reviewed. New discoveries invalidate it."""
-    from . import story, verdicts
+    from . import craft, story, verdicts
 
-    rows = _full(directory)
-    if story.missing(directory):
+    mode, rows = _route(directory)
+    if mode == "full" and story.missing(directory):
         raise ValueError("Read the extracted script before the final inventory check")
     targets = [g for g in rows if is_target(g)]
     if any(g["status"] in ("open", "blocked") for g in targets):
@@ -323,20 +398,31 @@ def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]
             raise ValueError(f"Resolve open lead {lead['id']} before the inventory check")
         if lead["status"] == "wontfix":
             state.required(lead["note"], f"a reason for dismissing {lead['id']} with --lead-note")
-    have = {g["kind"] for g in rows if g.get("kind") and g["status"] == "reached"}
-    if not {"main", "ending"} <= have:
-        raise ValueError(
-            "Reach main play and an ending, or a full run and its result in an endless game"
-        )
-    missing = set(KINDS) - have
-    if set(absent) != missing:
-        raise ValueError(
-            "Explain exactly these absent kinds with --absent kind=why: "
-            + (", ".join(sorted(missing)) or "none")
-        )
-    reason = state.required(reason, "how you checked for overlooked content")
-    for k, why in sorted(absent.items()):
-        reason += f" No {k}: {state.required(why, 'why this kind is absent')}."
+    if mode == "targeted":
+        if not targets or not any(g.get("requested") and g["status"] == "reached" for g in targets):
+            raise ValueError("Reach the requested content before the inventory check")
+        if absent:
+            raise ValueError("Only Full needs --absent explanations for whole-game categories")
+        if missing := craft.missing(directory):
+            raise ValueError(missing[0])
+        if (directory / "script.json").is_file() and story.missing(directory):
+            raise ValueError("Read the relevant script or explain which lines are outside the target")
+        reason = state.required(reason, "how you checked the requested content for omissions")
+    else:
+        have = {g["kind"] for g in rows if g.get("kind") and g["status"] == "reached"}
+        if not {"main", "ending"} <= have:
+            raise ValueError(
+                "Reach main play and an ending, or a full run and its result in an endless game"
+            )
+        missing = set(KINDS) - have
+        if set(absent) != missing:
+            raise ValueError(
+                "Explain exactly these absent kinds with --absent kind=why: "
+                + (", ".join(sorted(missing)) or "none")
+            )
+        reason = state.required(reason, "how you checked for overlooked content")
+        for k, why in sorted(absent.items()):
+            reason += f" No {k}: {state.required(why, 'why this kind is absent')}."
     places = state.places(directory, at)
     if not places:
         raise ValueError("Cite the screens you checked with --at session:frame")
@@ -356,5 +442,7 @@ def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]
         leads=leads,
         closed=state.now(),
     )
+    if mode == "targeted":
+        item["critique_fingerprint"] = critique_fingerprint(directory)
     state.save(directory, "goals", rows)
     return {"ok": True, "goal": item}

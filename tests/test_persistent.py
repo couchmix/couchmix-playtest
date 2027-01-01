@@ -101,7 +101,7 @@ def test_done_is_refused_and_ending_early_leads_the_report(camp):
     summary = render_campaign(camp)
     text = (camp / "summary.md").read_text()
     assert "Stopped early. the raft sank." in summary["headline"]
-    assert text.index("Stopped early") < text.index("How far it got")
+    assert text.index("Stopped early") < text.index("Full-game coverage")
     assert "Still missing: G01" in text
     # Taking it up again clears the notice.
     update_notebook(camp, phase="deep-explore")
@@ -126,13 +126,13 @@ def test_goals_need_live_evidence_in_order(camp):
         goals.close(camp, "G02", "reached", at=["one:4"])
     goals.close(camp, "G02", "reached", at=["one:9"])
     with pytest.raises(ValueError, match="failure first"):
-        goals.close(camp, "G04", "reached", at=["one:9"])
+        goals.close(camp, "G03", "reached", at=["one:9"])
     with pytest.raises(ValueError, match="two different"):
-        goals.close(camp, "G05", "reached", at=["one:9"])
+        goals.close(camp, "G04", "reached", at=["one:9"])
     with pytest.raises(ValueError, match="save-from"):
-        goals.close(camp, "G06", "reached", at=["one:9"])
+        goals.close(camp, "G05", "reached", at=["one:9"])
     record(camp, "three", play(3), save_from="one")
-    goals.close(camp, "G06", "reached", at=["three:1"])
+    goals.close(camp, "G05", "reached", at=["three:1"])
 
 
 def test_blocked_needs_real_and_different_losses(camp):
@@ -499,18 +499,61 @@ def test_replayed_play_is_not_counted_twice(camp):
 
 
 def test_next_tells_a_newcomer_how_to_go_on(camp):
-    assert "Start a session" in briefing.next_step(camp)["next"]
+    assert "campaign resume" in briefing.next_step(camp)["next"]
     folder = record(camp, "a", play())
-    assert "continue_with" not in briefing.next_step(camp)["last_session"]
+    assert briefing.next_step(camp)["resume"]["action"] == "choose"
     (folder / "save-snapshot/save").mkdir(parents=True)
+    (folder / "save-snapshot/save/progress").write_text("stage 2")
     step = briefing.next_step(camp)
-    assert step["last_session"]["continue_with"].endswith(str(folder))
+    assert step["resume"]["action"] == "save" and step["resume"]["session"] == "a"
     assert step["last_session"]["frame"] == 12
 
 
 @needs_ffmpeg
+def test_default_full_campaign_can_finish_with_one_race_and_no_chapters(camp):
+    session = record(camp, "race", play(14), film=True)
+    assert briefing.next_step(camp)["scope"] == "full"
+    goals.close(camp, "G01", "reached", at=["race:1"])
+    course = scope.add(camp, "main", ["Rapids"])["added"][0]
+    result = scope.add(camp, "ending", ["Finish line"], after=course["id"])["added"][0]
+    lose(camp, "race", 0, 4)
+    goals.close(camp, "G03", "reached", at=["race:5"])
+    win(camp, "race", 4, 12, challenge="Rapids")
+    goals.close(camp, "G02", "reached", at=["race:12"])
+    goals.close(camp, course["id"], "reached", at=["race:12"])
+    goals.close(camp, result["id"], "reached", at=["race:13"])
+    goals.close(camp, "G04", "not-applicable", reason="One raft on a single course")
+    goals.close(camp, "G05", "not-applicable", reason="No persistent progress or settings")
+    update_notebook(camp, phase="critique")
+    story.extract(camp)
+    story.read(camp)
+    story.read(camp, note="Read all race instructions")
+    strip_session(session, 4, 7, out_path=camp / "evidence/turn.png")
+    for surface in craft.SURFACES:
+        craft.look(camp, surface, "Checked the race", at=["race:5"], images=["evidence/turn.png"])
+    moments.add(camp, "Sharp turn", "unsure", "race", 4, 7, why="Narrow gap", question="Fair?")
+    scope.audit(
+        camp, at=["race:12", "race:13"], reason="Course list and result agree",
+        absent={"side": "Linear", "mode": "Race only", "choice": "One raft", "system": "No items"},
+    )
+    assert not briefing.gate(camp)["done"]
+    for item in verdicts.packet(camp)["items"]:
+        submit(camp, item, "upheld")
+    assert briefing.gate(camp)["done"]
+    update_notebook(camp, phase="done")
+    assert "Finished" in render_campaign(camp)["headline"]
+    assert "chapter" not in (camp / "summary.md").read_text().lower()
+
+
+@needs_ffmpeg
 @pytest.mark.parametrize("expand", [False, True])
-def test_a_whole_campaign_can_finish(camp, expand):
+def test_legacy_chapter_can_finish_and_expand_without_rewriting_reviews(camp, expand):
+    # An existing six-goal campaign, including the old chapter milestone at G03.
+    old = state.load(camp, "campaign", {})
+    state.save(camp, "campaign", {**old, "scope": "chapter", "goal": "Old campaign"})
+    rows = goals.seed()
+    rows.insert(2, {"key": "chapter", "text": "Complete the first chapter", "status": "open"})
+    state.save(camp, "goals", [dict(row, id=f"G{i:02}") for i, row in enumerate(rows, 1)])
     a = record(camp, "a", play(20), film=True)
     record(camp, "b", play(4), save_from="a")
     goals.close(camp, "G01", "reached", at=["a:2"])
@@ -639,7 +682,7 @@ def test_targeted_mixed_selection_through_cli(tmp_path, game, capsys):
         "--room", "7", "--mission", "X", "--focus", "Buy a raft"
     ]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["scope"] == "targets"
+    assert result["scope"] == "targeted"
     assert result["targets"] == ["Level 1", "Level 4", "Level 5", "Room 7", "Mission X", "Buy a raft"]
     assert not (folder / "script.json").exists()
     record(folder, "a", play(20))
@@ -659,6 +702,10 @@ def test_targeted_mixed_selection_through_cli(tmp_path, game, capsys):
         goals.close(folder, "G05", "reached", at=["a:18"])
     goals.close(folder, "G05", "reached", at=["a:18"], reason="Room 7 holds a store.")
     goals.close(folder, "G07", "reached", at=["a:19"], reason="The price changed.")
+    assert not briefing.gate(folder)["done"]
+    update_notebook(folder, phase="critique")
+    craft.look(folder, "world", "Dock is visible in the fog", at=["a:4"])
+    scope.audit(folder, at=["a:18"], reason="Compared requested stops and interactions", absent={})
     assert "review" in briefing.next_step(folder)["next"]
     for name in verdicts.packet(folder)["items"]:
         submit(folder, name, "upheld")
@@ -711,10 +758,10 @@ def test_counted_rooms_need_live_play_and_names(tmp_path, game):
         goals.close(camp, "G03", "reached", at=["a:7"], **params)
 
 
-@pytest.mark.parametrize("mode", ["full", "targets"])
+@pytest.mark.parametrize("mode", ["full", "targeted"])
 def test_stuck_targets_rotate_and_never_satisfy_scope(tmp_path, game, mode):
     camp = tmp_path / mode
-    if mode == "targets":
+    if mode == "targeted":
         init_campaign(game, camp, rooms=["Dam", "Cave"])
         one, two = "G02", "G03"
     else:
@@ -722,7 +769,7 @@ def test_stuck_targets_rotate_and_never_satisfy_scope(tmp_path, game, mode):
         one, two = [g["id"] for g in scope.add(camp, "main", ["Dam", "Cave"])["added"]]
         scope.add(camp, "ending", ["Drain"], after=one)
         with pytest.raises(ValueError, match="route audit"):
-            goals.close(camp, "G07", "reached")
+            goals.close(camp, "G06", "reached")
     record(camp, "a", play(6) + play(3, "ls-left"))
     goals.close(camp, "G01", "reached", at=["a:2"])
     scope.defer(camp, one, "Return from the other bank")
@@ -739,6 +786,7 @@ def test_stuck_targets_rotate_and_never_satisfy_scope(tmp_path, game, mode):
 
 
 @pytest.mark.parametrize("kwargs", [
+    {"scope": "chapter"}, {"scope": "targeted"}, {"scope": "targets", "rooms": ["7"]},
     {"scope": "full", "rooms": ["7"]}, {"scope": "targets"}, {"count": 0}, {"count": -2},
     {"unit": "room"}, {"levels": ["1", " 1 "]}, {"focus": [" "]}, {"rooms": "123"},
 ])

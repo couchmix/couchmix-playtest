@@ -59,19 +59,45 @@ ROUTE_LABELS = {
 }
 
 
-def _route_summary(route: dict, goals: list[dict]) -> str:
+def _route_summary(route: dict, goals: list[dict], *, targeted: bool) -> str:
     counts = route["counts"].values()
     reached = sum(c["reached"] for c in counts)
     total = reached + sum(c["open"] + c["blocked"] for c in counts)
-    noun = "target" if total == 1 else "targets"
-    progress = f"Reached {reached} of {total} known {noun}." if total else "No targets recorded yet."
-    if not route["audited"]:
+    if targeted:
+        noun = "discovered route item"
+        empty = "No additional route items recorded."
+    else:
+        noun = "known target"
+        empty = "No targets recorded yet."
+    progress = (
+        f"Reached {reached} of {total} {noun}{'s' if total != 1 else ''}." if total else empty
+    )
+    inventory = next((g for g in goals if g.get("key") == "inventory"), None)
+    if not route["audited"] or not inventory or inventory["status"] != "reached":
         audit = "The inventory still needs checking."
-    elif any(g.get("key") == "inventory" and g["waiting"] for g in goals):
+    elif inventory["waiting"]:
         audit = "The inventory awaits a second opinion."
     else:
         audit = "A second agent checked the inventory."
     return f"{progress} {audit}"
+
+
+def _target_groups(goals: list[dict]):
+    """Keep each discovery under the request that defines its boundary."""
+    requests = [g for g in goals if g.get("requested")]
+    yield "Requested targets", requests
+    discoveries = {}
+    for goal in goals:
+        if goal.get("kind"):
+            discoveries.setdefault(goal.get("within"), []).append(goal)
+    for request in requests:
+        if items := discoveries.pop(request["id"], []):
+            yield f"Discoveries within {_goal_text(request, True)}", items
+    if discoveries:
+        yield "Unassigned discoveries", [g for items in discoveries.values() for g in items]
+    checks = [g for g in goals if not g.get("kind") and not g.get("requested")]
+    if checks:
+        yield "Campaign goals", checks
 
 
 def _goal_groups(route: dict | None, goals: list[dict]):
@@ -92,7 +118,9 @@ def _goal_text(goal: dict, scoped: bool) -> str:
     if not scoped:
         return goal["text"]
     after = f" (after {goal['after']})" if goal.get("after") else ""
-    text = f"{goal['id']}{after} · {goal['text']}"
+    kind = ROUTE_LABELS.get(goal.get("kind")) if goal.get("within") else None
+    label = f"{kind} · " if kind else ""
+    text = f"{goal['id']}{after} · {label}{goal['text']}"
     if goal.get("challenge") and goal["challenge"] != goal["text"]:
         text += f" — {goal['challenge']}"
     return text
@@ -137,15 +165,14 @@ def gather(directory: Path, coverage: dict) -> dict:
     campaign = state.load(directory, "campaign", {})
     findings = state.load(directory, "findings", [])
     rounds = state.load(directory, "reviews", [])
-    goal_rows = state.load(directory, "goals", [])
+    goal_rows = state.active_goals(directory)
     waiting = {i["id"] for i in verdicts.waiting(directory)}
     confirmed = [f for f in findings if f["status"] == "confirmed" and f["id"] not in waiting]
     confirmed.sort(key=lambda f: (SEVERITY_RANK[f["severity"]], f["id"]))
     reviewers = sorted({r["reviewer"] for r in rounds if r["relation"] != "self"})
-    reached = sum(g["status"] == "reached" for g in goal_rows)
     stopped = campaign.get("stopped") if campaign["phase"] == STOPPED else None
-    targeted = campaign.get("scope") == "targets"
-    route = coverage["route"] if campaign.get("scope") == "full" else None
+    targeted = campaign.get("scope") in ("targeted", "targets")
+    route = coverage.get("route")
     left = (stopped or {}).get("missing", [])
     if campaign["phase"] == "done" or (stopped and (route or targeted)):
         # Discoveries and later reviews can reopen a previously closed route.
@@ -159,17 +186,26 @@ def gather(directory: Path, coverage: dict) -> dict:
     else:
         headline = f"Still in progress ({campaign['phase']})."
     goals = [{**g, "waiting": g["id"] in waiting} for g in goal_rows]
+    if route and not route["audited"]:
+        # An edited critique can make an approved inventory obsolete without changing its row.
+        for goal in goals:
+            if goal.get("key") == "inventory" and goal["status"] == "reached":
+                goal.update(status="open", reason="Evidence changed since the last check.")
+                goal.pop("evidence", None)
     title, progress = "How far it got", ""
     if route or targeted:
         _link_losses(directory, goals)
-    if route:
-        title, progress = "Full-game coverage", _route_summary(route, goals)
-    elif targeted:
+    if targeted:
         title = "Targeted playtest"
         targets = [g for g in goals if g.get("requested")]
         count = sum(g["status"] == "reached" for g in targets)
         noun = "target" if len(targets) == 1 else "targets"
         progress = f"Reached {count} of {len(targets)} requested {noun}."
+    elif route:
+        title = "Full-game coverage"
+    if route:
+        progress = (progress + " " + _route_summary(route, goals, targeted=targeted)).strip()
+    groups = _target_groups(goals) if targeted and route else _goal_groups(route, goals)
     return {
         "campaign": campaign,
         "headline": headline,
@@ -179,8 +215,8 @@ def gather(directory: Path, coverage: dict) -> dict:
         "targeted": targeted,
         "scope_title": title,
         "progress": progress,
-        "groups": list(_goal_groups(route, goals)),
-        "reached": reached,
+        "groups": list(groups),
+        "reached": sum(g["status"] == "reached" for g in goals),
         "confirmed": confirmed,
         "unreviewed": [f for f in findings if f["status"] != "dropped" and f["id"] in waiting],
         "rejected": [r for r in rounds if r["verdict"] == "refuted" and r["relation"] != "self"],
@@ -194,18 +230,32 @@ def gather(directory: Path, coverage: dict) -> dict:
 
 
 def _time(seconds: float) -> str:
-    return f"{seconds:.0f} seconds" if seconds < 120 else f"{seconds / 60:.0f} minutes"
+    if seconds < 120:
+        return f"{seconds:g} second{'s' if seconds != 1 else ''}"
+    return f"{seconds / 60:.0f} minutes"
 
 
 def _played(c: dict) -> str:
     stages = c["seconds_by_stage"]
     menus = sum(v for k, v in stages.items() if k in ("menu", "transition"))
-    text = f"{_time(c['total_play_seconds'])} played over {c['sessions_total']} session"
+    played = _time(c["total_play_seconds"])
+    if c.get("scope") == "targeted":
+        steps = c["total_steps"]
+        played += f" within the requested targets ({steps} step{'s' if steps != 1 else ''})"
+    else:
+        played += " played"
+    text = f"{played} over {c['sessions_total']} session"
     text += "" if c["sessions_total"] == 1 else "s"
     if menus:
         text += f", {_time(menus)} of it in menus"
     if stages.get("untagged"):
         text += f", {_time(stages['untagged'])} untagged"
+    if steps := c.get("access_steps"):
+        duration = _time(c["access_seconds"])
+        text += (
+            f". Prerequisite play is counted separately "
+            f"({duration}, {steps} step{'s' if steps != 1 else ''})"
+        )
     return text + ". Replayed stretches aren't counted."
 
 

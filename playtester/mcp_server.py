@@ -49,10 +49,24 @@ TOOLS = [
             "properties": {
                 "target": {"type": "string"},
                 "directory": {"type": "string"},
-                "goal": {"type": "string"},
-                "scope": {"type": "string", "enum": list(scope.SCOPES), "description": "chapter by default, full for the whole game, targets inferred for selectors"},
-                **{k: {"type": "array", "items": {"type": "string"}} for k in ("levels", "rooms", "missions", "focus")},
-                "count": {"type": "integer", "minimum": 1, "description": "Number of distinct units to test"},
+                "goal": {"type": "string", "description": "Extra context. Use selectors to limit scope."},
+                "scope": {
+                    "type": "string",
+                    "enum": list(scope.SCOPES),
+                    "description": "Full by default. Selectors imply targeted.",
+                },
+                **{k: {"type": "array", "items": {"type": "string"}} for k in ("levels", "rooms", "missions")},
+                "focus": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Specific checks such as buying a shield. Use targets for broader requests.",
+                },
+                "targets": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Boundaries to discover and fully cover, e.g. every boss, chapters 2–4, or crafting.",
+                },
+                "count": {"type": "integer", "minimum": 1, "description": "Test the first N distinct units"},
                 "unit": {"type": "string", "description": "Singular unit for count, default level"},
                 "slug": {"type": "string"},
                 "build_dir": {"type": "string"},
@@ -205,7 +219,7 @@ TOOLS = [
                 "session": {"type": "string"},
                 "commands": {"type": "array", "items": {"type": "string"}},
                 "note": {"type": "string"},
-                "stage": {"type": "string"},
+                "stage": {"type": "string", "description": "Use access for prerequisite moves outside the requested test."},
                 "burst": {"type": "integer"},
                 "each": {"type": "boolean"},
                 "stop_on_change": {
@@ -230,6 +244,7 @@ TOOLS = [
             "properties": {
                 "session": {"type": "string"},
                 "controls": {"type": "array", "items": {"type": "string"}},
+                "stage": {"type": "string", "description": "Use access for probes outside the requested test."},
                 "hold": {"type": "integer"},
                 "rest": {"type": "integer"},
                 "stop_on_change": {"type": "boolean"},
@@ -278,7 +293,7 @@ TOOLS = [
         "name": "campaign_command",
         "description": (
             "Run any other campaign command with its command-line arguments: next, gate, resume, checkpoint, expand, route, end-early, "
-            "goal, attempt, look, story, review, moment. Example: "
+            "goal, attempt, look, story, review, moment. Use route add --within G02 for discoveries. Example: "
             '["goal", "/path/to/campaign", "close", "G01", "reached", "--at", "cold-start:18"]'
         ),
         "inputSchema": {
@@ -349,7 +364,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             args["target"],
             Path(args["directory"]),
             goal=args.get("goal"),
-            **{k: args.get(k) for k in ("scope", "levels", "rooms", "missions", "focus", "count", "unit")},
+            **{k: args.get(k) for k in ("scope", "levels", "rooms", "missions", "focus", "targets", "count", "unit")},
             slug=args.get("slug"),
             build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
             build=bool(args.get("build", False)),
@@ -444,6 +459,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
         return probe_session(
             Path(args["session"]),
             controls=args.get("controls"),
+            stage=args.get("stage"),
             hold=int(args.get("hold", 6)),
             rest=int(args.get("rest", 24)),
             stop_on_change=bool(args.get("stop_on_change", True)),

@@ -13,10 +13,6 @@ SEEDS = (
         ("Finish one whole unit: a level, race, puzzle, mission or scene. "
         "In an endless game, one full run to its score."),
     ),
-    (
-        "chapter",
-        "Finish the first chapter: the world, act, cup or group of units the game itself marks.",
-    ),
     ("setback", "Fail for real, see what the game does, and recover."),
     (
         "breadth",
@@ -56,6 +52,7 @@ def _by_key(rows, key):
 
 def _check_reached(directory: Path, rows: list[dict], goal: dict, places: list[tuple[str, int]]):
     key = goal.get("key")
+    # Only old, already saved goals can have a chapter key.
     order = ["play", "unit", "chapter"]
     if key in order[1:]:
         earlier = _by_key(rows, order[order.index(key) - 1])
@@ -95,9 +92,9 @@ def close(
     frames = [state.live_frame(directory, session, frame) for session, frame in places]
     update = {"status": status, "reason": " ".join(reason.split()), "closed": state.now()}
     if scope.is_target(goal) or goal.get("key") == "inventory":
-        scope.invalidate(rows)
+        scope.invalidate(rows, within=goal.get("within"))
     if status == "open":
-        for name in ("evidence", "reason", "closed", "attempts", "challenge", "defer", "turn"):
+        for name in ("evidence", "reason", "closed", "attempts", "challenge", "defer", "turn", "members"):
             goal.pop(name, None)
         goal["status"] = "open"
         state.save(directory, "goals", rows)
@@ -130,7 +127,7 @@ def close(
     update["evidence"] = [f"{s}:{f}" for s, f in places]
     if scope.is_target(goal):
         scope.check_evidence(directory, rows, goal, places, frames, " ".join(challenge.split()), update)
-    for field in ("attempts", "challenge", "defer", "turn"):
+    for field in ("attempts", "challenge", "defer", "turn", "members"):
         goal.pop(field, None)
     goal.update(update)
     state.save(directory, "goals", rows)
@@ -138,13 +135,14 @@ def close(
 
 
 def missing(directory: Path) -> list[str]:
-    rows = state.load(directory, "goals", [])
+    rows = state.active_goals(directory)
     mode = state.load(directory, "campaign", {}).get("scope", "chapter")
     out = [
         f"{r['id']} is {r['status']}: {r['text']}" for r in rows
-        if r.get("key") != "inventory" and (r["status"] == "open" or (mode != "chapter" and r["status"] == "blocked"))
+        if r.get("key") != "inventory"
+        and (r["status"] == "open" or (mode != "chapter" and r["status"] == "blocked"))
     ]
-    if mode == "targets":
+    if mode in ("targeted", "targets"):
         return out
     if mode == "full":
         for kind in ("main", "ending"):

@@ -24,7 +24,8 @@ def gate(directory: Path, *, running=None) -> dict:
     directory = Path(directory).resolve()
     state.need_current(directory)
     mode = state.load(directory, "campaign", {}).get("scope", "chapter")
-    targeted = mode == "targets"
+    # Older targeted ledgers predate route discovery. Keep their original gate.
+    targeted = mode in ("targeted", "targets")
     parts = {
         "play": goals.missing(directory),
         "look": [] if targeted else craft.missing(directory),
@@ -32,12 +33,16 @@ def gate(directory: Path, *, running=None) -> dict:
         "moments": [] if targeted else moments.missing(directory),
         "review": verdicts.missing(directory),
     }
-    if mode == "full":
+    if mode == "targeted":
+        parts["look"] = craft.missing(directory)
+        if (directory / "script.json").is_file():
+            parts["story"] = story.missing(directory)
+    if mode in scope.SCOPES:
         parts["inventory"] = []
         for lead in state.load(directory, "notebook", {}).get("leads", []):
             if lead["status"] == "open":
                 parts["inventory"].append(f"Resolve {lead['id']}: {lead['text']}")
-        if not scope.summary(state.load(directory, "goals", []))["audited"]:
+        if not scope.summary(state.active_goals(directory), directory)["audited"]:
             parts["inventory"].append("Check for missed content and submit campaign route audit")
     if running is None:
         running = _running(directory, state.sessions(directory))
@@ -76,7 +81,7 @@ def next_step(directory: Path) -> dict:
         }
         if mode == "chapter" and not running and (folder / "save-snapshot/save").is_dir():
             session["continue_with"] = f"live start ... --save-from {folder}"
-    rows = state.load(directory, "goals", [])
+    rows = state.active_goals(directory)
     queue = scope.pending(rows)
     scoped = mode != "chapter"
     if scoped and left["play"]:
@@ -84,7 +89,13 @@ def next_step(directory: Path) -> dict:
             task = left["play"][0]
         elif queue:
             target = queue[0]
-            task = f"Play {target['id']} · {target['text']}."
+            if target.get("requested") == "boundary":
+                task = (
+                    f"Check {target['id']} · {target['text']}. Discover and play each item with "
+                    f"campaign route add ... --within {target['id']}, then close the request."
+                )
+            else:
+                task = f"Play {target['id']} · {target['text']}."
             if target.get("defer") or target["status"] == "blocked":
                 task += (
                     f" Retry with a different approach. {target.get('defer') or target['reason']}"
@@ -102,7 +113,7 @@ def next_step(directory: Path) -> dict:
         )
     elif left["play"]:
         advice = "Start a session and play. " + left["play"][0]
-    elif mode != "targets" and campaign["phase"] in ("cold-start", "deep-explore"):
+    elif mode != "targets" and campaign["phase"] in ("cold-start", "deep-explore") and any(left.values()):
         advice = "Play goals are closed. Move on with campaign note --phase critique"
     else:
         rest = [
@@ -115,7 +126,10 @@ def next_step(directory: Path) -> dict:
     visible = rows
     parts = attempts.assess(directory)
     if scoped and len(rows) > 20:
-        visible = [g for g in rows if g.get("key")] + queue[:8]
+        # Carry the original request with its discoveries, even when the parent
+        # is waiting on a long list of children and isn't itself in the queue.
+        parents = {g["within"] for g in queue[:8] if g.get("within")}
+        visible = [g for g in rows if g.get("key") or g["id"] in parents] + queue[:8]
         left["play"] = left["play"][:8] + (
             [f"See campaign gate for {len(left['play']) - 8} more"] if len(left["play"]) > 8 else []
         )
@@ -132,6 +146,7 @@ def next_step(directory: Path) -> dict:
         "resume": plan,
         "checkpoint": notebook.get("checkpoint"),
         "next_target": queue[0] if queue else None,
+        "access_seconds": coverage.get("access_seconds", 0),
         "route": coverage.get("route"),
         "game": campaign["game"]["title"],
         "target": campaign["target"],
@@ -142,7 +157,7 @@ def next_step(directory: Path) -> dict:
         "goals": [
             {
                 k: g[k]
-                for k in ("id", "status", "text", "kind", "after", "defer", "challenge")
+                for k in ("id", "status", "text", "kind", "requested", "within", "after", "defer", "challenge")
                 if k in g
             }
             for g in visible

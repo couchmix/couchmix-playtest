@@ -109,6 +109,8 @@ def add(
         raise ValueError(f"Use 0 <= start < end <= {len(frames) - 1} for session {session}")
     # The end is cited as evidence of the outcome. It must have its own picture.
     state.live_frame(directory, session, end)
+    if any(state.is_access(row) for row in frames[start + 1 : end + 1]):
+        raise ValueError("Start the test after prerequisite access play")
     name = state.session_name(directory, session)
     for r in rows:
         if r["session"] == name and start < r["end"] and r["start"] < end and not _nested(r, challenge, start, end):

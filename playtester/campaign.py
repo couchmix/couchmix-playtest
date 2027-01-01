@@ -13,7 +13,7 @@ from . import goals as goal_book
 from . import scope as scopes
 from . import state
 from .game import FPS, load_game
-from .live import PRIMARY_CONTROLS, REPLAYED, _controls_used, live_ticks
+from .live import PRIMARY_CONTROLS, REPLAYED, _controls_used
 from .session import source_id, write_json
 from .state import transaction
 from .visuals import SAME_SCREEN_HAMMING, cluster_dhashes, dhash
@@ -49,6 +49,7 @@ def init_campaign(
     rooms: list[str] | None = None,
     missions: list[str] | None = None,
     focus: list[str] | None = None,
+    targets: list[str] | None = None,
     count: int | None = None,
     unit: str | None = None,
     games_root: Path | None = None,
@@ -61,7 +62,8 @@ def init_campaign(
     if (directory / "campaign.json").exists():
         raise ValueError(f"Campaign already exists at {directory}")
     scope, requests = scopes.select(
-        scope=scope, levels=levels, rooms=rooms, missions=missions, focus=focus, count=count, unit=unit
+        scope=scope, levels=levels, rooms=rooms, missions=missions, focus=focus,
+        targets=targets, count=count, unit=unit,
     )
     game = load_game(
         target,
@@ -81,15 +83,9 @@ def init_campaign(
         "updated": _now(),
         "phase": "cold-start",
         "target": str(target),
-        "goal": goal
-        or {
-            "targets": "Test each requested target in play and record an observation for each one.",
-            "full": scopes.FULL_GOAL,
-        }.get(scope)
-        or (
-            "Explore the game persistently through Couchmix to uncover graphics/UI defects, "
-            "nonsensical dialogue or missions, and gameplay/feel/balance issues — and identify "
-            "what genuinely feels fun and worth preserving."
+        "goal": goal or (
+            scopes.FULL_GOAL if scope == "full"
+            else "Explore everything within each requested target and verify its coverage."
         ),
         "game": game.serializable(),
         "source": source_id(game),
@@ -137,12 +133,15 @@ def _check_phase(directory: Path, campaign: dict, phase: str):
     if phase in ("critique", "confirm"):
         rows = state.load(directory, "goals", [])
         live = sum(
-            1 for _, t in state.sessions(directory) for r in t["frames"] if r.get("source") == "live"
+            1 for _, t in state.sessions(directory) for r in t["frames"]
+            if r.get("source") == "live" and not state.is_access(r)
         )
-        if rows[0]["status"] != "reached" or live < BLIND_STEPS:
+        # A small targeted interaction can be complete in fewer than ten moves.
+        required = 1 if campaign.get("scope") == "targeted" else BLIND_STEPS
+        if rows[0]["status"] != "reached" or live < required:
             raise ValueError(
                 f"Play first. Critique opens once {rows[0]['id']} is reached and at least "
-                f"{BLIND_STEPS} live moves are recorded ({live} so far)"
+                f"{required} in-scope live moves are recorded ({live} so far)"
             )
     if phase == "done":
         from .briefing import gate
@@ -170,8 +169,8 @@ def update_notebook(
     """Update persistent campaign working memory across agent turns."""
     directory = directory.resolve()
     campaign, notebook, _ = load_campaign(directory)
-    full = campaign.get("scope") == "full"
-    previous_leads = scopes.lead_claims(notebook) if full and (add_leads or close_lead) else None
+    audited = campaign.get("scope") in scopes.SCOPES
+    previous_leads = scopes.lead_claims(notebook) if audited and (add_leads or close_lead) else None
     if phase is not None:
         if phase not in PHASES:
             raise ValueError(f"Invalid phase {phase!r}. Choose from: {', '.join(PHASES)}")
@@ -204,11 +203,11 @@ def update_notebook(
         matched = next((x for x in notebook["leads"] if x["id"].upper() == lid.upper()), None)
         if not matched:
             raise ValueError(f"Unknown lead {lid!r}")
-        if full and status == "wontfix":
+        if audited and status == "wontfix":
             resolution = state.required(
                 resolution, f"a reason for dismissing {lid} with --lead-note"
             )
-        if full and matched["status"] != status:
+        if audited and matched["status"] != status:
             matched["note"] = ""
         matched["status"] = status
         if resolution:
@@ -265,6 +264,7 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
     all_errors: list[str] = []
     total_steps = 0
     total_ticks = 0
+    access_steps = access_ticks = 0
     completed = 0
     fps_samples: list[float] = []
     session_rows = []
@@ -274,6 +274,8 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
         frames = trace.get("frames", [])
         s_hashes: list[str] = []
         for row in frames if visuals else ():
+            if state.is_access(row):
+                continue
             h = row.get("dhash")
             if not h:
                 fpath = sdir / row["file"]
@@ -283,16 +285,25 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
             if h:
                 s_hashes.append(h)
                 all_hashes.append(h)
-        # Replayed inputs repeat play that another session already counted.
-        played = [row for row in frames if row.get("source") not in REPLAYED]
+        # Access and replay both get the player into position. Only in-scope play
+        # counts toward coverage. Retain the time spent reaching the requested area.
+        played = []
+        ticks = 0
+        for before, row in pairwise(frames):
+            if row.get("source") in REPLAYED:
+                continue
+            duration = row["ticks"] - before["ticks"]
+            if state.is_access(row):
+                access_steps += 1
+                access_ticks += duration
+                continue
+            played.append(row)
+            ticks += duration
+            stage = row.get("stage_before") or "untagged"
+            by_stage[stage] = by_stage.get(stage, 0) + duration
         used = _controls_used(played)
         all_controls.update(used)
-        steps = max(0, len(played) - 1)
-        ticks = live_ticks(frames)
-        for before, row in pairwise(frames):
-            if row.get("source") not in REPLAYED:
-                stage = row.get("stage_before") or "untagged"
-                by_stage[stage] = by_stage.get(stage, 0) + row["ticks"] - before["ticks"]
+        steps = len(played)
         total_steps += steps
         total_ticks += ticks
         if trace.get("state") == "complete":
@@ -347,6 +358,8 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
         "sessions_total": len(traces),
         "sessions_complete": completed,
         "total_steps": total_steps,
+        "access_steps": access_steps,
+        "access_seconds": round(access_ticks / FPS, 1),
         "total_play_seconds": round(total_ticks / FPS, 1),
         "seconds_by_stage": {
             k: round(v / FPS, 1) for k, v in sorted(by_stage.items(), key=lambda x: -x[1])
@@ -366,9 +379,9 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
         "sessions": session_rows,
     }
     coverage["scope"] = campaign.get("scope", "chapter")
-    if coverage["scope"] == "full":
-        coverage["route"] = scopes.summary(state.load(directory, "goals", []))
-    elif coverage["scope"] == "targets":
+    if coverage["scope"] in scopes.SCOPES:
+        coverage["route"] = scopes.summary(state.load(directory, "goals", []), directory)
+    if coverage["scope"] in ("targets", "targeted"):
         coverage["targets"] = [g for g in state.load(directory, "goals", []) if g.get("requested")]
     if visuals:
         write_json(directory / "coverage.json", coverage)

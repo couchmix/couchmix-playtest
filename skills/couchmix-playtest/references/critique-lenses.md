@@ -1,6 +1,6 @@
 # Critique Lenses for Game Playtesting
 
-Use these lenses while you look, read and write findings. Distinguish **observed in live play** from **found in read-only asset/code audit** and **reproduced defect** from **taste judgment**.
+Apply these questions across the game for Full, or inside each request for Targeted. Give both scopes the same scrutiny. Keep unrelated access play separate. Say what you saw in live play, what you found in a read-only review of text or code, what you reproduced and where you are expressing a preference.
 
 ## 1. Graphics, Animation & UI (`graphics`, `ui`)
 
@@ -20,7 +20,7 @@ Inspect at three scales (matching `couchmix-slop-check`):
 
 ## 2. Dialogue, Writing & Missions (`dialogue`, `mission`)
 
-Audit both what appeared on screen during play AND (in Phase 3, if local repo is available) the game's player-facing text/mission data:
+Compare what appeared on screen with player-facing text and mission data once you reach critique. In Targeted, follow the branches and outcomes inside the request.
 - **Sense & continuity**:
   - Does every line make sense in the scene where it appears? Look for characters referencing things that haven't happened, contradicting prior lines, repeating themselves, or breaking the world's rules.
   - Check for untranslated keys, template placeholders (`{player}`, `TODO`, `Lorem`), typos, or cut-off dialogue boxes.
@@ -42,4 +42,4 @@ Audit both what appeared on screen during play AND (in Phase 3, if local repo is
   - **Difficulty curve**: Are early encounters fair and readable, or do off-screen hits, unclear hazards, or sudden damage spikes kill without warning?
   - **Choice value**: Are weapons, characters, routes, or upgrades meaningfully differentiated, or is one strictly dominant / another completely useless?
   - **Economy & pacing**: Does score, health, ammo, currency, or progression feel rewarding, or tedious/broken?
-- **Fun**: not yours to certify. Pick stretches with `campaign moment add`, both the best and the ones that drag, and leave the verdict to a person.
+- **Fun**. Give a person a chance to judge promising and frustrating stretches for themselves. Use `campaign moment <camp> add` for at least one Full clip, or for a relevant Targeted clip when useful.

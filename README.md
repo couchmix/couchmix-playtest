@@ -15,15 +15,9 @@ Point it at **any** Couchmix game directory, repository, or `.tar.gz` release ar
 
 ### 1. Playtest campaign (recommended)
 
-Ask Claude, Codex or Gemini to playtest a game with the `couchmix-playtest` skill. The agent plays through the real Couchmix runtime with the game frozen while it thinks. With no scope specified, a chapter campaign can only be called done when:
+Ask Claude, Codex or Gemini to “playtest Nonsense” with the `couchmix-playtest` skill. The agent plays the game through Couchmix, which pauses while the agent thinks.
 
-- its goals are closed: real play, a finished level, a finished first chapter, a failure, several characters, a save, and at least two goals specific to the game
-- every surface was looked at on purpose, including motion from film strips
-- the game's text was read in order
-- a second agent checked the findings and goal claims, and set each severity
-- there are clips for you to judge, because the agent can't tell you what's fun
-
-Otherwise the report opens with what's missing. How it works: [docs/persistent-campaigns.md](docs/persistent-campaigns.md).
+**Full** is the default. The agent explores the whole game, including optional paths and what unlocks after the first ending. **Targeted** covers the part you name, such as three levels, every boss or crafting. Both use the same persistence, live evidence, checks for missed content and independent review. The report leads with anything unfinished.
 
 ```bash
 ./playtest campaign init hullrot --out runs/campaigns/hullrot-pass
@@ -32,7 +26,7 @@ Otherwise the report opens with what's missing. How it works: [docs/persistent-c
 ./playtest campaign report runs/campaigns/hullrot-pass    # summary.md and index.html
 ```
 
-All commands: [skills/couchmix-playtest/references/live-tools.md](skills/couchmix-playtest/references/live-tools.md). Clips need `ffmpeg` on the path.
+See [how campaigns work](docs/persistent-campaigns.md) and the [command reference](skills/couchmix-playtest/references/live-tools.md). Clips need `ffmpeg` on the path.
 
 ### Play in fewer turns
 
@@ -46,20 +40,24 @@ Commands in a batch run continuously at 1×. The game freezes for the next decis
 
 ### Choose how much to test
 
-Tell the agent “test the whole game”, “test three levels”, or “test levels 1, 4 and 5, room 7 and mission X”. The installed skill translates the request into a campaign. The same choices are available directly.
+Tell the agent what to test in your own words. For the CLI, omit selectors for Full or supply selectors to choose Targeted. You can spell these out as `--scope full` or `--scope targeted`. Targeted needs at least one selector.
 
-```bash
-./playtest campaign init nonsense --scope full
-./playtest campaign init nonsense --count 1
-./playtest campaign init nonsense --count 3
-./playtest campaign init nonsense --level 3
-./playtest campaign init nonsense --levels 1,4,5 --room 7 --mission X
-./playtest campaign init nonsense --focus "Try the crusher as Barb" --focus "Swap weapons while running"
-```
+| What to ask | Command |
+| --- | --- |
+| Playtest Nonsense | `./playtest campaign init nonsense` |
+| Test the first three levels | `./playtest campaign init nonsense --count 3` |
+| Test level 3 | `./playtest campaign init nonsense --level 3` |
+| Test levels 1, 4 and 5, room 7 and mission X | `./playtest campaign init nonsense --levels 1,4,5 --room 7 --mission X` |
+| Test the first world | `./playtest campaign init nonsense --target "First world"` |
+| Test chapters 2–4 in a game with chapters | `./playtest campaign init <game> --target "Chapters 2–4"` |
+| Test every boss and the crafting system | `./playtest campaign init <game> --target "Every boss" --target "Crafting"` |
+| Check one specific interaction | `./playtest campaign init nonsense --focus "Swap weapons while running"` |
 
-A count defaults to distinct levels in game order. Use `--unit race` or another singular noun for other content. Explicit targets replace the chapter checklist. Each needs live evidence, an observation and independent review. Levels and missions need a completed attempt. Use `--focus` for a specific interaction. Prerequisite play may be necessary when the game locks later content.
+Use `--count 1` for a single level. A count means distinct units in game order. Use `--unit race` or another singular noun to change the unit.
 
-A full campaign tracks every known main stage, side path, mode, playable choice, system and ending. The agent checks the list against the game after blind play. New discoveries reopen the check. Blocked content keeps both full and targeted runs incomplete. See [playing the whole game](skills/couchmix-playtest/references/full-game.md).
+For a list the agent needs to discover, use `--target` once per request, such as `--target "Every dialogue branch in mission X"`. The agent adds each discovery to the [route](skills/couchmix-playtest/references/full-game.md) and tests it before closing the request. For example, if “Every boss” is G02, use `./playtest campaign route <camp> add main "Forest boss" --within G02`.
+
+The agent tags prerequisite play with `--stage access` and reports it separately. Both scopes require a final check against the game and a second agent's review. A blocked request keeps the campaign incomplete.
 
 ```bash
 ./playtest campaign expand <camp>                     # extend a shorter campaign to the whole game
