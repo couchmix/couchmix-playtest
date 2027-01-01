@@ -131,7 +131,7 @@ def _extract_archive(archive: Path, dest: Path) -> Path:
     raise RuntimeError(f"Archive {archive} does not contain a root couchmix.json")
 
 
-def validate_save_tree(root: Path) -> bool:
+def validate_save_tree(root: Path, *, strip_shader_links=False) -> bool:
     """Check the two game-writable directories without following links. Return whether populated."""
     if root.is_symlink() or not root.is_dir():
         raise ValueError(f"Expected a save directory, not a link or missing path: {root}")
@@ -150,6 +150,15 @@ def validate_save_tree(root: Path) -> bool:
                     pending.append(Path(entry.path))
                 elif entry.is_file(follow_symlinks=False):
                     populated = True
+                elif strip_shader_links and entry.is_symlink():
+                    # Godot launchers link their two caches into the jail. Drop only
+                    # those raw targets in the disposable tree after the game exits.
+                    target = Path(os.readlink(entry.path))
+                    if entry.name not in ("shader_cache", "vulkan") or target != Path(
+                        "/var/cache/shaders/godot", entry.name
+                    ):
+                        raise ValueError(f"Save contains a link or special file: {entry.path}")
+                    os.unlink(entry.path)
                 else:
                     raise ValueError(f"Save contains a link or special file: {entry.path}")
     return populated
@@ -783,7 +792,7 @@ class CouchmixRuntime:
 
     def _export_saves(self):
         """Only publish a complete, validated copy after the game has stopped writing."""
-        validate_save_tree(self.work)
+        validate_save_tree(self.work, strip_shader_links=True)
         dest = self.save_export
         if dest.exists() or dest.is_symlink():
             raise ValueError(f"Save export already exists: {dest}")
