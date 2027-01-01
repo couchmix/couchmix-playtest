@@ -325,6 +325,7 @@ def parser():
     cfu.add_argument("--fix")
     cfu.add_argument("--verify")
     cfu.add_argument("--evidence", nargs="+")
+    cfu.add_argument("--drop-evidence", nargs="+", help="Detach files that turned out not to show it")
     cfu.add_argument("--repro", nargs="+")
     cfu.add_argument("--source")
     cfu.add_argument("--claim", choices=["", *CLAIMS])
@@ -798,6 +799,7 @@ def run_campaign_cmd(args):
                 lines=args.lines,
                 session=args.session,
                 frames=args.frames,
+                drop_evidence=args.drop_evidence,
             )
             print(json.dumps(res, indent=2, ensure_ascii=False))
         elif fcmd == "list":

@@ -286,6 +286,10 @@ def test_naming_the_frames_later_links_their_pictures(camp):
     finding(camp, session="", frames=[], source_ref="hat.gd:3")
     row = update_finding(camp, "F01", session="a", frames=[4])["finding"]
     assert row["evidence_files"] == ["sessions/a/screens/004.jpg"]
+    row = update_finding(camp, "F01", frames=[5], drop_evidence=["sessions/a/screens/004.jpg"])["finding"]
+    assert row["evidence_files"] == ["sessions/a/screens/005.jpg"]
+    with pytest.raises(ValueError, match="isn't attached"):
+        update_finding(camp, "F01", drop_evidence=["sessions/a/screens/004.jpg"])
 
 
 def test_an_unclear_finding_can_be_refiled(camp):

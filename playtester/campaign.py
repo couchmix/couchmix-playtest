@@ -492,6 +492,7 @@ def update_finding(
     lines: list[str] | None = None,
     session: str | None = None,
     frames: list[int] | None = None,
+    drop_evidence: list[str] | None = None,
 ) -> dict:
     directory = directory.resolve()
     campaign, _, findings = load_campaign(directory)
@@ -534,6 +535,10 @@ def update_finding(
         target["recommendation"] = recommendation.strip()
     if verification is not None:
         target["verification"] = verification.strip()
+    for rel in drop_evidence or []:
+        if rel not in target["evidence_files"]:
+            raise ValueError(f"{rel} isn't attached. Attached: {', '.join(target['evidence_files']) or 'nothing'}")
+        target["evidence_files"].remove(rel)
     if evidence_files:
         for rel in _normalize_evidence(directory, evidence_files):
             if rel not in target["evidence_files"]:

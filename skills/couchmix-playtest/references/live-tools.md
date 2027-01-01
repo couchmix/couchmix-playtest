@@ -52,7 +52,8 @@ Format: `<controls>:<hold_ticks>[:<release_ticks>]` at **60 ticks = 1 second**.
 ./playtest campaign finding <camp> add --title ... --category ... --severity ... --summary ... \
   [--impact ...] [--fix ...] [--session <name> --frames 5 6] [--evidence <file>...] [--repro <inputs>...] \
   [--source path:line] [--lines T0012] [--claim difficulty|structure --challenge "..."]
-./playtest campaign finding <camp> update F01 [--status dropped] [--summary "..."] [any flag from add]
+./playtest campaign finding <camp> update F01 [--status dropped] [--summary "..."] [any flag from add] \
+  [--drop-evidence sessions/a/screens/004.jpg]   # after a reviewer calls part of it wrong
 ./playtest campaign finding <camp> list
 
 ./playtest campaign moment <camp> add "<title>" --guess delight|tedium|unsure --session <name> \
