@@ -107,27 +107,46 @@ def next_step(directory: Path) -> dict:
             session["continue_with"] = f"live start ... --save-from {folder}"
     rows = state.active_goals(directory)
     predictions = state.load(directory, "impressions", [])
-    queue = scope.pending(rows)
+    queue = scope.pending(rows, directory)
     scoped = mode != "chapter"
     if scoped and left["play"]:
+        awaiting_block = False
         if rows[0]["status"] == "open":
             task = left["play"][0]
         elif queue:
             target = queue[0]
-            if target.get("requested") == "boundary" and not target.get("counted"):
+            if target["status"] == "blocked" and target.get("finding"):
+                awaiting_block = True
+                pair = {target["id"], target["finding"]}
+                if any(item["id"] in pair for item in verdicts.waiting(directory)):
+                    task = (
+                        f"Check {target['id']} and the linked {target['finding']} with campaign review CAMPAIGN packet. "
+                        "Resume play if the defect does not prevent this goal."
+                    )
+                else:
+                    task = (
+                        f"Retry {target['id']}. The linked {target['finding']} no longer verifies this block. "
+                        "Reopen the goal for play or link the updated evidence and request another review."
+                    )
+            elif target.get("after") and state.pick(rows, target["after"], "prerequisite")["status"] == "blocked":
+                task = (
+                    f"Check other ways to reach {target['id']} · {target['text']}. "
+                    f"If {target['after']} also prevents this goal, document and review its block separately."
+                )
+            elif target.get("requested") == "boundary" and not target.get("counted"):
                 task = (
                     f"Check {target['id']} · {target['text']}. Discover and play each item with "
                     f"campaign route CAMPAIGN add ... --within {target['id']}, then close the request."
                 )
             else:
                 task = f"Play {target['id']} · {target['text']}."
-            if target.get("defer") or target["status"] == "blocked":
+            if not awaiting_block and (target.get("defer") or target["status"] == "blocked"):
                 task += (
                     f" Retry with a different approach. {target.get('defer') or target['reason']}"
                 )
         else:
             task = left["play"][0]
-        advice = f"{task} " + (
+        advice = task if awaiting_block else f"{task} " + (
             plan["reason"]
             if plan["action"] == "choose"
             else "Use campaign resume, inspect the screen and continue."

@@ -66,7 +66,7 @@ Use `--count 1` for a single level. A count means distinct units in game order. 
 
 For a list the agent needs to discover, use `--target` once per request, such as `--target "Every dialogue branch in mission X"`. The agent adds each discovery to the [route](skills/couchmix-playtest/references/full-game.md) and tests it before closing the request. For example, if “Every boss” is G02, use `./playtest campaign route <camp> add main "Forest boss" --within G02`.
 
-The agent tags prerequisite play with `--stage access` and reports it separately. Both scopes require a final check against the game and a second agent's review. A blocked request keeps the campaign incomplete.
+The agent tags prerequisite play with `--stage access` and reports it separately. Both scopes require a final check against the game and a second agent's review. If a defect prevents a request, the reviewer must [confirm the blocker and its effect on that request](skills/couchmix-playtest/references/full-game.md#persist-through-obstacles). The campaign can then finish with a visible coverage gap. Losses alone leave the request unfinished.
 
 ```bash
 ./playtest campaign expand <camp>                     # extend a shorter campaign to the whole game

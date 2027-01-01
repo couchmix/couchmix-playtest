@@ -45,7 +45,8 @@ Full is the default. Any selector implies Targeted. If you specify `--scope targ
 ./playtest campaign route <camp> add main "Beat Smokestack"  # add --within for a request
 ./playtest campaign goal <camp> close G02 reached --at session:frame [--at session:frame] --reason "..." [--challenge "..."]
 ./playtest campaign goal <camp> close G05 not-applicable --reason "..." [--at session:frame]
-./playtest campaign goal <camp> close G03 blocked --challenge "1-4" --reason "..."
+./playtest campaign goal <camp> close G03 blocked --challenge "1-4" --reason "..."  # repeated losses, still due
+./playtest campaign goal <camp> close G03 blocked --finding F01 --reason "..."  # game defect, needs review
 ./playtest campaign goal <camp> reopen G02
 
 ./playtest campaign attempt <camp> add "<challenge>" --outcome win|loss|score|abandoned \

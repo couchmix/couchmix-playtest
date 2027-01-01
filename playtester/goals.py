@@ -119,17 +119,20 @@ def multiplayer_interruption(directory: Path, trace: dict) -> str | None:
     return None
 
 
-def _block_finding(directory: Path, finding_id: str) -> dict:
+def _block_finding(directory: Path, finding_id: str, *, multiplayer: bool) -> dict:
     entry = state.pick(state.load(directory, "findings", []), finding_id, "finding")
     if entry["status"] == "dropped" or not entry.get("session"):
-        raise ValueError("Link a current finding with live multiplayer evidence")
+        raise ValueError("Link a current finding with live evidence")
     trace = state.read_trace(directory, entry["session"])
-    allowed = {2, roster.local_limit(state.load(directory, "campaign", {})["game"]["players"])}
-    if len(roster.signature(trace)) not in allowed:
-        raise ValueError("Link a finding from a 2P or maximum-player session")
+    if multiplayer:
+        allowed = {2, roster.local_limit(state.load(directory, "campaign", {})["game"]["players"])}
+        if len(roster.signature(trace)) not in allowed:
+            raise ValueError("Link a finding from a 2P or maximum-player session")
     if entry.get("seen_in_play") and entry["frames"]:
         for number in entry["frames"]:
             state.live_frame(directory, entry["session"], number, allow_access=True)
+    elif not multiplayer:
+        raise ValueError("A route blocker needs live frames showing where progress stops")
     elif not entry.get("interrupted_session") or (
         entry["interrupted_session"] != multiplayer_interruption(directory, trace)
     ):
@@ -141,13 +144,25 @@ def confirmed_block(directory: Path, goal: dict) -> bool:
     """A changed, dropped or independently rejected finding no longer excuses the gap."""
     from .verdicts import fingerprint, standing
 
-    if goal.get("key") != "multiplayer" or goal["status"] != "blocked" or not goal.get("finding"):
+    if goal["status"] != "blocked" or not goal.get("finding"):
+        return False
+    multiplayer = goal.get("key") == "multiplayer"
+    if not multiplayer and not scope.is_target(goal):
         return False
     try:
-        finding = _block_finding(directory, goal["finding"])
-    except ValueError:
+        finding = _block_finding(directory, goal["finding"], multiplayer=multiplayer)
+    except (OSError, ValueError):
         return False
-    review = standing(finding, state.load(directory, "reviews", []))
+    rounds = state.load(directory, "reviews", [])
+    review = standing(finding, rounds)
+    if not multiplayer:
+        # A real bug can still be unrelated to the requested destination.
+        # Require a separate judgment of the link as well as the defect.
+        link = standing(goal, rounds)
+        if not link or link["verdict"] != "upheld":
+            return False
+        if not review or review["verdict"] != "upheld" or review["severity"] != "blocker":
+            return False
     return bool(
         finding["status"] == "confirmed"
         and fingerprint(finding) == goal.get("finding_fingerprint")
@@ -215,10 +230,14 @@ def close(
     if goal.get("key") == "inventory" and status != "open":
         raise ValueError("Use campaign route CAMPAIGN audit to check the complete inventory")
     multiplayer = goal.get("key") == "multiplayer"
-    if finding is not None and not (multiplayer and status == "blocked"):
-        raise ValueError("Use --finding only for a blocked multiplayer goal")
+    if finding is not None and not (status == "blocked" and (multiplayer or scope.is_target(goal))):
+        raise ValueError("Use --finding only for a blocked route, target or multiplayer goal")
     places = state.places(directory, at)
-    frames = [state.live_frame(directory, session, frame) for session, frame in places]
+    allow_access = status == "blocked" and finding is not None
+    frames = [
+        state.live_frame(directory, session, frame, allow_access=allow_access)
+        for session, frame in places
+    ]
     update = {"status": status, "reason": " ".join(reason.split()), "closed": state.now()}
     if scope.is_target(goal) or goal.get("key") == "inventory":
         scope.invalidate(rows, within=goal.get("within"))
@@ -245,11 +264,13 @@ def close(
         if multiplayer:
             raise ValueError("This game advertises multiplayer. Reach it or document the block")
         state.required(reason, "a reason a second reviewer could check")
-    elif multiplayer:
+    elif multiplayer or finding is not None:
         from .verdicts import fingerprint
 
-        state.required(reason, "where multiplayer stops and what was tried")
-        entry = _block_finding(directory, state.required(finding, "a multiplayer --finding ID", 1))
+        state.required(reason, "where play stops and what was tried")
+        entry = _block_finding(
+            directory, state.required(finding, "a --finding ID", 1), multiplayer=multiplayer
+        )
         update.update(finding=entry["id"], finding_fingerprint=fingerprint(entry))
         if not places:
             places = [(entry["session"], number) for number in entry["frames"]]
@@ -293,6 +314,12 @@ def missing(directory: Path) -> list[str]:
                     out.append(
                         f"{row['id']} is blocked. Link a current, independently confirmed "
                         f"multiplayer finding (currently {row.get('finding') or 'none'})"
+                    )
+            elif mode in scope.SCOPES and scope.is_target(row) and row.get("finding"):
+                if not confirmed_block(directory, row):
+                    out.append(
+                        f"{row['id']} is blocked. An independent reviewer must uphold "
+                        f"{row['finding']} as a blocker and verify that it prevents this target."
                     )
             else:
                 out.append(f"{row['id']} is blocked: {row['text']}")

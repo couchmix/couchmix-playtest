@@ -442,6 +442,10 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
             f"Multiplayer blocked ({g['finding']}). {g['reason']}"
             for g in rows if g.get("key") == "multiplayer" and g["status"] == "blocked"
         ]
+        coverage["gaps"] += [
+            f"Blocked {g['id']} · {g['text']} ({g['finding']}). {g.get('reason', '')}".rstrip()
+            for g in rows if scopes.is_target(g) and g["status"] == "blocked" and g.get("finding")
+        ]
         if gap := campaign.get("blind_impression_gap"):
             coverage["gaps"].append(gap)
         advertised = campaign["game"].get("players", 1)

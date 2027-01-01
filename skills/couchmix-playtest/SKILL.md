@@ -74,7 +74,7 @@ Close G01 with live evidence of play within scope, or the requested menu interac
 
 When the game supports multiple players in Full, or the user asks to test with others, follow the [multiplayer guide](references/multiplayer.md). Set `--players 2` or `--players p1,guest` at campaign creation for a requested roster. One agent drives all pads. Use `p2=a:6:20` for pad 2 and `p1=ls-left,p2=ls-right:30` for simultaneous movement. Confirm each player actually joins.
 
-For Full, complete a real 2P unit. Check controls, HUD and frame pacing at the game's local maximum (up to four players). Cite each pad acting alone in gameplay with `--stage play`. Keep solo difficulty evidence separate. Only the dedicated multiplayer goal allows a linked, independently upheld blocking defect to satisfy the gate while retaining the coverage gap.
+For Full, complete a real 2P unit. Check controls, HUD and frame pacing at the game's local maximum (up to four players). Cite each pad acting alone in gameplay with `--stage play`. Keep solo difficulty evidence separate. If a defect prevents this check, follow the [multiplayer evidence rules](references/multiplayer.md#when-multiplayer-itself-is-broken).
 
 ### Choose the pace
 
@@ -108,9 +108,9 @@ Use an exact screen for goal results whenever possible. A film sample can show s
   --from 18 --to 64 --approach "run and jump, no weapon" --variant character=Barb --cause "crane hook"
 ```
 
-Cite the frame that shows the result and explain what happened, e.g. `campaign goal <camp> close G02 reached --at cold-start:142 --reason "The raft docked and the gate opened"`. For levels, missions and main route entries, cite the end of one unassisted win or score. Include `--challenge "actual name"` for counted rooms or other units without an attempt. Enter a requested room and exercise its interactions. Demonstrate each specific check. Include a distinct relevant frame for each goal of the same kind.
+Cite the frame that shows the result and explain what happened, e.g. `campaign goal <camp> close G02 reached --at cold-start:142 --reason "The raft docked and the gate opened"`. For levels, missions and main route entries, cite the end of one unassisted win or score. If the result is on a menu, repeat `--at` to include the gameplay outcome from the same attempt. Give separate wins distinct names and goals. Include `--challenge "actual name"` for counted rooms or other units without an attempt. Enter a requested room and exercise its interactions. Demonstrate each specific check. Include a distinct relevant frame for each goal of the same kind.
 
-Reserve `not-applicable` for genuinely absent features and explain why. For stress checks explain individual omissions with `campaign stress <camp> absent`. Leave a locked request open. Ordinary `blocked` claims require three solo losses in at least two genuinely different ways. Keep trying after the third loss. The dedicated [multiplayer goal](references/multiplayer.md#when-multiplayer-itself-is-broken) has its own review rule.
+Reserve `not-applicable` for genuinely absent features and explain why. For stress checks explain individual omissions with `campaign stress <camp> absent`. Leave a locked request open. Ordinary `blocked` claims require three solo losses in at least two genuinely different ways. Keep trying after the third loss. If a game defect prevents a specific route or target, [document the block](references/full-game.md#persist-through-obstacles). Only independent confirmation of the defect as a blocker and its effect on this goal can settle it. Blocked content remains a coverage gap. The dedicated [multiplayer goal](references/multiplayer.md#when-multiplayer-itself-is-broken) has its own review rule.
 
 ## 2. Look
 
@@ -170,7 +170,7 @@ Read the lines in context. Do they fit the moment, agree on names, give instruct
 
 ## 5. Audit and get a second opinion
 
-In both scopes, resolve open leads and compare the route with the game. Add missed goals and play them. Submit a [route audit](references/full-game.md#check-for-omissions) with `--at` and `--reason`. Explain how you checked completeness, including relevant visuals, motion and text. Only Full requires an ending or equivalent result and `--absent kind=why` for missing route kinds.
+In both scopes, resolve open leads and compare the route with the game. Add missed goals and play them. Submit a [route audit](references/full-game.md#check-for-omissions) with `--at` and `--reason`. Explain how you checked completeness, including relevant visuals, motion and text. For Full, verify an ending or equivalent result and explain missing route kinds with `--absent kind=why`. A confirmed blocker can explain an inaccessible ending. Leave that ending marked blocked.
 
 `campaign review <camp> packet` writes your claims and evidence without your severity. Give that file's path to a **different agent**, preferably another model or a fresh subagent. Ask it to inspect the evidence, challenge omissions in the inventory, and submit verdicts. Don't argue your case. Don't submit verdicts yourself under another name.
 

@@ -267,17 +267,29 @@ def defer(directory: Path, goal_id: str, note: str) -> dict:
     return {"ok": True, "goal": item}
 
 
-def pending(rows):
+def pending(rows, directory=None):
     """Follow available content first, then return to deferred and blocked targets."""
-    cleared = {g["id"] for g in rows if g["status"] in ("reached", "not-applicable")}
-    parents = {g["within"] for g in rows if g.get("within") and g["id"] not in cleared}
+    from .goals import confirmed_block
+
+    # A verified block lets us investigate dependents. It never gives them
+    # credit or satisfies the prerequisite for claiming a win in check_evidence.
+    resolved = {
+        g["id"] for g in rows
+        if g["status"] in ("reached", "not-applicable")
+        or (directory and is_target(g) and confirmed_block(directory, g))
+    }
+    parents = {
+        g["within"] for g in rows
+        if g.get("within") and g["id"] not in resolved
+    }
     ready = [
         g
         for g in rows
         if is_target(g)
         and g["status"] in ("open", "blocked")
+        and g["id"] not in resolved
         and g["id"] not in parents
-        and (not g.get("after") or g["after"] in cleared)
+        and (not g.get("after") or g["after"] in resolved)
     ]
     return sorted(
         ready, key=lambda g: (bool(g.get("turn") or g["status"] == "blocked"), g.get("turn", 0))
@@ -285,6 +297,8 @@ def pending(rows):
 
 
 def summary(rows, directory: Path | None = None):
+    from .goals import confirmed_block
+
     counts = {k: dict.fromkeys(("open", "reached", "blocked", "not-applicable"), 0) for k in KINDS}
     for g in rows:
         if g.get("kind"):
@@ -293,6 +307,11 @@ def summary(rows, directory: Path | None = None):
     audited = bool(audit and audit["status"] == "reached")
     if audited and directory is not None and audit.get("critique_fingerprint"):
         audited = audit["critique_fingerprint"] == critique_fingerprint(directory)
+    if audited and directory is not None:
+        audited = all(
+            confirmed_block(directory, g)
+            for g in rows if is_target(g) and g["status"] == "blocked" and g.get("finding")
+        )
     return {"counts": counts, "audited": audited}
 
 
@@ -360,7 +379,10 @@ def check_evidence(directory, rows, item, places, frames, challenge, update):
         if menus_count or play_frame(frame, include_result=True)
     }
     if not fresh:
-        raise ValueError("Cite actual play, e.g. --stage play, combat, dialogue or result")
+        raise ValueError(
+            "Cite actual play, e.g. --stage play, combat, dialogue or result. "
+            "If a menu shows the outcome, keep it and add --at for a gameplay frame as well."
+        )
     if item.get("requested"):
         state.required(update["reason"], "a --reason describing what happened at this target")
     if item.get("kind") == "main" or item.get("requested") in ("level", "mission"):
@@ -372,7 +394,10 @@ def check_evidence(directory, rows, item, places, frames, challenge, update):
             and not a["assisted"]
         ]
         if len(matches) != 1:
-            raise ValueError("Cite the end frame of one unassisted win or score for this challenge")
+            raise ValueError(
+                "Cite the end frame of one unassisted win or score for this challenge. "
+                "Use separate goals for distinct wins. Check campaign attempt CAMPAIGN list for end frames."
+            )
         attempt = matches[0]
         trace = state.read_trace(directory, attempt["session"])
         moves = trace["frames"][attempt["start"] + 1 : attempt["end"] + 1]
@@ -444,7 +469,7 @@ def save_critique(directory: Path, name: str, data) -> None:
 @state.transaction
 def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]) -> dict:
     """The final cross-check is itself reviewed. New discoveries invalidate it."""
-    from . import craft, impressions, story, verdicts
+    from . import craft, goals, impressions, story, verdicts
 
     mode, rows = _route(directory)
     if pending := impressions.missing(directory):
@@ -452,8 +477,14 @@ def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]
     if mode == "full" and story.missing(directory):
         raise ValueError("Read the extracted script before the final inventory check")
     targets = [g for g in rows if is_target(g)]
-    if any(g["status"] in ("open", "blocked") for g in targets):
-        raise ValueError("Finish all known route targets and requests before the inventory check")
+    if any(
+        g["status"] == "open" or (g["status"] == "blocked" and not goals.confirmed_block(directory, g))
+        for g in targets
+    ):
+        raise ValueError(
+            "Finish all known route targets and requests before the inventory check. "
+            "A blocker needs independent approval of both the finding and the blocked goal."
+        )
     leads = lead_claims(state.load(directory, "notebook", {}))
     for lead in leads:
         if lead["status"] == "open":
@@ -461,7 +492,7 @@ def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]
         if lead["status"] == "wontfix":
             state.required(lead["note"], f"a reason for dismissing {lead['id']} with --lead-note")
     if mode == "targeted":
-        if not targets or not any(g.get("requested") and g["status"] == "reached" for g in targets):
+        if not any(g.get("requested") and g["status"] in ("reached", "blocked") for g in targets):
             raise ValueError("Reach the requested content before the inventory check")
         if absent:
             raise ValueError("Only Full needs --absent explanations for whole-game categories")
@@ -471,7 +502,8 @@ def audit(directory: Path, *, at: list[str], reason: str, absent: dict[str, str]
             raise ValueError("Read the relevant script or explain which lines are outside the target")
         reason = state.required(reason, "how you checked the requested content for omissions")
     else:
-        have = {g["kind"] for g in rows if g.get("kind") and g["status"] == "reached"}
+        # A verified obstruction is a known gap. Never label its kind absent.
+        have = {g["kind"] for g in targets if g.get("kind") and g["status"] in ("reached", "blocked")}
         if not {"main", "ending"} <= have:
             raise ValueError(
                 "Reach main play and an ending, or a full run and its result in an endless game"

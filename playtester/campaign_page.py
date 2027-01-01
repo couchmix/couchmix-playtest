@@ -15,17 +15,20 @@ from . import (
     craft,
     film,
     moments,
+    scope,
     snapshots,
     state,
     story,
     verdicts,
 )
 from .campaign import SEVERITY_RANK, STOPPED, inspection_resolution
+from .goals import confirmed_block
 
 STYLE = """
 .banner{padding:14px 18px;border-radius:12px;margin:16px 0;background:#fff4e5;border:1px solid #f0c48a}
 .banner.good{background:#e8f5f0;border-color:#a9d8c8}
-.goal{display:grid;grid-template-columns:120px 1fr;gap:14px;padding:10px 0;border-top:1px solid var(--line)}
+.goal{display:grid;grid-template-columns:120px minmax(0,1fr) auto;gap:14px;padding:10px 0;border-top:1px solid var(--line)}
+.goal .gallery{grid-template-columns:minmax(0,1fr);width:192px;max-width:100%;margin:0;align-self:start}
 .goal b{font-size:13px}.goal .reached{color:#0f5a4f}.goal .open,.goal .blocked{color:#9a3412}
 .goal .not-applicable{color:var(--muted)}
 .goal,.banner{overflow-wrap:anywhere}
@@ -41,7 +44,7 @@ STYLE = """
 .moment textarea,.save input{width:100%;max-width:760px;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
 .save{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 28px}.save input{max-width:240px}
 .save button{font:inherit;font-weight:650;padding:9px 16px;border:0;border-radius:8px;background:var(--green);color:white;cursor:pointer}
-@media(max-width:560px){.goal{grid-template-columns:1fr;gap:2px}}
+@media(max-width:640px){.goal{grid-template-columns:minmax(0,1fr);gap:2px}.goal .gallery{margin-top:6px}}
 """
 
 SAVE = """<script>
@@ -152,18 +155,52 @@ def _goal_note(goal: dict) -> str:
     return note
 
 
-def _link_losses(directory: Path, goals: list[dict]):
+def _link_losses(tries: dict, goals: list[dict]):
     """A block may cite only attempts. Link their final screens in both reports."""
     blocked = [g for g in goals if g["status"] == "blocked" and g.get("attempts")]
-    if not blocked:
-        return
-    tries = {r["id"]: r for r in state.load(directory, "attempts", [])}
     for goal in blocked:
         losses = [tries[key] for key in goal["attempts"] if key in tries]
         if losses:
             goal["challenge"] = losses[0]["challenge"]
             places = [f"{a['session']}:{a['end']}" for a in losses]
             goal["evidence"] = list(dict.fromkeys([*goal.get("evidence", []), *places]))
+
+
+def _goal_previews(directory: Path, slug: str, goals: list[dict], tries: dict) -> dict:
+    """Choose one recorded picture per reached goal without trimming its evidence."""
+    reached = [g for g in goals if g["status"] == "reached" and g.get("evidence")]
+    if not reached:
+        return {}
+    frames = {
+        name: trace.get("frames", [])
+        for name, trace in state.sessions(directory)
+        if trace.get("game", {}).get("slug") == slug
+    }
+    previews = {}
+    for goal in reached:
+        ids = goal.get("attempts") or []
+        attempt = tries.get(ids[0]) if len(ids) == 1 else None
+        end = f"{attempt['session']}:{attempt['end']}" if attempt else None
+        best = None
+        for place in goal["evidence"]:
+            session, number = state.place(place)
+            rows = frames.get(session, [])
+            if number >= len(rows):
+                continue
+            row = rows[number]
+            sample = row.get("sample")
+            if row.get("source") != "live" or state.is_access(row):
+                continue
+            if sample and sample.get("step") != number:
+                continue  # The timing record reused a picture from an earlier move.
+            path = Path("sessions", session, row.get("file") or "")
+            if path.as_posix() != _frame_path(place) or not (directory / path).is_file():
+                continue
+            rank = (place == end, not sample, scope.play_frame(row, include_result=True))
+            if best is None or rank >= best:  # Prefer the last citation on a tie.
+                best = rank
+                previews[goal["id"]] = (place, bool(sample))
+    return previews
 
 
 def audio_notice(coverage: dict) -> str:
@@ -205,10 +242,31 @@ def gather(directory: Path, coverage: dict) -> dict:
     waiting = {i["id"] for i in verdicts.waiting(directory)}
     confirmed = [f for f in findings if f["status"] == "confirmed" and f["id"] not in waiting]
     confirmed.sort(key=lambda f: (SEVERITY_RANK[f["severity"]], f["id"]))
-    reviewers = sorted({r["reviewer"] for r in rounds if r["relation"] != "self"})
     stopped = campaign.get("stopped") if campaign["phase"] == STOPPED else None
     targeted = campaign.get("scope") in ("targeted", "targets")
     route = coverage.get("route")
+    goals = [{**g, "waiting": g["id"] in waiting} for g in goal_rows]
+    if route and not route["audited"]:
+        # An edited critique can make an approved inventory obsolete without changing its row.
+        for goal in goals:
+            if goal.get("key") == "inventory" and goal["status"] == "reached":
+                goal.update(status="open", reason="Evidence changed since the last check.")
+                goal.pop("evidence", None)
+    # Match the reviewed claim before adding display-only links to blocked goals.
+    checks = {}
+    reviewers = set()
+    for item in [*goals, *confirmed]:
+        if item["status"] == "open" or item["id"] in waiting:
+            continue
+        if item["status"] == "blocked" and item.get("finding") and not confirmed_block(directory, item):
+            continue
+        review = verdicts.standing(item, rounds)
+        if not review or review["relation"] not in ("fresh-agent", "other-model"):
+            continue
+        if review.get("checked") and review.get("reviewer"):
+            reviewers.add(review["reviewer"])
+            if review["verdict"] == "upheld":
+                checks[item["id"]] = f"Checked by {review['reviewer']} · {review['checked']}"
     left = (stopped or {}).get("missing", [])
     if campaign["phase"] == "done" or (stopped and (route or targeted)):
         # Discoveries and later reviews can reopen a previously closed route.
@@ -218,21 +276,17 @@ def gather(directory: Path, coverage: dict) -> dict:
     elif campaign["phase"] == "done" and left:
         headline = "Still in progress. This campaign has unfinished work."
     elif campaign["phase"] == "done":
-        headline = f"Finished. Claims checked by {', '.join(reviewers)}."
+        headline = "Finished."
+        if reviewers:
+            headline += f" Claims checked by {', '.join(sorted(reviewers))}."
     else:
         headline = f"Still in progress ({campaign['phase']})."
     for gap in coverage.get("gaps", []):
         headline += f" Coverage gap — {gap}"
-    goals = [{**g, "waiting": g["id"] in waiting} for g in goal_rows]
-    if route and not route["audited"]:
-        # An edited critique can make an approved inventory obsolete without changing its row.
-        for goal in goals:
-            if goal.get("key") == "inventory" and goal["status"] == "reached":
-                goal.update(status="open", reason="Evidence changed since the last check.")
-                goal.pop("evidence", None)
     title, progress = "How far it got", ""
+    tries = {r["id"]: r for r in state.load(directory, "attempts", [])}
     if route or targeted:
-        _link_losses(directory, goals)
+        _link_losses(tries, goals)
     if targeted:
         title = "Targeted playtest"
         targets = [g for g in goals if g.get("requested")]
@@ -255,6 +309,8 @@ def gather(directory: Path, coverage: dict) -> dict:
         "done": campaign["phase"] == "done" and not left,
         "left": left,
         "goals": goals,
+        "checks": checks,
+        "previews": _goal_previews(directory, campaign["game"]["slug"], goals, tries),
         "targeted": targeted,
         "scope_title": title,
         "progress": progress,
@@ -481,7 +537,7 @@ def _md(text: str) -> str:
 
 def markdown(directory: Path, g: dict) -> str:
     game = g["campaign"]["game"]
-    lines = [f"# Playtest: {game['title']}", "", f"**{g['headline']}**", ""]
+    lines = [f"# Playtest: {game['title']}", "", f"**{_md(g['headline'])}**", ""]
     scoped = bool(g["progress"])
     lines += [f"- Still missing: {x}" for x in g["left"]]
     lines += ["", _played(g["coverage"]), ""]
@@ -505,6 +561,8 @@ def markdown(directory: Path, g: dict) -> str:
                 text += f" ({', '.join(links)})"
             if x["waiting"] and x["status"] != "open":
                 text += " _Not checked by a second agent yet._"
+            elif check := g["checks"].get(x["id"]):
+                text += f" · {_md(check)}"
             lines.append(text)
         if title and goals:
             lines.append("")
@@ -614,9 +672,12 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
             note = f'<br><span class="muted">{escape(note)}</span>' if note else ""
             if x["waiting"] and x["status"] != "open":
                 note += '<br><span class="muted">Not checked by a second agent yet.</span>'
+            elif check := g["checks"].get(x["id"]):
+                note += f'<br><span class="muted">{escape(check)}</span>'
+            picture = _goal_picture(x, g["previews"].get(x["id"]))
             body.append(
                 f'<div class="goal"><b class="{x["status"]}">{CLOSED[x["status"]]}</b>'
-                f"<div>{escape(_goal_text(x, scoped, show_kind=g['targeted']))} {links}{note}</div></div>"
+                f"<div>{escape(_goal_text(x, scoped, show_kind=g['targeted']))} {links}{note}</div>{picture}</div>"
             )
         if title:
             body.append("</details>")
@@ -696,6 +757,20 @@ def _frame_path(place: str) -> str:
 
 def _frame_href(place: str) -> str:
     return quote(_frame_path(place))
+
+
+def _goal_picture(goal: dict, preview: tuple[str, bool] | None) -> str:
+    if not preview:
+        return ""
+    place, sampled = preview
+    href = _frame_href(place)
+    label = "Film sample" if sampled else "Frame"
+    alt = escape(f"Screen for {goal['text']} at {place}")
+    return (
+        f'<div class="gallery"><a href="{href}">'
+        f'<img src="{href}" alt="{alt}" loading="lazy">'
+        f'<span>{label} · {escape(place)}</span></a></div>'
+    )
 
 
 def _moment(m: dict) -> str:

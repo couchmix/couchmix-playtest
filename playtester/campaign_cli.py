@@ -171,7 +171,7 @@ def add_parsers(subs):
     a.add_argument("status", choices=goals.CLOSED)
     a.add_argument("--at", action="append", help=AT)
     a.add_argument("--reason", default="")
-    a.add_argument("--finding", help="Reviewed finding blocking multiplayer, e.g. F01")
+    a.add_argument("--finding", help="Defect preventing a route, requested target or multiplayer check, e.g. F01")
     a.add_argument("--challenge", default="", help="Challenge name for losses or counted units without an attempt")
     a = acts.add_parser("reopen")
     a.add_argument("goal")

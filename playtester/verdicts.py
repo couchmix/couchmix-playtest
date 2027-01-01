@@ -478,30 +478,33 @@ def _describe(directory: Path, base: Path, item: dict, earlier: list[dict], fram
     lines = [f"## {item['id']}", ""]
     if item["id"].startswith("G"):
         lines += [f"Goal: {item['text']}", "", f"Claimed: **{item['status']}**"]
-        if item.get("key") == "multiplayer":
-            if item.get("finding"):
-                finding = state.pick(state.load(directory, "findings", []), item["finding"], "finding")
-                lines.append(
-                    f"- Linked finding {finding['id']} · {finding['title']}. "
-                    "Check that it prevents the required multiplayer test. "
-                    "Refute a block caused by the test setup or an unrelated defect."
-                )
-                if fingerprint(finding) != item["finding_fingerprint"]:
-                    lines.append("- The linked finding changed after this claim. Re-link it before approval.")
-                elif finding.get("seen_in_play"):
-                    for number in finding["frames"]:
-                        place = f"{finding['session']}:{number}"
-                        if place not in item.get("evidence", []):
-                            lines.append(f"- {frame(place)}")
-                if finding.get("interrupted_session"):
-                    path = directory / "sessions" / finding["session"] / "trace.json"
-                    lines.append(f"- [Interrupted session]({_link(path, base)}): {finding['interrupted_session']}")
-            else:
-                lines.append(
-                    "- Verify a complete 2P unit, every player joined and each isolated input "
-                    "moving its own actor or viewport. Check HUD layout and the FPS observation. "
-                    "Compare frame rates only in matching scenes."
-                )
+        if item.get("finding"):
+            finding = state.pick(state.load(directory, "findings", []), item["finding"], "finding")
+            check = (
+                "Check that it prevents the required multiplayer test."
+                if item.get("key") == "multiplayer"
+                else "Check that this defect prevents this specific target, including any alternative routes."
+            )
+            lines.append(
+                f"- Linked finding {finding['id']} · {finding['title']}. {check} "
+                "Refute a block caused by the test setup or an unrelated defect."
+            )
+            if fingerprint(finding) != item["finding_fingerprint"]:
+                lines.append("- The linked finding changed after this claim. Re-link it before approval.")
+            elif finding.get("seen_in_play"):
+                for number in finding["frames"]:
+                    place = f"{finding['session']}:{number}"
+                    if place not in item.get("evidence", []):
+                        lines.append(f"- {frame(place)}")
+            if finding.get("interrupted_session"):
+                path = directory / "sessions" / finding["session"] / "trace.json"
+                lines.append(f"- [Interrupted session]({_link(path, base)}): {finding['interrupted_session']}")
+        elif item.get("key") == "multiplayer":
+            lines.append(
+                "- Verify a complete 2P unit, every player joined and each isolated input "
+                "moving its own actor or viewport. Check HUD layout and the FPS observation. "
+                "Compare frame rates only in matching scenes."
+            )
         if item.get("kind"):
             within = f" within {item['within']}" if item.get("within") else ""
             lines.append(f"- Route: {item['kind']}{within}")

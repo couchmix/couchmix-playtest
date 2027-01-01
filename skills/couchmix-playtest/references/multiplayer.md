@@ -110,4 +110,6 @@ Retry from a clean start, verify the advertised player limit, vary join order, i
 
 Link the actual finding ID from a 2P session or one at the local maximum. If the game crashed before the first playable picture, use `--category crash --session NAME` without frames only when the interrupted trace records the error. The requested roster describes the attempted launch. It cannot establish that players joined.
 
-Give the packet to an independent reviewer. Both the finding and the blocked goal need approval. If the finding changes, link the current finding again and request another review. This exception applies only to the dedicated multiplayer goal. It never waives a requested target or another route item. The coverage gap stays visible in the report. Never mark advertised multiplayer `not-applicable`.
+Give the packet to an independent reviewer. Both the finding and the blocked goal need approval. If the finding changes, link the current finding again and request another review. The coverage gap stays visible in the report. Never mark advertised multiplayer `not-applicable`.
+
+Only the dedicated multiplayer goal accepts an interrupted launch without live frames or a finding confirmed below blocker severity. For each [route item or requested target](full-game.md#persist-through-obstacles) affected by the same defect, cite live frames and get independent approval of both the finding at `blocker` severity and its effect on that goal.
