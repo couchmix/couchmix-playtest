@@ -7,6 +7,7 @@ from pathlib import Path
 from . import (
     attempts,
     craft,
+    diagnostics,
     goals,
     impressions,
     moments,
@@ -164,6 +165,11 @@ def next_step(directory: Path) -> dict:
         parts = parts[-8:]
     recent = state.load(directory, "attempts", [])[-4:]
     library = snapshots.list_snapshots(directory)
+    reminders = []
+    if campaign["phase"] == "critique":
+        for visit in coverage["diagnostics"][:3]:
+            frames = ", ".join(map(str, visit["frames"]))
+            reminders.append(f"Optional · {diagnostics.describe(visit)} Frames {frames}.")
     return {
         "ok": True,
         "scope": mode,
@@ -217,6 +223,7 @@ def next_step(directory: Path) -> dict:
             for r in predictions if r["status"] == "open"
         ],
         "next": advice,
+        "advisories": reminders,
         "played_seconds": coverage["total_play_seconds"],
         "seconds_by_stage": coverage["seconds_by_stage"],
         "goals": [

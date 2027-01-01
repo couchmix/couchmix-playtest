@@ -9,7 +9,7 @@ import shlex
 from pathlib import Path
 from textwrap import indent
 
-from . import attempts, audio_metrics, scope, state
+from . import attempts, audio_metrics, diagnostics, scope, state
 from .batching import sample_label
 from .campaign import inspection_resolution, session_inputs
 from .game import FPS, ROOT
@@ -376,6 +376,14 @@ def packet(directory: Path) -> dict:
         *_impressions(directory, frame),
         *_snapshot_attempts(directory, frame),
     ]
+    if prompts := diagnostics.scan(sessions.items()):
+        lines += ["### Non-blocking observations", "", "These need no verdict. Check the pictures for context.", ""]
+        for visit in prompts:
+            lines.append(f"- {diagnostics.describe(visit)}")
+            for frame_id in visit["frames"]:
+                place = f"{visit['session']}:{frame_id}"
+                lines.append(f"  - {frame(place)}")
+        lines.append("")
     if state.audio_captured(sessions.items()):
         heard, status = audio_metrics.listening(state.load(directory, "looks", []))
         lines += [f"### Audio · {status}", ""]

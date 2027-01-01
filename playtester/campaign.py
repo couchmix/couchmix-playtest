@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import audio_metrics, impressions, roster, state
+from . import audio_metrics, diagnostics, impressions, roster, state
 from . import goals as goal_book
 from . import scope as scopes
 from .game import FPS, HEIGHT, WIDTH, load_game, parse_resolution
@@ -409,6 +409,9 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
         "sessions_total": len(traces),
         "audio_captured": state.audio_captured(traces),
         "audio": audio_metrics.aggregate(session_rows),
+        "diagnostics": diagnostics.scan(
+            (path.relative_to(directory / "sessions").as_posix(), trace) for path, trace in traces
+        ),
         "sessions_complete": completed,
         "total_steps": total_steps,
         "access_steps": access_steps,
