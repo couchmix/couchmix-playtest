@@ -10,7 +10,9 @@ import cli
 from playtester import eval_harness as harness
 from playtester import eval_score, mcp_server
 from playtester.eval_collect import collect_campaign
+from playtester.game import FPS
 from playtester.session import write_json
+from playtester.watch_observations import frame_ids
 
 
 @pytest.fixture
@@ -88,6 +90,45 @@ def grade(run, data, *, source=None, decoy=False, label="A", **override):
 )
 def test_catch_needs_a_real_confirmed_citation(run, data, source, result):
     assert grade(run, data, source=source)["status"] == result
+
+
+def test_watch_packet_locates_a_brief_lead_inside_a_long_move(run, data):
+    frames = [
+        {"id": 0, "source": "boot", "ticks": FPS},
+        {"id": 1, "source": "live", "ticks": 11 * FPS},
+    ]
+    ticks = [FPS + 6, FPS + 12]
+    data["watch"][0].update(
+        tick_range=ticks,
+        approx_frames=frame_ids(frames, *ticks),
+        status="dismissed",
+        reason="No flash at the end of the move",
+    )
+    packet = eval_score.packet(run, data)
+    lead = next(row for row in packet["observations"] if row["source"] == "WO01")
+    assert lead["session"] == "start" and lead["tick_range"] == ticks
+    assert lead["at"] == ["start:1"]
+    assert lead["status"] == "dismissed" and lead["reason"] == data["watch"][0]["reason"]
+    assert "film.mp4" in packet["rubric"] and "tick_range" in packet["rubric"]
+    assert f"{FPS} ticks per second" in packet["rubric"]
+    assert grade(run, data, source="WO01", at="start:1")["status"] == "partial"
+    with pytest.raises(ValueError, match="quote"):
+        grade(run, data, source="WO01", at="start:1", quote=lead["reason"])
+
+
+@pytest.mark.parametrize(
+    ("status", "key", "ref"),
+    [("filed", "finding", "F01"), ("clipped", "moment", "M01"), ("duplicate", "of", "F02")],
+)
+def test_watch_packet_keeps_triage_links_separate_from_citations(run, data, status, key, ref):
+    data["watch"][0].update(status=status, **{key: ref})
+    packet = eval_score.packet(run, data)
+    lead = next(row for row in packet["observations"] if row["source"] == "WO01")
+    assert lead["status"] == status and lead[key] == ref
+    assert "tick_range" not in lead and lead["at"] == ["start:2", "start:3"]
+    assert grade(run, data, source="WO01")["status"] == "partial"
+    with pytest.raises(ValueError, match="frame"):
+        grade(run, data, source="WO01", at=ref)
 
 
 def test_judge_rejects_hallucinated_citations_and_decoys(run, data):

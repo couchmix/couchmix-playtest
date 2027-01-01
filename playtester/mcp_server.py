@@ -397,7 +397,7 @@ TOOLS = [
         "name": "campaign_command",
         "description": (
             "Run next, gate, resume, checkpoint, expand, route, end-early, goal, attempt, look, "
-            "story, review, moment, stress or impression with campaign CLI arguments. "
+            "story, review, moment, watch, stress or impression with campaign CLI arguments. "
             "Use stress CAMPAIGN add lazy|shortcut|progression with --what and --result and "
             "attempt IDs or play spans. Use stress CAMPAIGN list for gaps. Use route CAMPAIGN add "
             "--within G02 for discoveries. Before acting, use impression CAMPAIGN expect "

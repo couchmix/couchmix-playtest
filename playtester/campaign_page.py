@@ -20,6 +20,7 @@ from . import (
     state,
     story,
     verdicts,
+    watch_report,
 )
 from .campaign import SEVERITY_RANK, STOPPED, inspection_resolution
 from .goals import confirmed_block
@@ -325,6 +326,7 @@ def gather(directory: Path, coverage: dict) -> dict:
         "protected": [m for m in clips if any(a["verdict"] == "fun" for a in m["answers"])],
         "impressions": state.load(directory, "impressions", []),
         "stress": state.load(directory, "stress", []),
+        "watch": watch_report.bookmarks(directory),
         "listening": audio_metrics.listening(state.load(directory, "looks", [])),
         "wav_files": {
             s["path"] for s in coverage["sessions"]
@@ -428,6 +430,8 @@ def _bookmarks(g):
         yield "First impressions", [_impression(row) for row in rows]
     if g["stress"]:
         yield "Stress tests", [_stress_probe(row) for row in g["stress"]]
+    if g["watch"]:
+        yield watch_report.TITLE, g["watch"]
     if g["coverage"].get("audio_captured"):
         tracks = []
         for s in g["coverage"]["sessions"]:

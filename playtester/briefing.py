@@ -18,6 +18,7 @@ from . import (
     state,
     story,
     verdicts,
+    watch_report,
 )
 from .campaign import STOPPED, compute_coverage
 from .game import parse_resolution
@@ -184,7 +185,8 @@ def next_step(directory: Path) -> dict:
         parts = parts[-8:]
     recent = state.load(directory, "attempts", [])[-4:]
     library = snapshots.list_snapshots(directory)
-    reminders = []
+    route = coverage.get("route")
+    reminders = watch_report.advisories(directory, before_audit=bool(route and not route["audited"]))
     if campaign["phase"] == "critique":
         for visit in coverage["diagnostics"][:3]:
             frames = ", ".join(map(str, visit["frames"]))

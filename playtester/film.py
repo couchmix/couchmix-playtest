@@ -395,7 +395,9 @@ def _length(start: int, end: int) -> str:
     return f"{(micro[1] - micro[0]) / 1_000_000:.6f}"
 
 
-def _encode(folder: Path, rows: list[dict], start: int, end: int, out: Path, *, live=False):
+def _encode(
+    folder: Path, rows: list[dict], start: int, end: int, out: Path, *, live=False, strict_audio=False
+):
     """Write pictures as constant-rate video, holding each one until the next was taken."""
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg is needed to make clips")
@@ -418,7 +420,9 @@ def _encode(folder: Path, rows: list[dict], start: int, end: int, out: Path, *, 
     with tempfile.TemporaryDirectory(prefix="couchmix-film-") as tmp:
         listing = Path(tmp) / "list.txt"
         listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        _encode_mp4(folder.parent, start, end, out, listing=listing, live=live)
+        _encode_mp4(
+            folder.parent, start, end, out, listing=listing, live=live, strict_audio=strict_audio
+        )
 
 
 def _audio_input(directory: Path, start: int, end: int, *, live: bool) -> list[str]:
@@ -437,7 +441,8 @@ def _audio_input(directory: Path, start: int, end: int, *, live: bool) -> list[s
 
 
 def _encode_mp4(
-    directory: Path, start: int, end: int, out: Path, *, listing: Path | None = None, live=False
+    directory: Path, start: int, end: int, out: Path, *, listing: Path | None = None,
+    live=False, strict_audio=False
 ):
     # Pad before resampling so even a single picture survives the fps filter.
     filters = f"tpad=stop_mode=clone:stop=-1,fps={FILM_FPS}"
@@ -455,10 +460,14 @@ def _encode_mp4(
             filters += ",trim=start_frame=1,setpts=PTS-STARTPTS"
         source = ["-ss", _length(0, picture), "-i", film]
         embedded = ["-ss", _length(0, start), "-i", film]
-    video = ["-map", "0:v:0", "-vf", filters, "-t", _length(start, end)]
+    # Export only the selected streams. Source tags and chapters can reveal session labels.
+    video = ["-map", "0:v:0", "-map_metadata", "-1", "-map_chapters", "-1",
+             "-vf", filters, "-t", _length(start, end)]
     try:
         recorded = _audio_input(directory, start, end, live=live)
     except OSError:
+        if strict_audio:
+            raise
         recorded = []
     # If the sidecar was damaged we can still recover the original film's track.
     for sound in (recorded, embedded):
@@ -470,6 +479,8 @@ def _encode_mp4(
                 )
                 return
             except RuntimeError as exc:
+                if strict_audio:
+                    raise
                 logging.getLogger(__name__).warning("Audio mux failed for %s. %s", out, exc)
     _ffmpeg([*source, *video, "-an"], out)
 
@@ -519,17 +530,17 @@ def finish(directory: Path, ticks: int) -> Path | None:
     return out
 
 
-def cut(directory: Path, start: int, end: int, out: Path) -> Path:
-    """Export the film between two ticks of a running or stopped session."""
+def cut(directory: Path, start: int, end: int, out: Path, *, strict_audio=False) -> Path:
+    """Export a tick interval. For verification, never switch tracks after a mux failure."""
     if end <= start:
         raise ValueError("A clip needs to end after it starts")
     if (directory / "film.mp4").is_file():
-        _encode_mp4(directory, start, end, out)
+        _encode_mp4(directory, start, end, out, strict_audio=strict_audio)
         return out
     rows = read_index(directory)
     if not rows:
         raise ValueError(f"{directory.name} was not filmed")
-    _encode(directory / "film", rows, start, end, out, live=True)
+    _encode(directory / "film", rows, start, end, out, live=True, strict_audio=strict_audio)
     return out
 
 

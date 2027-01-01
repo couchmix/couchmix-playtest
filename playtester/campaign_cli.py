@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from . import (
@@ -19,23 +20,26 @@ from . import (
     story,
     stress,
     verdicts,
+    watcher,
 )
 
 COMMANDS = {
-    "snapshot", "branch", "reproduce", "impression", "stress",
+    "snapshot", "branch", "reproduce", "impression", "stress", "watch",
     "next", "resume", "expand", "checkpoint", "route", "gate", "end-early", "goal", "attempt", "look", "story", "review", "moment",
 }  # fmt: skip
 AT = "Where it shows, as session:frame (repeatable)"
 RESOLUTION_CHOICES = ("540p", "1080p")
+WATCH_ACTIONS = ("canary", "prepare", "list", "submit", "resolve")
 
 
 def normalize_order(words):
-    """Keep accepting older action-first calls. A valid campaign-first order wins ties."""
+    """Accept the standalone canary and older calls. Campaign-first order wins ties."""
     if len(words) >= 3:
         command, first, second = words[:3]
         actions = {
             "impression": ("expect", "observe", "list"),
             "stress": ("add", "list", "absent", "remove"),
+            "watch": WATCH_ACTIONS if first == "canary" else (),
         }.get(command, ())
         if first in actions and second not in actions and not str(second).startswith("-"):
             return [command, second, first, *words[3:]]
@@ -255,6 +259,34 @@ def add_parsers(subs):
     batch.add_argument("--exclude-pending", action="store_true", help="Leave an unrelated batch unread")
     a.add_argument("--reason", required=True)
 
+    p = subs.add_parser(
+        "watch",
+        help="Prepare a blind film watch and follow up on independent observations",
+        usage="%(prog)s CAMPAIGN {prepare,list,submit,resolve} ...\n       %(prog)s canary OUT_DIR",
+    )
+    p.add_argument("campaign", type=Path)
+    acts = p.add_subparsers(dest="action", required=True, prog=f"{p.prog} CAMPAIGN")
+    acts.add_parser("canary", prog=f"{p.prog} canary OUT_DIR", help="Generate a calibration clip")
+    a = acts.add_parser("prepare", help="Export anonymous clips and a packet outside the campaign")
+    a.add_argument("--session", action="extend", nargs="+", help="Session names (repeatable)")
+    a.add_argument("--chunk-seconds", type=float, default=90, help="Seconds per clip (default 90)")
+    a.add_argument("--overlap", type=float, default=5, help="Overlap in seconds (default 5)")
+    a.add_argument("--out-dir", type=Path, help="Isolated output directory outside the campaign")
+    acts.add_parser("list", help="Show passes, observations and resolutions")
+    a = acts.add_parser("submit", help="Import a watcher's observations in one batch")
+    a.add_argument("pass_id", help="Watch pass ID, e.g. W01")
+    a.add_argument("--watcher", required=True, help="Independent model or agent name")
+    a.add_argument("--relation", required=True, choices=watcher.RELATIONS)
+    a.add_argument("--file", type=Path, required=True, help="JSON array of clip observations")
+    a = acts.add_parser("resolve", help="Record what you verified about an observation")
+    a.add_argument("observation", help="Observation ID, e.g. WO01")
+    a.add_argument("--status", required=True, choices=watcher.RESOLUTIONS)
+    target = a.add_mutually_exclusive_group(required=True)
+    target.add_argument("--finding", help="Filed finding ID")
+    target.add_argument("--moment", help="Clipped moment ID")
+    target.add_argument("--of", help="Existing finding or moment ID for a duplicate")
+    target.add_argument("--reason", help="Why the observation was dismissed")
+
     p = subs.add_parser("review", help="Have a second agent check the claims")
     p.add_argument("campaign", type=Path)
     acts = p.add_subparsers(dest="action", required=True)
@@ -423,6 +455,37 @@ def run(args) -> dict:
         if action == "stop":
             return story.stop(camp, args.reason, note=args.note, exclude_pending=args.exclude_pending)
         return {"ok": True, **story.status(camp)}
+    if command == "watch":
+        if action == "canary":
+            return watcher.canary(camp)
+        if action == "prepare":
+            return watcher.prepare(
+                camp,
+                sessions=args.session,
+                chunk_seconds=args.chunk_seconds,
+                overlap=args.overlap,
+                out_dir=args.out_dir,
+            )
+        if action == "list":
+            return watcher.listing(camp)
+        if action == "submit":
+            observations = json.loads(args.file.read_text(encoding="utf-8"))
+            return watcher.submit(
+                camp,
+                args.pass_id,
+                watcher=args.watcher,
+                relation=args.relation,
+                observations=observations,
+            )
+        return watcher.resolve(
+            camp,
+            args.observation,
+            status=args.status,
+            finding=args.finding,
+            moment=args.moment,
+            of=args.of,
+            reason=args.reason,
+        )
     if command == "review":
         if action == "packet":
             return verdicts.packet(camp)

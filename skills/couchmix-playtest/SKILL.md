@@ -34,7 +34,7 @@ When asked to continue, use `./playtest campaign next <camp>` first. To extend a
 ## Rules
 
 1. **Play blind.** Until the critique phase, don't open the game's source, text, docs or tuning files. You only know what the screen shows.
-2. **Don't change the game.** Its repository is read-only. Everything you make stays in the campaign folder.
+2. **Don't change the game.** Its repository is read-only. Keep your work in the campaign folder except for isolated [film watch packets and calibration](references/live-tools.md#independent-film-watch).
 3. **Keep going.** Deaths, repeated screens, a major unlock, the first ending and context handoffs are reasons to check the remaining work. Run `campaign next` after every milestone. Keep playing in the same task without asking whether to continue. Finish only when `campaign gate` reports done or the user stops you, a real limit is reached or all remaining paths are demonstrably blocked.
 4. **Inspect each decision.** Look at the inline picture before choosing the next move. If the client only shows text, open the returned screen or sheet once. Never repeat an input to recover a missing preview. Never describe an unseen screen.
 5. **Report gaps.** For a hard stop, save progress, record the exact obstacle and next tactic, use `campaign end-early <camp> --reason "..."` and render a partial report. Keep every unplayed request visible.
@@ -129,6 +129,12 @@ Write what you actually saw, including what's fine. "Looks good" is not a look.
 ### Listen
 
 Capture runs by default when available. In either scope, once a finished session has captured audio, [export a short clip](references/live-tools.md#audio-clips) and [check what you hear](references/critique-lenses.md#4-audio). If you can't hear the file, delegate it to an agent that can actually listen. Record the observation with `campaign look <camp> audio --clip evidence/clip.wav --note "..."`. If nobody listened, use `campaign look <camp> audio --unassessed-listener --note "No audio-capable listener was available"`. Never infer sound quality from levels. If no session captured audio, disclose the gap and skip this check.
+
+### Independent film watch
+
+After blind play, use a fresh observer with native video and audio to [watch for misses and highlights](references/live-tools.md#independent-film-watch). First use the canary to check that the viewer detects brief changes in both video and sound. Run `campaign watch <camp> prepare` and share only the external packet and numbered clips. Watch at **2 fps or higher** and recheck suspect spans at **12 fps** with sound. Keep the campaign, notes and claims private.
+
+Import the observations in one batch. Check each lead against the original evidence, especially near pauses. File supported findings for independent review or clip moments for a person to judge. The watch is advisory. It adds no audit or completion requirement and leaves the usual Look, Listen and skeptical review steps in place.
 
 ## 3. Read
 

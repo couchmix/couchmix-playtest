@@ -175,6 +175,32 @@ If audio was captured but nobody listened, give only the deferral flag and an ho
 
 Never use `--absent` for audio. If no finished session captured sound, skip the audio entry.
 
+## Independent film watch
+
+After blind play, choose a different model or a fresh agent with **native video and audio**. Calibrate a new viewer or sampling setting first.
+
+```bash
+./playtest campaign watch canary <external-test-dir>
+./playtest campaign watch <camp> prepare [--session S ...] [--chunk-seconds 90] [--overlap 5] [--out-dir <external-dir>]
+```
+
+Give the viewer only the canary's `packet.md` and MP4. Keep the command's `truth` private. Check that the viewer independently locates both the two-frame HUD change and the 0.4-second audio gap. If it misses either, retry at a higher sampling rate or with another viewer. Disclose any unassessed footage or sound.
+
+Use a fresh context for the real pass. `prepare` exports overlapping clips from finished sessions, skipping replayed prefixes. Use the default temporary directory or a new or empty directory **outside the campaign**. Give the viewer only `packet.md` and the numbered MP4s. Keep the session names, timeline, notes, source and findings private. Ask it to watch with sound at **2 fps or higher**, revisit suspect spans at **12 fps** and full resolution, and describe only what it sees and hears. Controller inputs are invisible.
+
+Have the viewer return one `observations.json` array following the packet. Use clip filenames and seconds from each clip's start. An empty array means a completed pass with nothing to flag. Submit the whole file once using the returned pass ID and the actual viewer's identity.
+
+```bash
+./playtest campaign watch <camp> submit W01 --watcher "<name>" --relation other-model --file observations.json  # or fresh-agent
+./playtest campaign watch <camp> list
+./playtest campaign watch <camp> resolve WO01 --status filed --finding F09
+./playtest campaign watch <camp> resolve WO02 --status clipped --moment M07
+./playtest campaign watch <camp> resolve WO03 --status duplicate --of F03    # or an existing moment ID
+./playtest campaign watch <camp> resolve WO04 --status dismissed --reason "..."
+```
+
+Each observation starts open. Use the session film time and inspect 1–2 seconds on either side. Frame IDs identify overlapping moves. During a long hold, the screenshot may come much later. Check the original footage and any strips or WAVs in `<camp>/watch/W01/evidence/`. A `near_pause` tag flags possible recording seams. Compare `nearby` findings and moments before calling anything a duplicate. Verify a problem in play and file it with evidence, or clip a highlight, before linking the ID. Explain dismissals so the skeptical reviewer can check them. The pass and its open observations are advisory and never block the audit or gate.
+
 ## Prefer inline MCP images for live play
 
 Use the `couchmix-playtest` stdio server (`/home/criccomini/Code/couchmix-playtest/playtest mcp`). Pass absolute paths. For `campaign_init`, singular `target` identifies the game. Omit selectors for Full. Targeted accepts arrays of strings in `levels`, `rooms`, `missions`, `focus` and `targets`, plus an integer `count` with optional singular `unit`. Explicit `scope` values are `full` and `targeted`.

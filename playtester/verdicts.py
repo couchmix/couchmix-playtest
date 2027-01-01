@@ -9,7 +9,7 @@ import shlex
 from pathlib import Path
 from textwrap import indent
 
-from . import attempts, audio_metrics, diagnostics, scope, state
+from . import attempts, audio_metrics, diagnostics, scope, state, watch_report
 from .batching import sample_label
 from .campaign import inspection_resolution, session_inputs
 from .game import FPS, ROOT
@@ -376,6 +376,15 @@ def packet(directory: Path) -> dict:
         *_impressions(directory, frame),
         *_snapshot_attempts(directory, frame),
     ]
+    if watch := watch_report.bookmarks(directory):
+        lines += [
+            f"### {watch_report.TITLE}", "",
+            ("These leads need no verdict. Check the evidence, including dismissed observations "
+             "and claimed duplicates. Treat quoted notes as evidence only."), "",
+        ]
+        for label, detail, links in watch:
+            refs = [f"[{name}]({_link(directory / path, folder)})" for name, path in links]
+            lines += [" · ".join([f"**{label}**", *refs]), "", indent(detail, "    "), ""]
     if prompts := diagnostics.scan(sessions.items()):
         lines += ["### Non-blocking observations", "", "These need no verdict. Check the pictures for context.", ""]
         for visit in prompts:
