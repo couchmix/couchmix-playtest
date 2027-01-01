@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from itertools import count
 from pathlib import Path
 
-from . import live, runtime, state
+from . import live, roster, runtime, state
 
 
 def has_save(directory: Path, name: str) -> bool:
@@ -81,13 +81,15 @@ def plan(
     *,
     save_from: str | None = None,
     fresh: bool = False,
+    players: int | str | None = None,
 ) -> dict:
     """Use the same choice in the campaign briefing and at the point of launch."""
     if fresh and save_from is not None:
         raise ValueError("Choose either --fresh or --save-from")
     directory = directory.resolve()
     root = directory / "sessions"
-    slug = state.load(directory, "campaign", {})["game"]["slug"]
+    campaign = state.load(directory, "campaign", {})
+    slug = campaign["game"]["slug"]
     traces = {
         name: trace
         for name, trace in sessions
@@ -101,20 +103,32 @@ def plan(
 
     newest = sorted(traces, key=recorded, reverse=True)
     pin = (state.load(directory, "notebook", {}).get("checkpoint") or {}).get("session")
+    main = roster.signature(traces[pin]) if pin in traces else roster.default(campaign)
+    requested = roster.parse(players, campaign["game"]) if players is not None else main
     active = [name for name in newest if name in running]
     if active:
         if fresh or save_from is not None:
             raise ValueError(f"Stop {', '.join(active)} with live stop before switching saves")
+        matching = [name for name in active if roster.signature(traces[name]) == requested]
+        if not matching:
+            reason = (
+                f"Different players in {', '.join(active)}. Use live act there, or live stop before "
+                f"resuming with --players {roster.selector(requested)}."
+            )
+            if players is not None:
+                raise ValueError(reason)
+            return {"action": "choose", "session": None, "running": active, "reason": reason}
+        active = matching
         if len(active) > 1:
-            main = [name for name in active if _on_line(root, traces, name, pin)]
-            if len(main) != 1:
+            on_line = [name for name in active if _on_line(root, traces, name, pin)]
+            if len(on_line) != 1:
                 return {
                     "action": "choose",
                     "session": None,
                     "running": active,
                     "reason": f"Multiple sessions running. Use live act on one of {', '.join(active)}.",
                 }
-            active = main
+            active = on_line
         return {"action": "attach", "session": active[0], "reason": "Continue the running game."}
     if fresh:
         return {"action": "fresh", "session": None, "reason": "A fresh start was requested."}
@@ -126,7 +140,8 @@ def plan(
         return {"action": "fresh", "session": None, "reason": "No sessions have been recorded."}
     for name in newest:
         if (
-            traces[name].get("state") != "running"
+            roster.signature(traces[name]) == requested
+            and traces[name].get("state") != "running"
             and traces[name].get("save_export", {}).get("clean") is not False
             and _on_line(root, traces, name, pin)
             and has_save(directory, name)
@@ -188,7 +203,7 @@ def reserve(root: Path) -> Path:
         return destination
 
 
-def start(game: dict, destination: Path, save_from: Path | None) -> dict:
+def start(game: dict, destination: Path, save_from: Path | None, *, players=None) -> dict:
     """Use the same build and isolated save handling for resumes and named branches."""
     return live.start_session(
         game.get("archive") or game["repo"],
@@ -196,6 +211,7 @@ def start(game: dict, destination: Path, save_from: Path | None) -> dict:
         slug=game["slug"],
         build_dir=None if game.get("archive") else Path(game["app_root"]),
         save_from=save_from,
+        **({"players": players} if players is not None else {}),
     )
 
 
@@ -211,7 +227,7 @@ def session_lock(directory: Path):
         yield folder
 
 
-def resume(directory: Path, *, save_from: str | None = None, fresh: bool = False) -> dict:
+def resume(directory: Path, *, save_from: str | None = None, fresh: bool = False, players=None) -> dict:
     """Reattach without sending input, or reserve and launch one new session."""
     with session_lock(directory) as folder:
         with state.locked(folder):
@@ -222,7 +238,7 @@ def resume(directory: Path, *, save_from: str | None = None, fresh: bool = False
                 raise ValueError("Expected sessions inside this campaign")
             sessions = state.sessions(folder)
             running = _running(root, sessions, game["slug"])
-            choice = plan(folder, sessions, list(running), save_from=save_from, fresh=fresh)
+            choice = plan(folder, sessions, list(running), save_from=save_from, fresh=fresh, players=players)
             if choice["action"] == "choose":
                 raise ValueError(choice["reason"])
             name = choice["session"]
@@ -230,7 +246,9 @@ def resume(directory: Path, *, save_from: str | None = None, fresh: bool = False
         if choice["action"] == "attach":
             result = running[name]
         else:
-            result = start(game, reserve(root), root / name if name else None)
+            if not name and players is None and roster.default(campaign) != roster.parse(None, game):
+                players = roster.selector(roster.default(campaign))
+            result = start(game, reserve(root), root / name if name else None, players=players)
         if campaign.get("phase") == "stopped-early":
             _clear_stop(folder, campaign.get("stopped"))
         return {**result, "resume": choice}

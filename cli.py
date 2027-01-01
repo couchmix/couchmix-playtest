@@ -214,6 +214,7 @@ def parser():
     ls.add_argument("--name", help="Session name under <campaign>/sessions/ (e.g. cold-start)")
     ls.add_argument("--replay-from", type=Path, help="Replay a session from its original starting save")
     ls.add_argument("--until", type=int, help="Replay frames 1..N from --replay-from before taking over live")
+    ls.add_argument("--players", help="1–4 or profiles in pad order, e.g. p1,guest")
     ls.add_argument("--save-from", type=Path, help="Load a session or snapshot directory, overriding any inherited seed")
     ls.add_argument("--boot", type=int, help="Optional post-map settle time in 60 Hz ticks")
     ls.add_argument("--brief", help="Optional session brief")
@@ -222,16 +223,17 @@ def parser():
 
     la = live_subs.add_parser("act", help="Send one or more gamepad commands to a live session")
     la.add_argument("session", type=Path)
-    la.add_argument("commands", nargs="+", help="Commands in controls:hold[:release] syntax (e.g. a:5:45)")
+    la.add_argument("commands", nargs="+", help="Commands such as a:5:45, p2=x:6, p1=ls-left,p2=ls-right:30 or all=a:6:12")
     la.add_argument("--note", default="", help="Brief observation before this action")
     la.add_argument("--stage", help="Stage tag (menu, play, combat, dialogue, result, or access for prerequisites)")
     la.add_argument("--each", action="store_true", help="Freeze and capture each command exactly, and make a sheet")
     la.add_argument("--stop-on-change", action="store_true", help="Interrupt on a sharp scene change or popup")
-    la.add_argument("--stop-on-stall", action="store_true", help="Interrupt if a movement input leaves the screen still")
+    la.add_argument("--stop-on-stall", action="store_true", help="Interrupt if movement leaves the entire screen still")
     la.add_argument("--burst", type=int, default=1, help="Capture N frames across the action into a motion strip")
 
     lp = live_subs.add_parser("probe", help="Systematically probe controls to discover actions or escape stalls")
     lp.add_argument("session", type=Path)
+    lp.add_argument("--pad", type=int, choices=range(1, 5), default=1)
     lp.add_argument("--controls", nargs="+", help="Specific controls to probe (default: untried primary controls)")
     lp.add_argument("--stage", help="Stage tag for each probe, e.g. access for prerequisites")
     lp.add_argument("--hold", type=int, default=6)
@@ -281,6 +283,7 @@ def parser():
     ci.add_argument("target", metavar="game", nargs="?", help="Couchmix game directory, .tar.gz archive, or slug")
     ci.add_argument("--out", type=Path, help="Campaign directory (default: runs/campaigns/<slug>-<ts>)")
     ci.add_argument("--goal", help="Extra context for the player. Use a selector to limit scope.")
+    ci.add_argument("--players", help="Default count or roster for campaign resume, e.g. p2,guest")
     ci.add_argument("--scope", choices=scope.SCOPES, help="Full by default. Selectors imply targeted.")
     ci.add_argument(
         "--level", "--levels", dest="levels", nargs="+", action="extend",
@@ -671,6 +674,7 @@ def run_live_cmd(args):
             replay_from=args.replay_from,
             until=args.until,
             save_from=args.save_from,
+            players=args.players,
             idle_timeout=args.idle_timeout,
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))
@@ -691,6 +695,7 @@ def run_live_cmd(args):
             args.session,
             controls=args.controls,
             stage=args.stage,
+            pad=args.pad,
             hold=args.hold,
             rest=args.rest,
             move_hold=args.move_hold,
@@ -761,6 +766,7 @@ def run_campaign_cmd(args):
             out_dir,
             goal=args.goal,
             scope=args.scope,
+            players=args.players,
             levels=levels,
             rooms=args.rooms,
             missions=args.missions,

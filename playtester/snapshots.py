@@ -11,7 +11,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import live, resume, runtime, state
+from . import live, resume, roster, runtime, state
 from .session import write_json
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
@@ -75,9 +75,7 @@ def _fingerprint(path: Path, metadata: dict) -> str:
         raise ValueError("Missing snapshot reference screen")
     identity = {k: v for k, v in metadata.items() if k != "sha256"}
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode())
-    for root in (screen, path / "save", path / "shared"):
-        if not root.exists():
-            continue
+    for root in (screen, *runtime.save_parts(path)):
         for entry in (root, *sorted(root.rglob("*"))):
             digest.update(os.fsencode(entry.relative_to(path)) + b"\0")
             if entry.is_file():
@@ -159,6 +157,7 @@ def capture(directory: Path, name: str, session: str, note: str) -> dict:
             "created": state.now(),
             "game": {"slug": game["slug"], "device": game.get("device", "gamepad")},
             "source": trace.get("source", {}),
+            "players": list(roster.signature(trace)),
             "session": folder.relative_to(camp / "sessions").as_posix(),
             "frame": last["id"],
             "parent": trace.get("snapshot"),
@@ -167,9 +166,7 @@ def capture(directory: Path, name: str, session: str, note: str) -> dict:
         }
         with tempfile.TemporaryDirectory(dir=path.parent) as temp:
             stage = Path(temp) / "snapshot"
-            for part in ("save", "shared"):
-                if (seed / part).is_dir():
-                    shutil.copytree(seed / part, stage / part, symlinks=True)
+            runtime.copy_saves(seed, stage)
             reference = stage / "screen.jpg"
             shutil.copyfile(screen, reference)
             if (
@@ -183,19 +180,21 @@ def capture(directory: Path, name: str, session: str, note: str) -> dict:
     return {"ok": True, "snapshot": info, "screen": str(path / "screen.jpg")}
 
 
-def branch(directory: Path, name: str, *, count: int = 1) -> dict:
+def branch(directory: Path, name: str, *, count: int = 1, players=None) -> dict:
     """Start independent sessions in parallel. A failed launch stops its siblings."""
     if type(count) is not int or count < 1:
         raise ValueError("Choose a positive integer for the number of branches")
     with resume.session_lock(directory) as camp:
         seed = resolve(camp, name)
         campaign = state.load(camp, "campaign", {})
+        if players is not None:
+            roster.parse(players, campaign["game"])
         destinations = [resume.reserve(camp / "sessions") for _ in range(count)]
         jobs = {}
         try:
             with ThreadPoolExecutor() as pool:
                 for path in destinations:
-                    jobs[path] = pool.submit(resume.start, campaign["game"], path, seed)
+                    jobs[path] = pool.submit(resume.start, campaign["game"], path, seed, players=players)
                 started = [job.result() for job in jobs.values()]
         except BaseException as exc:
             # The pool has settled. A sibling can finish booting after the first failure.

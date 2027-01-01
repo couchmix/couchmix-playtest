@@ -8,7 +8,7 @@ Point it at **any** Couchmix game directory, repository, or `.tar.gz` release ar
 - **Sandbox & Wayland proxy** — Couchmix `console/runner/jail.py` (`bwrap` + `seccomp` + `wp_security_context_manager_v1` + `couchmix-wlproxy`)
 - **Web runtime** — Couchmix’s pinned `couchmix-web` Electron runtime (`console/library/web_runtime.py`)
 - **Display & capture** — Headless `labwc` using `console/setup/labwc/rc.xml`, captured with `grim`
-- **Controller input** — Couchmix’s `couchmix-input` service (`dev_input` P1 virtual gamepad over a private Unix socket)
+- **Controller input** — Couchmix’s `couchmix-input` service (`dev_input` for 1–4 virtual gamepads over a private Unix socket)
 - **Pause while thinking** — Freezes the jailed game (`couchmix-wlproxy` + `SIGSTOP`/`SIGCONT`, matching `couchmix-supervisor`) while the vision model chooses each move
 
 ## Quick start
@@ -68,6 +68,22 @@ The agent tags prerequisite play with `--stage access` and reports it separately
 
 The agent drives play throughout. Initialization records the request. Resume returns a live session to control. Neither command starts an unattended model. Progress survives agent handoffs in the campaign directory. Checkpoints use the game's own save support.
 
+### Test local multiplayer
+
+Ask for “room 7 with a guest” or “the first three levels with two players.” One agent drives all controllers in a session. Use a count up to the game's limit or, for games with profiles, list the players in controller order. The roster stays fixed until you stop the session.
+
+```bash
+./playtest campaign init nonsense --level 1 --players p1,guest --out runs/duo
+./playtest campaign resume runs/duo
+./playtest live act runs/duo/sessions/session-01 p2=a:6:20
+./playtest live probe runs/duo/sessions/session-01 --pad 2 --controls a x
+./playtest live act runs/duo/sessions/session-01 p1=ls-left,p2=ls-right+a:30 --stage play
+```
+
+Choose multiplayer in the game and follow its prompts to join. An unqualified command drives pad 1. Omitted pads are neutral. `all=a:6:20` presses A on every pad and then releases them together. The [multiplayer guide](skills/couchmix-playtest/references/multiplayer.md) covers changing rosters, controller evidence, saves and HUD checks.
+
+New Full campaigns on multiplayer games require a completed two-player unit and a check at the maximum supported count. Cite each pad acting alone in gameplay. A multiplayer defect that prevents the check needs a linked, independently upheld finding. The report retains the gap.
+
 ### Try another route or recheck a finding
 
 Save in the game first. Capturing a named save stops that session so buffered writes can finish. Each branch boots with its own copy of the saved progress. Check where the game actually resumes.
@@ -114,7 +130,7 @@ Open the printed `summary.md`, `report.html`, or `index.html` directly. All view
 | `playtest run TARGET ... --mode idle` | Launches the game and keeps P1 neutral for `--steps` seconds to reveal splash screens, attract loops, or passive behavior. |
 | `playtest run TARGET ... --mode manual` | Interactive stdin play (`a:5:45`, `ls-right+x:50`, `wait:30`, `done`). |
 | `playtest run TARGET ... --mode guided --controls "..."` | Same universal runner with optional CLI control hints (still no config file required). |
-| `playtest replay TRIAL [TARGET]` | Replays recorded P1 inputs against the same game or a different build/checkout. |
+| `playtest replay TRIAL [TARGET]` | Replays all recorded pads and their original roster against the same game or a different build/checkout. |
 | `playtest sweep TRIAL [TARGET] --move N --holds ...` | Varies a single hold duration (or `--commands` / `--next`) to isolate sensitive timing or interaction questions. |
 | `playtest review TRIAL ...` | Runs a fresh-context visual review of sampled screens without seeing actor captions. |
 | `playtest compare A B --out DIR` | Counterbalanced AB/BA blind comparison between two recordings of the same game. |
@@ -132,9 +148,9 @@ Useful flags for `run`:
 ## How it works
 
 1. **Zero-config discovery.** Reads `couchmix.json` to get the game’s slug, title, description, `multi_profile` flag, player count, and native `exec` or web `entry`. Synthesizes a universal playtest brief and three engine-agnostic checks (`start`, `control`, `progress`).
-2. **Real Couchmix launch.** Boots a private headless `labwc` compositor at 960×540@60Hz, starts a private `couchmix-input` service with P1 connected, validates the game tree via Couchmix’s `manifest.load_tree()`, and launches the game in Couchmix’s `bwrap` + `seccomp` + `couchmix-wlproxy` jail with disposable saves and persistent GPU shader caches.
+2. **Real Couchmix launch.** Boots a private headless `labwc` compositor at 960×540@60Hz, starts a private `couchmix-input` service with the selected controllers connected, validates the game tree via Couchmix’s `manifest.load_tree()`, and launches the game in Couchmix’s `bwrap` + `seccomp` + `couchmix-wlproxy` jail with disposable saves and persistent GPU shader caches.
 3. **Freeze-capture-act loop.** Waits for `couchmix-wlproxy` to report the game’s first mapped frame (`M`) and non-blank visuals. Before each AI decision, freezes the game process tree and Wayland proxy, captures the exact framebuffer via `grim`, sends the screenshot and recent controller commands to the local vision model (`Inkling-2-Mini` via Lemonade, or any loopback OpenAI-compatible `--endpoint`), unfreezes the game, sends the chosen P1 gamepad chord through `couchmix-input`, verifies evdev delivery, and repeats.
-4. **Independent review & reports.** A fresh-context reviewer evaluates screenshots and P1 readbacks across four separate experience dimensions (`usability`, `difficulty`, `frustration`, `fun`) and universal checks (`start`, `control`, `progress`), citing specific frame numbers and proposing concrete questions for human couch playtests.
+4. **Independent review & reports.** A fresh-context reviewer evaluates screenshots and per-pad readbacks across four separate experience dimensions (`usability`, `difficulty`, `frustration`, `fun`) and universal checks (`start`, `control`, `progress`), citing specific frame numbers and proposing concrete questions for human couch playtests.
 
 ### Controller vocabulary
 

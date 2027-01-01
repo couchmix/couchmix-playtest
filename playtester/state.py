@@ -70,16 +70,21 @@ def active_goals(directory: Path) -> list[dict]:
 def save(directory: Path, name: str, data):
     write_json(directory / f"{name}.json", data)
     if name != "campaign":
+        from .goals import confirmed_block
+
         campaign = load(directory, "campaign", {})
         if (
-            name == "goals"
+            name in ("goals", "reviews", "findings")
             and campaign.get("format", 1) >= FORMAT
             and campaign.get("phase") == "done"
             and any(
                 g["status"] == "open"
-                or (g["status"] == "blocked" and campaign.get("scope") in ("full", "targeted", "targets"))
-                for g in data
-                if not (campaign.get("scope") == "full" and g.get("key") == "chapter")
+                or (
+                    g["status"] == "blocked"
+                    and campaign.get("scope") in ("full", "targeted", "targets")
+                    and not confirmed_block(directory, g)
+                )
+                for g in active_goals(directory)
             )
         ):
             campaign["phase"] = "critique" if (directory / "script.json").exists() else "deep-explore"

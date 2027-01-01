@@ -57,7 +57,7 @@ For example, suppose G05 is the first boss in the list above. Substitute the IDs
 
 Run `campaign next <camp>` often. The first available target comes before deferred work. If a later stage is locked, test its prerequisite next. Preserve a safe save before mutually exclusive choices. Use `campaign resume <camp> --save-from NAME` for an exact earlier snapshot, or `--fresh` for a separate run. Automatic resume follows the newest save descending from your checkpoint. Pin a new checkpoint after returning to the main path. For a game without working saves, replay and check the resulting screen.
 
-Record every try and the reason for each failure. Review strips, look for timing and resource clues, try different tactics, use another route or build, then return after other progress. Use `campaign route <camp> defer ID --note "..."` to keep that retry visible. A blocked goal remains unfinished even after independent review. Tag unavailable multiplayer or hardware-dependent paths as outstanding if they shipped. Use `not-applicable` with a reason and live evidence only for mistaken discoveries like an unshipped placeholder.
+Record every try and the reason for each failure. Review strips, look for timing and resource clues, try different tactics, use another route or build, then return after other progress. Use `campaign route <camp> defer ID --note "..."` to keep that retry visible. Blocked goals remain unfinished. The sole exception is the dedicated Full [multiplayer goal](multiplayer.md#when-multiplayer-itself-is-broken) with a linked, independently upheld finding. Keep all unavailable paths visible in the report. Use `not-applicable` with a reason and live evidence only for mistaken discoveries like an unshipped placeholder.
 
 ## Check for omissions
 

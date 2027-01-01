@@ -40,6 +40,11 @@ from .live import (
 SERVER_INFO = {"name": "couchmix-playtest", "version": "1.0.0"}
 PROTOCOL_VERSION = "2024-11-05"
 
+PLAYERS = {
+    "description": "Controller count or profiles in pad order, e.g. p2,guest. Only multi-profile games accept names.",
+    "oneOf": [{"type": "integer", "minimum": 1, "maximum": 4}, {"type": "string"}],
+}
+
 TOOLS = [
     {
         "name": "campaign_init",
@@ -47,6 +52,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "players": PLAYERS,
                 "target": {"type": "string"},
                 "directory": {"type": "string"},
                 "goal": {"type": "string", "description": "Extra context. Use selectors to limit scope."},
@@ -92,6 +98,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "players": PLAYERS,
                 "campaign": {"type": "string"},
                 "name": {"type": "string"},
                 "count": {"type": "integer", "minimum": 1, "default": 1},
@@ -248,6 +255,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "players": PLAYERS,
                 "target": {"type": "string"},
                 "directory": {"type": "string"},
                 "slug": {"type": "string"},
@@ -264,7 +272,7 @@ TOOLS = [
     {
         "name": "live_act",
         "description": (
-            "Send P1 gamepad commands (e.g. a:5:45, ls-right:48) and see the final screen "
+            "Send gamepad commands (a:5:45, p2=x:6, p1=ls-left,p2=ls-right:48, all=a:6:12) and see the final screen "
             "inline. Use each for a contact sheet or burst for a motion strip."
         ),
         "inputSchema": {
@@ -284,7 +292,7 @@ TOOLS = [
                 "stop_on_stall": {
                     "type": "boolean",
                     "default": False,
-                    "description": "Stop on sustained lack of motion.",
+                    "description": "Stop on sustained lack of motion across the entire screen.",
                 },
             },
             "required": ["session", "commands"],
@@ -296,6 +304,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "pad": {"type": "integer", "minimum": 1, "maximum": 4, "default": 1},
                 "session": {"type": "string"},
                 "controls": {"type": "array", "items": {"type": "string"}},
                 "stage": {"type": "string", "description": "Use access for probes outside the requested test."},
@@ -418,6 +427,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             args["target"],
             Path(args["directory"]),
             goal=args.get("goal"),
+            players=args.get("players"),
             **{k: args.get(k) for k in ("scope", "levels", "rooms", "missions", "focus", "targets", "count", "unit")},
             slug=args.get("slug"),
             build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
@@ -428,7 +438,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             Path(args["campaign"]).resolve(), args.get("name"), args.get("session"), args.get("note")
         )
     if name == "campaign_branch":
-        return snapshots.branch(Path(args["campaign"]), args["name"], count=args.get("count", 1))
+        return snapshots.branch(Path(args["campaign"]), args["name"], count=args.get("count", 1), players=args.get("players"))
     if name == "campaign_reproduce":
         return reproduce.reproduce(
             Path(args["campaign"]), args.get("finding"), session=args.get("session"),
@@ -505,6 +515,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             Path(args["directory"]),
             slug=args.get("slug"),
             build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
+            players=args.get("players"),
             replay_from=Path(args["replay_from"]) if args.get("replay_from") else None,
             until=args.get("until"),
             save_from=Path(args["save_from"]) if args.get("save_from") else None,
@@ -527,6 +538,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             Path(args["session"]),
             controls=args.get("controls"),
             stage=args.get("stage"),
+            pad=args.get("pad", 1),
             hold=int(args.get("hold", 6)),
             rest=int(args.get("rest", 24)),
             stop_on_change=bool(args.get("stop_on_change", True)),

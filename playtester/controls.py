@@ -63,10 +63,10 @@ CONTROLS = (*BUTTONS, *AXES, *(f"{name}@50" for name in AXES))
 # as the trigger's resting point. Exercise the raw axes before gameplay starts,
 # then verify neutral. Never send a button here.
 AXIS_CHECK = (("ls-right@2", "ls-down@2", "rs-right@2", "rs-down@2", "lt@2", "rt@2"), ())
-PAD_PROTOCOL = 5
+PAD_PROTOCOL = 6
 LEGACY_PAD_PROTOCOLS = (3, 4)
 LAYOUT = (
-    "P1 gamepad. a b x y are the face buttons. up/down/left/right use the D-pad. "
+    "P1 gamepad and any additional gamepads use the same layout. a b x y are the face buttons. up/down/left/right use the D-pad. "
     "ls-right tilts the left stick right, rs-up tilts the right stick up, etc. "
     "ls and rs alone click the sticks. lb/rb are bumpers, lt/rt triggers. "
     "@50 is half tilt or squeeze. Without @, use full deflection. "
@@ -124,10 +124,10 @@ class State:
             )
         )
 
-    def check(self, observed, layout, frames):
+    def check(self, observed, layout, frames, *, pad: int = 1):
         buttons = [layout[i] for i in observed["buttons"]] if layout else list(observed["buttons"])
         if None in buttons or not self.matches(buttons, observed["axes"]):
-            raise RuntimeError(f"P1 readback failed. Sent {self}, received {observed}")
+            raise RuntimeError(f"P{pad} readback failed. Sent {self}, received {observed}")
         return {
             "frames": frames,
             "buttons": self.buttons,

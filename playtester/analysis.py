@@ -9,6 +9,7 @@ from math import log2
 
 from PIL import Image
 
+from . import roster
 from .game import Step
 from .session import visual_change
 
@@ -41,7 +42,7 @@ def responses(trace, checks):
         at = item["frame"]
         for r in trace["frames"][at + 1 :]:
             command = Step.parse(r["input"])
-            if command.keys:
+            if command.pads:
                 previous = trace["frames"][r["id"] - 1]
                 prior = Step.parse(previous["input"]) if previous["input"] else None
                 result[key] = {
@@ -50,7 +51,7 @@ def responses(trace, checks):
                     "input": r["input"],
                     "source": r["source"],
                     "continued_hold": bool(
-                        prior and not prior.rest and set(prior.keys) == set(command.keys)
+                        prior and not prior.rest and prior.chord == command.chord
                     ),
                 }
                 break
@@ -72,7 +73,7 @@ def opening_repeats(rows, first_play):
         if row["source"] not in ("discover", "guided", "manual", "live"):
             continue
         step = Step.parse(row["input"])
-        chord = tuple(sorted(step.keys))
+        chord = step.chord
         if chord and chord != held:
             if current is None or chord != current["controls"]:
                 current = {"controls": chord, "frames": []}
@@ -94,7 +95,7 @@ def opening_cycle(directory, trace, first_play):
         ):
             window.clear()
             continue
-        chord = tuple(sorted(Step.parse(row["input"]).keys))
+        chord = Step.parse(row["input"]).chord
         if not chord:
             window.clear()
             continue
@@ -124,7 +125,7 @@ def first_play_action(trace, audit):
         if (
             row["source"] not in ("boot", "setup")
             and row["stage_before"] in (None, "play")
-            and Step.parse(row["input"]).keys
+            and Step.parse(row["input"]).pads
         ):
             return row["id"]
     return None
@@ -144,7 +145,7 @@ def analyze(trace, review=None):
     last = ()
     for row in decisions:
         action = Step.parse(row["input"])
-        chord = tuple(sorted(action.keys))
+        chord = action.chord
         if chord and not row.get("sample") and row["change"] is not None and row["change"] <= 0.006:
             quiet.append(row["id"])
         if index is not None and row["id"] > index and row["stage_before"] in (None, "play"):
@@ -189,7 +190,7 @@ def inspect_first(trace, audit, stats):
             }
     if sequence := stats.get("opening_cycle"):
         frames = sequence["frames"]
-        first, second = ("+".join(chord) for chord in sequence["controls"])
+        first, second = (trace["frames"][i]["input"].partition(":")[0] for i in frames[:2])
         return {
             "frame": frames[0],
             "reason": "Two opening screens revisited",
@@ -209,7 +210,7 @@ def inspect_first(trace, audit, stats):
     if stats.get("opening_repeats") and stats["first_play_sample"] is not None:
         sequence = stats["opening_repeats"][0]
         frames = sequence["frames"]
-        chord = "+".join(sequence["controls"])
+        chord = trace["frames"][frames[0]]["input"].partition(":")[0]
         return {
             "frame": frames[0] - 1,
             "reason": "Repeated input before play",
@@ -253,11 +254,11 @@ def inspect_first(trace, audit, stats):
             if any(row["stage_before"] not in ("play", None) for row in (a, b)):
                 continue
             before, after = Step.parse(a["input"]), Step.parse(b["input"])
-            if not before.rest and set(before.keys) == set(after.keys):
+            if not before.rest and before.chord == after.chord:
                 candidates.append((a["change"] + b["change"], i))
         if candidates:
             _, at = min(candidates)
-            keys = "+".join(Step.parse(rows[at]["input"]).keys)
+            keys = rows[at]["input"].partition(":")[0]
             return {
                 "frame": at,
                 "reason": "Little change during a hold",
@@ -303,6 +304,8 @@ def condition(trace):
         "loading": game.get("loading"),
         "ticks_per_second": trace["ticks_per_second"],
     }
+    if game.get("device") == "gamepad":
+        policy["roster"] = roster.signature(trace)
     if mode in ("route", "idle", "guided"):
         policy["intro"] = game.get("intro", [])
     if mode == "guided":
@@ -326,6 +329,7 @@ def aggregate(trials):
                 "condition": key,
                 "game": game["title"],
                 "device": game.get("device", "keyboard"),
+                "roster": roster.signature(trace) if game.get("device") == "gamepad" else (),
                 "build": trace["source"],
                 "references": dict.fromkeys(game["checks"], 0),
                 "brief": game["brief"],

@@ -67,13 +67,26 @@ def append_inventory(rows, text=INVENTORY):
     )
 
 
-def initial(seed: list[dict], scope: str, requests: list[dict]) -> list[dict]:
+def _append_multiplayer(rows: list[dict], players: int):
+    if players < 2 or any(g.get("key") == "multiplayer" for g in rows):
+        return
+    text = "Finish a unit with two players. Show each pad controlling its own actor"
+    text += f" at 2P and {players}P." if players > 2 else "."
+    text += " Check the HUD, viewports and FPS."
+    rows.append(
+        {"id": state.next_id(rows, "G"), "key": "multiplayer", "text": text, "status": "open"}
+    )
+
+
+def initial(seed: list[dict], scope: str, requests: list[dict], *, players: int = 1) -> list[dict]:
     if scope == "targeted":
         seed = seed[:1]
         seed[0]["text"] = "Interact with the requested content in the live game."
         for i, request in enumerate(requests, 2):
             seed.append({"id": f"G{i:02}", "key": None, "status": "open", **request})
     append_inventory(seed, TARGET_INVENTORY if scope == "targeted" else INVENTORY)
+    if scope == "full":
+        _append_multiplayer(seed, players)
     return seed
 
 
@@ -142,6 +155,7 @@ def expand(directory: Path) -> dict:
         inventory["text"] = INVENTORY
     else:
         append_inventory(rows)
+    _append_multiplayer(rows, campaign["game"].get("players", 1))
     campaign.update(
         scope="full", previous_goal=campaign.get("goal"), goal=FULL_GOAL, updated=state.now()
     )
@@ -267,7 +281,7 @@ def _check_name(item, challenge):
         raise ValueError(f"{challenge} doesn't match {item['text']}")
 
 
-def _play_frame(frame, *, include_result=False):
+def play_frame(frame, *, include_result=False):
     """Stage tags are optional and game-specific. Probes also record live, untagged moves."""
     stage = (frame.get("stage_before") or "").strip().casefold()
     return (
@@ -309,7 +323,7 @@ def check_evidence(directory, rows, item, places, frames, challenge, update):
     fresh = {
         location
         for location, frame in zip(update["evidence"], frames, strict=True)
-        if menus_count or _play_frame(frame, include_result=True)
+        if menus_count or play_frame(frame, include_result=True)
     }
     if not fresh:
         raise ValueError("Cite actual play, e.g. --stage play, combat, dialogue or result")
@@ -328,7 +342,7 @@ def check_evidence(directory, rows, item, places, frames, challenge, update):
         attempt = matches[0]
         trace = state.read_trace(directory, attempt["session"])
         moves = trace["frames"][attempt["start"] + 1 : attempt["end"] + 1]
-        if not any(_play_frame(r) for r in moves):
+        if not any(play_frame(r) for r in moves):
             raise ValueError("Record live gameplay in the attempt, e.g. --stage play or combat")
         if challenge and challenge.casefold() != attempt["challenge"].casefold():
             raise ValueError("The challenge must match the recorded attempt")

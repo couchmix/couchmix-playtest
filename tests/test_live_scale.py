@@ -38,6 +38,7 @@ def test_running_snapshot_tracks_moves_and_metadata(tmp_path):
         "live_seconds": 1.0,
         "total_frames": 4,
         "unique_screens": 2,
+        "controls_tried_by_pad": {"1": ["a", "b", "ls-right"]},
         "controls_tried": ["a", "b", "ls-right"],
         "controls_untried": [c for c in PRIMARY_CONTROLS if c not in {"a", "b", "ls-right"}],
         "all_buttons_tried": ["a", "b"],

@@ -282,7 +282,7 @@ def test_an_error_leaves_the_game_frozen_and_no_late_picture(tmp_path, fails):
     from playtester.game import Step
     from playtester.runtime import CouchmixRuntime
 
-    def broken(*_args):
+    def broken(*_args, **_kwargs):
         time.sleep(0.05)
         raise RuntimeError("went away")
 
@@ -291,10 +291,11 @@ def test_an_error_leaves_the_game_frozen_and_no_late_picture(tmp_path, fails):
         return screen()
 
     runtime = object.__new__(CouchmixRuntime)
-    runtime.game = SimpleNamespace(validate=broken if fails == "validate" else lambda action: action)
+    runtime.tokens = ("local",)
+    runtime.game = SimpleNamespace(validate=broken if fails == "validate" else lambda action, **_: action)
     runtime.proxy = SimpleNamespace(
         send=broken if fails == "send" else lambda _keys: None,
-        verify=lambda _state, _frames: {"evdev_clients": 1},
+        verify=lambda _state, _frames: {"pads": {"1": {"evdev_clients": 1}}},
     )
     runtime.last_image, runtime.ticks, runtime.pad_opened, runtime.frozen = None, 0, True, True
     runtime._ensure_alive = lambda: None

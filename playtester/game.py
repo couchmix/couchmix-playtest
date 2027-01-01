@@ -42,34 +42,73 @@ LABELS = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class Step:
-    keys: tuple[str, ...]
-    frames: int
-    rest: int = 0
+    """A timed chord. Omitted pads are neutral. Pad 0 is a pending all= request."""
 
-    def __post_init__(self):
-        if (
-            len(self.keys) > 5
-            or len(set(self.keys)) != len(self.keys)
-            or any(k not in LABELS and not control(k) for k in self.keys)
-        ):
-            raise ValueError(f"Unknown or repeated controls {self.keys}")
-        if type(self.frames) is not int or not 1 <= self.frames <= 600:
+    pads: tuple[tuple[int, tuple[str, ...]], ...]
+    frames: int
+    rest: int
+
+    def __init__(self, keys=(), frames=0, rest=0, *, pads=()):
+        # Keep the positional P1 constructor. dataclasses.replace uses pads=.
+        if keys and pads:
+            raise ValueError("Use either P1 keys or explicit pads")
+        if keys:
+            pads = ((1, keys),)
+        by_pad = {}
+        for pad, names in pads:
+            if type(pad) is not int or not 0 <= pad <= 4 or pad in by_pad:
+                raise ValueError(f"Unknown or repeated pad {pad!r}")
+            names = tuple(names)
+            if (
+                not 1 <= len(names) <= 5
+                or len(set(names)) != len(names)
+                or any(k not in LABELS and not control(k) for k in names)
+            ):
+                raise ValueError(f"Unknown or repeated controls {names}")
+            by_pad[pad] = names
+        if 0 in by_pad and len(by_pad) != 1:
+            raise ValueError("Use all= on its own")
+        if type(frames) is not int or not 1 <= frames <= 600:
             raise ValueError("Hold must be 1–600 frames")
-        if type(self.rest) is not int or not 0 <= self.rest <= 600:
+        if type(rest) is not int or not 0 <= rest <= 600:
             raise ValueError("Release must be 0–600 frames")
+        object.__setattr__(self, "pads", tuple(sorted(by_pad.items())))
+        object.__setattr__(self, "frames", frames)
+        object.__setattr__(self, "rest", rest)
 
     @classmethod
     def parse(cls, spec: str) -> Step:
-        # ls-right+a:23:5 = hold both for 23 frames, then release for 5.
+        # p1=ls-right+x,p2=a:23:5 holds both pads, then releases every pad.
         pieces = spec.lower().split(":")
         if len(pieces) not in (2, 3):
             raise ValueError(f"Use controls:hold[:release], got {spec!r}")
-        return cls(
-            () if pieces[0] == "wait" else tuple(pieces[0].split("+")),
-            int(pieces[1]),
-            int(pieces[2]) if len(pieces) == 3 else 0,
+        chord = pieces[0]
+        frames, rest = int(pieces[1]), int(pieces[2]) if len(pieces) == 3 else 0
+        if "=" not in chord and "," not in chord:
+            return cls(() if chord == "wait" else tuple(chord.split("+")), frames, rest)
+        pads = []
+        for part in chord.split(","):
+            target, sep, names = part.partition("=")
+            if not sep or not re.fullmatch(r"p[1-4]|all", target):
+                raise ValueError(f"Use p1= through p4=, or all= alone, got {part!r}")
+            pads.append((0 if target == "all" else int(target[1]), names.split("+")))
+        return cls(frames=frames, rest=rest, pads=pads)
+
+    @property
+    def keys(self) -> tuple[str, ...]:
+        if self.pads and self.pads[-1][0] != 1:
+            raise ValueError("Use Step.pads for multi-pad or unexpanded all= commands")
+        return self.pads[0][1] if self.pads else ()
+
+    @property
+    def chord(self) -> tuple[str, ...]:
+        """Order-independent button identities for analysis, retaining P1 labels."""
+        return tuple(
+            key if pad == 1 else f"p{pad}={key}"
+            for pad, keys in self.pads
+            for key in sorted(keys)
         )
 
     @property
@@ -77,14 +116,22 @@ class Step:
         return self.frames + self.rest
 
     def segments(self):
-        yield self.keys, self.frames
+        if self.pads and self.pads[-1][0] > 1:
+            yield dict(self.pads), self.frames
+        else:
+            yield self.keys, self.frames
         if self.rest:
             yield (), self.rest
 
     def __str__(self):
-        return f"{'+'.join(self.keys) or 'wait'}:{self.frames}" + (
-            f":{self.rest}" if self.rest else ""
-        )
+        if self.pads and self.pads[-1][0] != 1:
+            names = ",".join(
+                ("all=" if pad == 0 else f"p{pad}=") + "+".join(keys)
+                for pad, keys in self.pads
+            )
+        else:
+            names = "+".join(self.keys) or "wait"
+        return f"{names}:{self.frames}" + (f":{self.rest}" if self.rest else "")
 
 
 @dataclass(frozen=True)
@@ -114,9 +161,20 @@ class Game:
     def engine(self) -> str:
         return self.kind
 
-    def validate(self, action: Step):
+    def validate(self, action: Step, *, pad_count=1) -> Step:
         if self.device == "gamepad":
-            State.from_controls(action.keys)
+            if type(pad_count) is not int or not 1 <= pad_count <= 4:
+                raise ValueError("Use 1–4 active pads")
+            if action.pads and action.pads[0][0] == 0:
+                action = Step(
+                    frames=action.frames,
+                    rest=action.rest,
+                    pads=((i, action.pads[0][1]) for i in range(1, pad_count + 1)),
+                )
+            for pad, keys in action.pads:
+                if pad > pad_count:
+                    raise ValueError(f"P{pad} is not active in this {pad_count}-pad session")
+                State.from_controls(keys)
         elif set(action.keys) - set(self.keys):
             raise ValueError(f"Keys {action.keys} not on {self.slug} controller")
         return action
@@ -136,7 +194,7 @@ class Game:
 
 def default_brief(title: str, description: str = "") -> str:
     base = (
-        "Start a solo game, figure out how to play from what is on screen, "
+        "Start a game, figure out how to play from what is on screen, "
         "try interesting mechanics, and get as far as you can."
     )
     blurb = " ".join(description.split())[:280]

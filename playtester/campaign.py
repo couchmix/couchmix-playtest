@@ -10,10 +10,10 @@ from pathlib import Path
 from PIL import Image
 
 from . import goals as goal_book
+from . import roster, state
 from . import scope as scopes
-from . import state
 from .game import FPS, load_game
-from .live import PRIMARY_CONTROLS, REPLAYED, _controls_used
+from .live import PRIMARY_CONTROLS, REPLAYED, _controls_by_pad
 from .session import source_id, write_json
 from .state import transaction
 from .visuals import SAME_SCREEN_HAMMING, cluster_dhashes, dhash
@@ -45,6 +45,7 @@ def init_campaign(
     *,
     goal: str | None = None,
     scope: str | None = None,
+    players: str | int | None = None,
     levels: list[str] | None = None,
     rooms: list[str] | None = None,
     missions: list[str] | None = None,
@@ -72,6 +73,7 @@ def init_campaign(
         build_dir=build_dir,
         build=build,
     )
+    selected = roster.parse(players, game)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "sessions").mkdir(exist_ok=True)
     (directory / "evidence").mkdir(exist_ok=True)
@@ -79,6 +81,7 @@ def init_campaign(
     campaign = {
         "format": state.FORMAT,
         "scope": scope,
+        "players": list(selected),
         "created": _now(),
         "updated": _now(),
         "phase": "cold-start",
@@ -99,7 +102,8 @@ def init_campaign(
     write_json(directory / "campaign.json", campaign)
     write_json(directory / "notebook.json", notebook)
     write_json(directory / "findings.json", [])
-    write_json(directory / "goals.json", scopes.initial(goal_book.seed(), scope, requests))
+    rows = scopes.initial(goal_book.seed(), scope, requests, players=game.players)
+    write_json(directory / "goals.json", rows)
     return {
         "ok": True,
         "campaign": str(directory),
@@ -109,6 +113,7 @@ def init_campaign(
         "phase": campaign["phase"],
         "goal": campaign["goal"],
         "scope": scope,
+        "players": list(selected),
         "targets": [r["text"] for r in requests],
     }
 
@@ -247,6 +252,28 @@ def _session_traces(directory: Path) -> list[tuple[Path, dict]]:
     return found
 
 
+def session_inputs(trace: dict, played: list[dict]) -> dict:
+    """Share session-level diagnostics between campaign coverage and external review."""
+    controller = trace.get("controller") or {}
+    players = roster.signature(trace)
+    controls = _controls_by_pad(played)
+    fs = (trace.get("runtime") or {}).get("frame_summary") or {}
+    fps = None
+    if fs.get("active_frames") and fs.get("active_ms"):
+        fps = round(1000 * fs["active_frames"] / fs["active_ms"], 1)
+    return {
+        "players": len(players),
+        "roster": list(players),
+        "roster_requested_only": "players" not in controller and "requested_players" in controller,
+        "pads_live": controller.get("pads_live", {}),
+        "stalled_drops": controller.get("stalled_drops", {}),
+        "controls_by_pad": {
+            str(p): sorted(controls.get(str(p), ())) for p in range(1, len(players) + 1)
+        },
+        "active_fps": fps,
+    }
+
+
 @transaction
 def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
     """Aggregate visual novelty, control coverage, play time, FPS, and findings across all sessions."""
@@ -301,7 +328,8 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
             ticks += duration
             stage = row.get("stage_before") or "untagged"
             by_stage[stage] = by_stage.get(stage, 0) + duration
-        used = _controls_used(played)
+        inputs = session_inputs(trace, played)
+        used = set().union(*inputs["controls_by_pad"].values())
         all_controls.update(used)
         steps = len(played)
         total_steps += steps
@@ -312,11 +340,8 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
         for e in errs:
             if e not in all_errors:
                 all_errors.append(e)
-        fs = (trace.get("runtime") or {}).get("frame_summary") or {}
-        fps = None
-        if fs.get("active_frames") and fs.get("active_ms"):
-            fps = round(fs["active_frames"] / (fs["active_ms"] / 1000.0), 1)
-            fps_samples.append(fps)
+        if inputs["active_fps"] is not None:
+            fps_samples.append(inputs["active_fps"])
         rel = sdir.relative_to(directory).as_posix()
         session_rows.append(
             {
@@ -329,7 +354,7 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
                 "unique_screens": len(cluster_dhashes(s_hashes, SAME_SCREEN_HAMMING)),
                 "controls_tried": len(used),
                 "pad_opened": (trace.get("controller") or {}).get("pad_opened"),
-                "active_fps": fps,
+                **inputs,
                 "runtime_errors": len(errs),
                 "branched_from": trace.get("branched_from"),
                 "branch_drift": trace.get("branch_drift"),
@@ -380,7 +405,12 @@ def compute_coverage(directory: Path, *, sessions=None, visuals=True) -> dict:
     }
     coverage["scope"] = campaign.get("scope", "chapter")
     if coverage["scope"] in scopes.SCOPES:
-        coverage["route"] = scopes.summary(state.load(directory, "goals", []), directory)
+        rows = state.load(directory, "goals", [])
+        coverage["route"] = scopes.summary(rows, directory)
+        coverage["gaps"] = [
+            f"Multiplayer blocked ({g['finding']}). {g['reason']}"
+            for g in rows if g.get("key") == "multiplayer" and g["status"] == "blocked"
+        ]
     if coverage["scope"] in ("targets", "targeted"):
         coverage["targets"] = [g for g in state.load(directory, "goals", []) if g.get("requested")]
     if visuals:
@@ -411,6 +441,7 @@ def _finding_rules(directory: Path, entry: dict):
             "Whether it's fun is for a person to say. Mark the stretch with campaign moment add"
         )
     entry.pop("access_frames", None)
+    entry.pop("interrupted_session", None)
     if entry["session"]:
         entry["session"] = state.session_name(directory, entry["session"])
         for frame in entry["frames"]:
@@ -419,11 +450,20 @@ def _finding_rules(directory: Path, entry: dict):
             if state.is_access(row):
                 entry.setdefault("access_frames", []).append(frame)
     entry["seen_in_play"] = bool(entry["session"] and entry["frames"])
+    # A game can exit before producing its first playable frame. Give the reviewer
+    # the actual interruption and roster, without claiming an unseen screenshot.
+    if entry["category"] == "crash" and entry["session"] and not entry["frames"]:
+        trace = state.read_trace(directory, entry["session"])
+        if error := goal_book.multiplayer_interruption(directory, trace):
+            entry["interrupted_session"] = error
+            path = f"sessions/{entry['session']}/trace.json"
+            if path not in entry["evidence_files"]:
+                entry["evidence_files"].append(path)
     known = {r["id"] for r in state.load(directory, "script", {}).get("rows", [])}
     unknown = [x for x in entry["lines"] if x not in known]
     if unknown:
         raise ValueError(f"Not in the script: {', '.join(unknown)}")
-    if not (entry["seen_in_play"] or entry["lines"] or entry["source_ref"]):
+    if not (entry["seen_in_play"] or entry["lines"] or entry["source_ref"] or entry.get("interrupted_session")):
         raise ValueError("Cite live play (--session and --frames), script lines or a source line")
     if entry["category"] != "balance":
         if entry["claim"] or entry["challenge"]:
@@ -438,8 +478,17 @@ def _finding_rules(directory: Path, entry: dict):
         from .attempts import assess
 
         parts = assess(directory, entry["challenge"]) if entry["challenge"] else []
-        if not parts or not parts[0]["assessed"]:
-            have = parts[0]["verdict"] if parts else "no tries recorded"
+        solo = next((part for part in parts if part["players"] == 1), None)
+        session = entry["session"]
+        if (session and len(roster.signature(state.read_trace(directory, session))) > 1) or (
+            parts and (not solo or (not session and len(parts) > 1))
+        ):
+            raise ValueError(
+                "One agent cannot judge multiplayer difficulty. Cite a solo session and solo "
+                "attempts, or use --claim structure for a design problem"
+            )
+        if not solo or not solo["assessed"]:
+            have = solo["verdict"] if solo else "no tries recorded"
             raise ValueError(
                 f"Record more fair tries at that --challenge before judging its difficulty: {have}"
             )
@@ -634,9 +683,7 @@ def update_finding(
                 target["severity"] = verdict["severity"]
                 target["author_severity"] = verdict["author_severity"]
     target["updated"] = _now()
-    campaign["updated"] = _now()
-    write_json(directory / "findings.json", findings)
-    write_json(directory / "campaign.json", campaign)
+    state.save(directory, "findings", findings)
     return {"ok": True, "finding": target}
 
 

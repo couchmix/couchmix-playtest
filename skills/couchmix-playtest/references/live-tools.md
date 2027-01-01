@@ -21,13 +21,13 @@ Format: `<controls>:<hold_ticks>[:<release_ticks>]` at **60 ticks = 1 second**.
 Full is the default. Any selector implies Targeted. If you specify `--scope targeted` explicitly, supply at least one selector. Use a separate `--target` for each broad request. Use `--focus` for a specific check.
 
 ```bash
-./playtest campaign init <game> [--out <dir>] [--goal "..."] [--build] [--game <slug>] [--scope full|targeted]
+./playtest campaign init <game> [--out <dir>] [--goal "..."] [--build] [--game <slug>] [--scope full|targeted] [--players 2]
 # --level also accepts --levels 1,4,5. Room, mission, focus and target repeat.
 ./playtest campaign init <game> --levels 1 4 5 --room 7 --mission "The Crossing" --focus "Try the ferry"
 ./playtest campaign init <game> --count 3 [--unit level]
 ./playtest campaign init <game> --target "Every boss" --target "Crafting"
 ./playtest campaign expand <camp>                    # extend an existing run to Full
-./playtest campaign resume <camp> [--save-from <name> | --fresh]
+./playtest campaign resume <camp> [--save-from <name> | --fresh] [--players p1,guest]
 ./playtest campaign checkpoint <camp> <name> --note "Where to continue"
 ./playtest campaign route <camp> add main|side|mode|choice|system|ending "name" ["another"] [--after G08] [--within G02]
 ./playtest campaign route <camp> defer G08 --note "retry plan"
@@ -131,6 +131,15 @@ Example `live_act` arguments for a known safe corridor
 - When any watch trips, inspect `watch_event`, the shortened `input`, and the unsent `dropped_commands`. Reassess before sending more. Map preview coordinates to the original 960×540 image before setting boxes or crops.
 
 ## Live Session Commands
+
+Use `--players` on campaign init, resume, branch or live start. Pass a number or an ordered profile list for games with profiles. MCP takes the same `players` field. A replay inherits its original players. For joint moves and coverage checks see [multiplayer](multiplayer.md).
+
+```bash
+./playtest live start <target> --campaign <camp> --name duo --players 2
+./playtest live probe <session> --pad 2 --controls a start
+./playtest live act <session> all=a:6:20
+./playtest live act <session> p1=ls-left+x,p2=ls-right+a:30 --stage play
+```
 
 ```bash
 # Start a fresh live session inside a campaign (game stays frozen between calls!)

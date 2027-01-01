@@ -35,7 +35,7 @@ def rig(tmp_path, game, monkeypatch):
     monkeypatch.setattr(runtime, "time", clock)
     proxy = Mock()
     proxy.send.side_effect = lambda keys: keys
-    proxy.verify.side_effect = lambda keys, n: {"keys": keys, "frames": n, "evdev_clients": 1}
+    proxy.verify.side_effect = lambda keys, n: {"keys": keys, "frames": n, "pads": {"1": {"evdev_clients": 1}}}
     runner = runtime.CouchmixRuntime(game, tmp_path, tmp_path, proxy)
     runner.film = Mock(tripped=clock)
     runner.frozen = True

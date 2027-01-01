@@ -11,12 +11,13 @@ from pathlib import Path
 from string import Template
 from urllib.parse import quote
 
+from . import roster
 from .analysis import aggregate, analyze, condition, inspect_first, opening_cycle
 from .anchors import cue_responses, resolve, rule_id
 from .batching import sample_label
 from .comparison import QUESTIONS, check_summary, vote_summary
 from .game import PROFILES, Step
-from .review import DIMENSIONS, digest, load_trace
+from .review import DIMENSIONS, digest, load_trace, undelivered
 from .session import write_json
 
 HEADINGS = {
@@ -106,10 +107,10 @@ PLAYER = """
 <script>
 const rows=JSON.parse(document.getElementById('slides').textContent);
 const frame=document.getElementById('frame'), slider=document.getElementById('slider');
-function padState(report){
- if(!report)return;
- const pad=document.getElementById('pad'), axes=report.axes;
- pad.querySelector('strong').textContent='P1 received · '+report.buttons;
+function padState(report, i){
+ const pad=document.getElementById(i?'pad'+(i+1):'pad'), axes=report.axes;
+ const status=report.delivered===false?'delivery unconfirmed':'received';
+ pad.querySelector('strong').textContent='P'+(i+1)+' '+status+' · '+report.buttons;
  pad.querySelector('.timing').textContent=report.timing;
  const percent=v=>Math.round(v*100)+'%';
  pad.querySelectorAll('.axis').forEach((item,k)=>{
@@ -128,7 +129,7 @@ function padState(report){
 }
 function show(i){
  i=Math.max(0,Math.min(rows.length-1,Number(i)||0)); slider.value=i;
- const row=rows[i];padState(row.pad);frame.src=row.file; frame.alt='Screen '+i;
+ const row=rows[i];row.pads?.forEach(padState);frame.src=row.file; frame.alt='Screen '+i;
  document.getElementById('position').textContent='#'+i+' / '+(rows.length-1);
  document.getElementById('caption').textContent=row.caption;
  document.querySelectorAll('.jump').forEach(b=>b.classList.toggle('active',Number(b.dataset.i)===i));
@@ -168,18 +169,31 @@ def observation_template(path, trace):
 
 
 def device_name(trace):
-    return "Couchmix P1" if trace["game"].get("device") == "gamepad" else "Keyboard"
+    if trace["game"].get("device") != "gamepad":
+        return "Keyboard"
+    count = len(trace.get("controller", {}).get("pads", [1]))
+    return "Couchmix P1" + (f"–P{count}" if count > 1 else "")
 
 
 def controller_summary(trace):
     if trace["game"].get("device") != "gamepad":
         return None
     reports = [item for row in trace["frames"] for item in row["controller"]]
+    evidence = {}
+    if "pads" in trace["controller"]:
+        # Count states separately from time intervals shared by all controllers.
+        evidence["verified_states"] = sum(len(item["pads"]) for item in reports)
+        missed = dict.fromkeys(map(str, trace["controller"]["pads"]), 0)
+        for row in trace["frames"]:
+            for key in undelivered(row):
+                missed[key] += 1
+        evidence["undelivered"] = missed
     legacy_godot = (
         trace.get("protocol", 1) in (3, 4) and trace["game"].get("engine") == "godot"
     )
     return {
         **trace["controller"],
+        **evidence,
         "verified_intervals": len(reports),
         "unstable_intervals": sum(
             item["stable_frames"] < item["frames"] for item in reports if "stable_frames" in item
@@ -204,18 +218,35 @@ def input_evidence(summary, trace=None):
     runtime = (trace or {}).get("runtime") or {}
     reader = summary["readback"] + ("()" if summary["readback"] == "navigator.getGamepads" else "")
     late = summary["unstable_intervals"]
-    count = summary["verified_intervals"]
+    count = summary.get("verified_states", summary["verified_intervals"])
     if runtime.get("backend") == "couchmix":
         kind = runtime.get("kind", "game")
         extra = f" · {runtime['web_runtime']}" if runtime.get("web_runtime") else ""
+        pads = ", ".join(f"P{pad}" for pad in summary.get("pads", [1]))
         note = (
             f'<p class="muted">Universal Couchmix runtime ({escape(kind)}{escape(extra)}) · '
             f"{escape(runtime.get('compositor', 'labwc'))} + {escape(runtime.get('sandbox', 'bwrap'))} + "
-            f"{escape(runtime.get('capture', 'grim'))} · P1 via couchmix-input · "
+            f"{escape(runtime.get('capture', 'grim'))} · {escape(pads)} via couchmix-input · "
             f"{count} controller states verified at {escape(reader)}. "
             "No game-specific configuration or engine bridge was used.</p>"
         )
-        if summary.get("pad_opened") is False:
+        if "pads" in summary:
+            for i, name in enumerate(roster.signature(trace), 1):
+                key = str(i)
+                status = (
+                    "live" if summary["pads_live"][key]
+                    else "opened, no current reader" if summary["pads_opened"][key]
+                    else "never opened"
+                )
+                dropped = summary["stalled_drops"][key]
+                missed = summary["undelivered"][key]
+                css = "notice" if missed or not summary["pads_live"][key] else "muted"
+                note += (
+                    f'<p class="{css}">P{i} · {escape(name)} · {status} · '
+                    f"Active inputs without confirmed delivery · {missed} · "
+                    f"Stalled readers dropped · {dropped}</p>"
+                )
+        elif summary.get("pad_opened") is False:
             note += (
                 '<p class="notice">No game process opened /dev/input/event0 during this trial. '
                 "Check whether the game reads Couchmix gamepads.</p>"
@@ -235,7 +266,7 @@ def input_evidence(summary, trace=None):
         )
     if summary.get("axis_check"):
         note += (
-            '<p class="muted">Before play, all six axes moved to 2% and returned to neutral. '
+            '<p class="muted">Before play, all six axes on each pad moved to 2% and returned to neutral. '
             "These two device checks are excluded from play time and input counts.</p>"
         )
     if late:
@@ -244,7 +275,7 @@ def input_evidence(summary, trace=None):
 
 
 PAD = """
-<div class="pad" id="pad" role="group" aria-label="Controller readback">
+<div class="pad" id="pad{suffix}" role="group" aria-label="P{pad} controller readback">
 <div class="readout"><strong></strong><div class="timing"></div></div>
 <div class="sticks">
 <div role="img" class="axis"><div class="stick"><i></i></div><span></span></div>
@@ -256,9 +287,11 @@ RT<div class="track"><i></i></div><span></span>
 """
 
 
-def pad_readout(row):
+def pad_readout(row, pad=1):
     """Display the received hold and its release, even on a post-release screenshot."""
-    hold, *rest = row["controller"]
+    hold, *rest = [
+        item["pads"][str(pad)] if "pads" in item else item for item in row["controller"]
+    ]
     labels = {"up": "D-pad ↑", "down": "D-pad ↓", "left": "D-pad ←", "right": "D-pad →"}
     buttons = [labels.get(b, b.upper()) for b in hold["received_buttons"]]
     axes = hold["received_axes"]
@@ -266,9 +299,12 @@ def pad_readout(row):
     timing = f"{hold['frames']} ticks"
     if rest:
         timing += f" then {rest[0]['frames']} neutral"
+    if rest and rest[0].get("delivered") is False:
+        timing += " · release unconfirmed"
     if row.get("loading_ticks"):
         timing += f" · {row['loading_ticks']} loading"
     return {
+        "delivered": hold.get("delivered"),
         "buttons": " + ".join(buttons) or ("Analog" if active else "Neutral"),
         "axes": axes,
         "timing": timing,
@@ -395,9 +431,11 @@ def render(path: Path, rules=PROFILES):
     chosen = first if first is not None else len(rows) - 1
     slides = [{"file": r["file"], "caption": phrase(r)} for r in rows]
     gamepad = game.get("device") == "gamepad"
+    pads = trace["controller"].get("pads", [1]) if gamepad else []
+    pad_markup = "".join(PAD.format(pad=i, suffix="" if i == 1 else i) for i in pads)
     if gamepad:
         for slide, row in zip(slides, rows, strict=True):
-            slide["pad"] = pad_readout(row)
+            slide["pads"] = [pad_readout(row, i) for i in pads]
     title = escape(game["title"])
     info = (
         escape(trace["model"] or "fixed inputs") if trace["mode"] != "manual" else "manual inputs"
@@ -477,7 +515,7 @@ def render(path: Path, rules=PROFILES):
             f'<div class="controls"><button id="back" aria-label="Previous screen">←</button>'
             f'<input type="range" id="slider" min="0" max="{len(rows) - 1}" value="{initial}" aria-label="Screen">'
             f'<button id="next" aria-label="Next screen">→</button><span id="position"></span></div>'
-            f'{PAD if gamepad else ""}<p id="caption" aria-live="polite"></p></div>'
+            f'{pad_markup}<p id="caption" aria-live="polite"></p></div>'
         )
 
     viewer = f'<div class="split">{screen(chosen)}<div>{evidence}</div></div>'
@@ -536,14 +574,14 @@ def render(path: Path, rules=PROFILES):
         '<p class="muted">The game advances in bursts. These times cannot measure human reactions or controller latency.</p>'
     )
     if cycle := stats["opening_cycle"]:
-        controls = " and ".join(escape("+".join(chord)) for chord in cycle["controls"])
+        controls = " and ".join(escape(rows[i]["input"].partition(":")[0]) for i in cycle["frames"][:2])
         links = " ".join(frame_link(i) for i in cycle["frames"])
         metrics += (
             f"<p>Two opening screens revisited · alternating <b>{controls}</b> {links}</p>"
             '<p class="muted">These screens looked similar every other turn. Revisiting them may have been intentional.</p>'
         )
     for sequence in stats["opening_repeats"]:
-        challenge = escape("+".join(sequence["controls"]))
+        challenge = escape(rows[sequence["frames"][0]]["input"].partition(":")[0])
         links = " ".join(frame_link(i) for i in sequence["frames"])
         metrics += (
             f"<p>Before verified play · <b>{challenge}</b> pressed {len(sequence['frames'])} times {links}</p>"
@@ -765,7 +803,7 @@ function selectGame(){
  const partial=[...cards].filter(item=>item.dataset.partial).length;
  const states=[...cards].reduce((n,card)=>n+Number(card.dataset.states),0);
  document.getElementById('count').textContent=(cards.length-partial)+' complete'+
-   (partial?' · '+partial+' interrupted':'')+(states?' · '+states+' P1 states verified':'');
+   (partial?' · '+partial+' interrupted':'')+(states?' · '+states+' pad states verified':'');
 }
 picker.addEventListener('change',selectGame);
 device?.addEventListener('change',selectGame);
@@ -775,7 +813,7 @@ selectGame();
 
 def filters(titles, mixed):
     devices = (
-        '<label>Input<select id="device"><option value="gamepad" selected>Couchmix P1</option>'
+        '<label>Input<select id="device"><option value="gamepad" selected>Couchmix gamepads</option>'
         '<option value="keyboard">Keyboard</option><option value="">All inputs</option></select></label>'
         if mixed
         else ""
@@ -874,11 +912,12 @@ def check_sweep(path, study, recordings):
         images.add(hashlib.sha256((path / name / rows[move - 1]["file"]).read_bytes()).hexdigest())
         builds.add(json.dumps(trace["source"], sort_keys=True))
         command = Step.parse(rows[move]["input"])
-        variant = command.ticks if commands else (command.keys, command.rest)
+        variant = command.ticks if commands else (command.pads, command.rest)
         controls.add(
             (
                 trace["game"]["slug"],
                 trace["game"]["boot"],
+                roster.signature(trace),
                 trace["ticks_per_second"],
                 tuple(r["input"] for r in rows if r["id"] != move),
                 variant,
@@ -976,7 +1015,8 @@ def index(path: Path, rules=PROFILES):
             continue
         summary = json.loads((folder / "summary.json").read_text())
         stats = summary["measurements"]
-        states = (summary["controller"] or {}).get("verified_intervals", 0)
+        controller = summary["controller"] or {}
+        states = controller.get("verified_states", controller.get("verified_intervals", 0))
         if stats["inspect_first"]:
             findings.append(
                 {
@@ -1079,12 +1119,15 @@ def index(path: Path, rules=PROFILES):
     )
     for group in groups:
         example = group["recordings"][0]
+        device = group["device"]
+        if group["roster"]:
+            device += " (" + ", ".join(group["roster"]) + ")"
         counted = group["total"] - group["interrupted"] - group["unreviewed"]
         for k, count in group["checks"].items():
             body += (
                 f'<tr data-game="{escape(group["game"])}" data-device="{escape(group["device"])}"><td>{escape(group["game"])}</td>'
                 f'<td><a href="{quote(example)}/report.html">'
-                f"{escape(example)}</a> · {MODES[group['mode']]} · {escape(group['device'])} · {group['budget']} inputs"
+                f"{escape(example)}</a> · {MODES[group['mode']]} · {escape(device)} · {group['budget']} inputs"
                 f" · {counted} of {group['total']} evaluated</td><td>{escape(k)}</td><td>{count['seen']}</td>"
                 f"<td>{count['missed']}</td><td>{count['unknown']}</td><td>{group['references'][k]}</td></tr>"
             )

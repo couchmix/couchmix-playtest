@@ -16,6 +16,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 
+from . import roster
 from .batching import replay_groups, stream
 from .controls import PAD_PROTOCOL
 from .game import FPS, HEIGHT, WIDTH, Game, Step
@@ -111,10 +112,10 @@ def visual_change(before, after):
 
 
 def jittered(action, ratio, rng):
-    if not ratio or not action.keys or action.frames < 10:
+    if not ratio or not action.pads or action.frames < 10:
         return action
     length = round(action.frames * rng.uniform(1 - ratio, 1 + ratio))
-    return Step(action.keys, max(1, min(600, length)), action.rest)
+    return replace(action, frames=max(1, min(600, length)))
 
 
 def replay_actions(trace: dict, game: Game):
@@ -122,7 +123,8 @@ def replay_actions(trace: dict, game: Game):
         raise ValueError("Cannot replay inputs from a different game")
     if trace["game"].get("device", "keyboard") != game.device:
         raise ValueError("Replay must use the same input device as the recording")
-    return [game.validate(Step.parse(row["input"])) for row in trace["frames"][1:]]
+    count = len(roster.signature(trace))
+    return [game.validate(Step.parse(row["input"]), pad_count=count) for row in trace["frames"][1:]]
 
 
 def _extract_runtime_errors(log_path: Path) -> list[str]:
@@ -160,6 +162,7 @@ def run(
     if mode == "guided" and not game.controls:
         raise ValueError("Guided mode requires --controls (use discover mode for zero-config play)")
     rng = random.Random(seed)
+    tokens = roster.parse(None, game)
     launch_options = {}
     provenance = {}
     if mode == "replay":
@@ -167,6 +170,9 @@ def run(
             raise ValueError("Replay tick rate must match this runtime")
         game = replace(game, boot=replay["game"]["boot"])
         actions = replay_actions(replay, game)
+        tokens = roster.parse(roster.selector(roster.signature(replay)), game)
+        if tokens != roster.parse(None, game):
+            launch_options["players"] = tokens
         if replay.get("save_from") or replay.get("snapshot"):
             # Standalone replays and sweeps start from the same save as live branches.
             from .live import resolve_seed
@@ -212,15 +218,7 @@ def run(
         "frames": [],
     }
     if game.device == "gamepad":
-        trace["controller"] = {
-            "service": "couchmix-input",
-            "command": "dev_input",
-            "pad": 1,
-            "device": "couchmix evdev",
-            "layout": "xbox",
-            "readback": "couchmix evdev",
-            "session": "local P1 profile" if game.multi_profile else "single profile",
-        }
+        trace["controller"] = roster.controller(tokens)
     if mode == "replay":
         trace["baseline_source"] = replay["source"]
         trace.update(provenance)
@@ -288,8 +286,7 @@ def run(
                 trace["runtime"]["web_runtime"] = web_rt.name
                 trace["source"] = source_id(game, web_rt)
             if game.device == "gamepad" and getattr(renderer, "proxy", None):
-                trace["controller"]["axis_check"] = renderer.proxy.axis_check
-                trace["controller"]["pad_opened"] = bool(getattr(renderer, "pad_opened", False))
+                roster.refresh(trace["controller"], renderer)
             take(renderer, Step((), game.boot), "boot")
             if mode == "replay" and any(row.get("sample") for row in replay["frames"]):
                 # Mirror the original uninterrupted sequences. Keep only selected pictures
@@ -326,8 +323,8 @@ def run(
                     else:
                         action, stage, cue = decide(client, game, rows, previous, mode == "guided")
                     take(renderer, action, mode, stage, cue, time.monotonic() - start)
-            if game.device == "gamepad" and hasattr(renderer, "pad_opened"):
-                trace["controller"]["pad_opened"] = bool(renderer.pad_opened)
+            if game.device == "gamepad" and getattr(renderer, "proxy", None):
+                roster.refresh(trace["controller"], renderer)
         trace["state"] = "complete"
     except BaseException as exc:
         trace["state"] = "interrupted"

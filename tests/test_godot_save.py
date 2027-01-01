@@ -20,7 +20,6 @@ def test_export_and_capture_skip_only_the_two_jail_cache_links(game, trial_facto
         (data / name).symlink_to(f"/var/cache/shaders/godot/{name}")
     dest = session / "save-snapshot"
     runner = runtime.CouchmixRuntime(game, session, work, Mock(), save_export=dest)
-    runner.save_dir = work / "save"
     runner._export_saves()
     assert runtime.validate_save_tree(dest)
     assert [p.name for p in (dest / data.relative_to(work)).iterdir()] == ["progress"]

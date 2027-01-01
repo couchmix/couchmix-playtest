@@ -4,7 +4,7 @@ Launches any Couchmix game (native or web, regardless of engine) exclusively
 through Couchmix's own console stack: manifest validation, bubblewrap + seccomp
 jail, Wayland security context + couchmix-wlproxy, Couchmix's web runtime (for
 web games), labwc headless compositor, grim screenshot capture, and
-couchmix-input's P1 dev_input socket.
+couchmix-input's dev_input sockets.
 """
 
 from __future__ import annotations
@@ -21,12 +21,13 @@ import sys
 import tarfile
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, ImageStat
 
+from . import roster
 from .film import Filmer
 from .game import FPS, HEIGHT, WIDTH, Game, Step
 from .proxy import CONSOLE, RUNTIME, Proxy
@@ -131,15 +132,39 @@ def _extract_archive(archive: Path, dest: Path) -> Path:
     raise RuntimeError(f"Archive {archive} does not contain a root couchmix.json")
 
 
-def validate_save_tree(root: Path, *, strip_shader_links=False) -> bool:
-    """Check the two game-writable directories without following links. Return whether populated."""
+def save_parts(root: Path) -> list[Path]:
+    """The only durable trees. Keep the historical save/shared order for old hashes."""
     if root.is_symlink() or not root.is_dir():
         raise ValueError(f"Expected a save directory, not a link or missing path: {root}")
-    populated = False
-    pending = [root / "save"]
+    parts = [root / "save"]
     shared = root / "shared"
     if shared.exists() or shared.is_symlink():
-        pending.append(shared)
+        parts.append(shared)
+    profiles = root / "profiles"
+    if profiles.is_symlink() or (profiles.exists() and not profiles.is_dir()):
+        raise ValueError("Expected a regular profiles directory, not a link or file")
+    if profiles.is_dir():
+        for path in sorted(profiles.iterdir()):
+            if path.name not in roster.PROFILES[1:]:
+                raise ValueError(f"Unknown household profile: {path.name}")
+            parts.append(path)
+    for path in parts:
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError(f"Expected a regular save directory: {path}")
+    return parts
+
+
+def copy_saves(root: Path, destination: Path):
+    validate_save_tree(root)
+    for part in save_parts(root):
+        shutil.copytree(part, destination / part.relative_to(root), symlinks=True)
+    validate_save_tree(destination)
+
+
+def validate_save_tree(root: Path, *, strip_shader_links=False) -> bool:
+    """Check the game-writable directories without following links. Return whether populated."""
+    populated = False
+    pending = save_parts(root)
     while pending:
         folder = pending.pop()
         if folder.is_symlink() or not folder.is_dir():
@@ -173,7 +198,9 @@ class ExecutedStep:
     seconds: float
 
 
-def _moving(keys: tuple[str, ...]) -> bool:
+def _moving(keys: tuple[str, ...] | dict[int, tuple[str, ...]]) -> bool:
+    if isinstance(keys, dict):
+        return any(_moving(chord) for chord in keys.values())
     return any(
         key.partition("@")[0].split("-")[-1] in ("left", "right", "up", "down") for key in keys
     )
@@ -189,6 +216,7 @@ class CouchmixRuntime:
         work: Path,
         proxy: Proxy,
         *,
+        players: tuple[str, ...] | None = None,
         save_seed: Path | None = None,
         save_export: Path | None = None,
     ):
@@ -199,8 +227,9 @@ class CouchmixRuntime:
         self.save_seed = save_seed
         self.save_export = save_export
         self.save_status = {"clean": False, "reason": "The session did not finish exporting saves"}
-        self.save_dir: Path | None = None
-        self.shared_save: Path | None = None
+        self.tokens = players if players is not None else roster.parse(None, game)
+        self.players = []
+        self.seeded_profiles = {}
         self.log = directory / "game.log"
         self.labwc_log = work / "labwc.log"
         self.labwc: subprocess.Popen | None = None
@@ -289,6 +318,41 @@ class CouchmixRuntime:
             text=True,
         )
 
+    def _prepare_saves(self, session_type):
+        if self.save_seed:
+            copy_saves(self.save_seed, self.work)
+        primary = self.work / "save"
+        primary.mkdir(exist_ok=True)
+        if not self.game.multi_profile:
+            self.players = [
+                {"slot": slot, "pad": slot + 1, "kind": "local"}
+                for slot in range(len(self.tokens))
+            ]
+            return str(primary), {}
+
+        # A guest has a controller but no durable personal save. The first real
+        # profile owns /save, which must alias that same household member's path.
+        household = []
+        paths = {}
+        for i, pid in enumerate(roster.PROFILES):
+            household.append({"id": pid, "name": f"Player {i + 1}", "avatar": i})
+            path = primary if i == 0 else self.work / "profiles" / pid
+            path.mkdir(parents=True, exist_ok=True)
+            paths[pid] = str(path)
+            self.seeded_profiles[pid] = any(p.is_file() for p in path.rglob("*"))
+        shared = self.work / "shared"
+        shared.mkdir(exist_ok=True)
+        request = [
+            {"slot": i, "profile": roster.profile_id(token)}
+            for i, token in enumerate(self.tokens)
+        ]
+        session = session_type(request, {}, household, roster.PROFILES[0], self.game.players)
+        snapshot = session.snapshot()
+        self.players = snapshot["players"]
+        return paths.get(session.primary), {
+            "session": snapshot, "player_saves": paths, "shared_save_dir": str(shared)
+        }
+
     def start(self):
         jail_mod, manifest_mod, Session, _, _ = _import_console()
         self.children_fn = jail_mod.children
@@ -310,13 +374,7 @@ class CouchmixRuntime:
         if man.arch == "web":
             self.web_runtime = ensure_web_runtime()
 
-        save_dir = self.work / "save"
-        if self.save_seed:
-            validate_save_tree(self.save_seed)
-            shutil.copytree(self.save_seed / "save", save_dir, symlinks=True)
-        else:
-            save_dir.mkdir()
-        self.save_dir = save_dir
+        save_dir, opts = self._prepare_saves(Session)
         xdg_cache = self.work / "cache"
         xdg_cache.mkdir()
         # Persist only GPU shader caches across runs, mirroring Couchmix consoles.
@@ -324,32 +382,13 @@ class CouchmixRuntime:
         shared_cache = Path.home() / ".cache/couchmix-playtest/shaders" / f"{self.game.slug}-{key}"
         shared_cache.mkdir(parents=True, exist_ok=True)
 
-        opts: dict = {}
-        if man.multi_profile:
-            shared_save = self.work / "shared"
-            if self.save_seed and (self.save_seed / "shared").is_dir():
-                shutil.copytree(self.save_seed / "shared", shared_save, symlinks=True)
-            else:
-                shared_save.mkdir()
-            self.shared_save = shared_save
-            player = {"id": "playtest", "name": "Player 1", "avatar": 0}
-            session = Session(None, {}, [player], "playtest", man.players)
-            opts.update(
-                player_saves={"playtest": str(save_dir)},
-                shared_save_dir=str(shared_save),
-                session=session.snapshot(),
-            )
-
-        if self.save_seed:
-            validate_save_tree(self.work)
-
         self.jail = jail_mod.Jail(
             str(app_root),
-            str(save_dir),
+            save_dir,
             man,
             fullscreen=True,
             environ={**os.environ, **self.wl_env},
-            cache_dir=str(xdg_cache),
+            cache_dir=str(xdg_cache) if save_dir else None,
             shared_cache_dir=str(shared_cache),
             data_dir=str(self.work / "data"),
             web_runtime=str(self.web_runtime) if self.web_runtime else None,
@@ -375,20 +414,15 @@ class CouchmixRuntime:
         argv[idx : idx + 3] = app_binds
 
         ro_idx = argv.index("--remount-ro")
-        pad_binds = [
-            "--ro-bind",
-            str(self.proxy.placeholder),
-            "/dev/input/event0",
-            "--ro-bind",
-            str(self.proxy.shim_path),
-            "/run/couchmix/pad/libpad_shim.so",
-            "--ro-bind",
-            str(self.proxy.meta_path),
-            "/run/couchmix/pad/pad.meta",
-            "--bind",
-            str(self.proxy.evdev_sock),
-            "/run/couchmix/pad/evdev.sock",
-        ]
+        pad_dir = "/run/couchmix/pad"
+        ipc = self.work / "pads-ipc"
+        pad_binds = ["--ro-bind", str(self.proxy.shim_path), f"{pad_dir}/libpad_shim.so"]
+        for slot in range(self.proxy.pad_count):
+            pad_binds += [
+                "--ro-bind", str(self.work / f"event{slot}"), f"/dev/input/event{slot}",
+                "--ro-bind", str(ipc / f"pad{slot}.meta"), f"{pad_dir}/pad{slot}.meta",
+                "--bind", str(ipc / f"evdev{slot}.sock"), f"{pad_dir}/evdev{slot}.sock",
+            ]
         extra_lib = _extra_lib_dir()
         if extra_lib:
             pad_binds += ["--ro-bind", str(extra_lib), "/run/couchmix/pad/libs"]
@@ -403,14 +437,11 @@ class CouchmixRuntime:
             "LD_PRELOAD",
             "/run/couchmix/pad/libpad_shim.so",
             "--setenv",
-            "PLAYTEST_PAD_META",
-            "/run/couchmix/pad/pad.meta",
+            "PLAYTEST_PAD_DIR",
+            pad_dir,
             "--setenv",
-            "PLAYTEST_PAD_SOCK",
-            "/run/couchmix/pad/evdev.sock",
-            "--setenv",
-            "SDL_JOYSTICK_DEVICE",
-            "/dev/input/event0",
+            "PLAYTEST_PAD_COUNT",
+            str(self.proxy.pad_count),
             "--setenv",
             "SDL_AUDIODRIVER",
             "dummy",
@@ -447,8 +478,9 @@ class CouchmixRuntime:
                 check=False,
                 capture_output=True,
             )
-        self.pad_opened = self.proxy.wait_for_client(timeout=3.0)
+        self.proxy.wait_for_client(timeout=3.0)
         self.proxy.check_axes()
+        self.pad_opened = any(self.proxy.pads_opened.values())
 
     def _wait_for_map(self, timeout: float):
         deadline = time.monotonic() + timeout
@@ -526,10 +558,7 @@ class CouchmixRuntime:
         while time.monotonic() < deadline:
             self._ensure_alive()
             status = self.proxy.evdev_state()
-            clients = int(status.get("clients", 0))
-            if clients > 0:
-                self.pad_opened = True
-            if clients == 0 or int(status.get("unread_bytes", 0)) == 0:
+            if not any(s["clients"] and s["unread_bytes"] for s in status.values()):
                 return
             time.sleep(0.2)
 
@@ -615,13 +644,14 @@ class CouchmixRuntime:
             evidence = self.proxy.verify(state, frames)
             evidence["duration_ms"] = round((time.monotonic() - seg_start) * 1000, 1)
             readbacks.append(evidence)
-            if not self.pad_opened and evidence["evdev_clients"] > 0:
+            if any(p["evdev_clients"] for p in evidence["pads"].values()):
                 self.pad_opened = True
             self.ticks += frames
             tick += frames
         if not held:
             return None
-        return ExecutedStep(Step(action.keys, *held), readbacks, time.monotonic() - started)
+        actual = replace(action, frames=held[0], rest=held[1] if len(held) > 1 else 0)
+        return ExecutedStep(actual, readbacks, time.monotonic() - started)
 
     def batch(
         self,
@@ -639,7 +669,7 @@ class CouchmixRuntime:
         """Play a continuous sequence at game speed, freezing only at the end or a watch."""
         if not actions or (boot and len(actions) != 1):
             raise ValueError("A batch needs at least one command, and boot takes exactly one")
-        actions = [self.game.validate(action) for action in actions]
+        actions = [self.game.validate(action, pad_count=len(self.tokens)) for action in actions]
         burst = max(1, min(12, int(burst)))
         film = None if boot else self.film
         self.burst_frames = []
@@ -670,7 +700,7 @@ class CouchmixRuntime:
                     watching,
                     stop_on_change=stop_on_change,
                     stop_on_stall=stop_on_stall,
-                    moving=_moving(actions[0].keys),
+                    moving=_moving(next(actions[0].segments())[0]),
                     continue_screen_watch=continue_screen_watch,
                 )
             for index, action in enumerate(actions):
@@ -798,10 +828,7 @@ class CouchmixRuntime:
             raise ValueError(f"Save export already exists: {dest}")
         with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
             stage = Path(temp) / "export"
-            for name, src in (("save", self.save_dir), ("shared", self.shared_save)):
-                if src:
-                    shutil.copytree(src, stage / name, symlinks=True)
-            validate_save_tree(stage)
+            copy_saves(self.work, stage)
             stage.rename(dest)
 
 
@@ -810,6 +837,7 @@ def launch(
     game: Game,
     directory: Path,
     *,
+    players: tuple[str, ...] | None = None,
     save_seed: Path | None = None,
     save_export: Path | None = None,
 ):
@@ -818,7 +846,11 @@ def launch(
         contextlib.ExitStack() as stack,
     ):
         work = Path(tmp)
-        proxy = Proxy(directory, work)
+        if players is None:
+            players = roster.parse(None, game)
+        elif roster.parse(roster.selector(players), game) != players:
+            raise ValueError('Roster does not match the game')
+        proxy = Proxy(directory, work, pad_count=len(players))
         stack.callback(proxy.close)
         proxy.start(game.kind)
         renderer = CouchmixRuntime(
@@ -826,6 +858,7 @@ def launch(
             directory,
             work,
             proxy,
+            players=players,
             save_seed=save_seed,
             save_export=save_export,
         )

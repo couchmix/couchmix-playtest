@@ -42,7 +42,7 @@ When asked to continue, use `./playtest campaign next <camp>` first. To extend a
 ## 1. Play
 
 ```bash
-./playtest campaign init <game> [scope flags above]
+./playtest campaign init <game> [scope flags above] [--players 2]
 ./playtest campaign resume <camp>
 ```
 
@@ -52,10 +52,16 @@ Inspect the returned picture and `campaign goal <camp> list`. Close G01 with liv
 - **Targeted.** Get there by a legitimate route such as level select, an unlocked save or playing prerequisites. Tag unrelated travel and prerequisite play with `--stage access`. Switch to the relevant stage on arrival. Exercise the interactions, hazards, feedback and recovery inside each request.
 - **Discover the contents.** Use `campaign route <camp> add main "Forest boss" --within G02` to attach a discovered goal to request G02. Use the actual ID. Any requested goal may have children. Each broad `--target` needs at least one. Keep adding items as you find them. Check for optional paths, alternate outcomes and missed entries. Close each child with live evidence and an observation before closing its parent.
 
+### Local multiplayer
+
+When the game supports multiple players in Full, or the user asks to test with others, follow the [multiplayer guide](references/multiplayer.md). Set `--players 2` or `--players p1,guest` at campaign creation for a requested roster. One agent drives all pads. Use `p2=a:6:20` for pad 2 and `p1=ls-left,p2=ls-right:30` for simultaneous movement. Confirm each player actually joins.
+
+For Full, complete a real 2P unit, check maximum-player control, HUD and frame pacing, and cite each pad acting alone in gameplay. Keep solo difficulty evidence separate. Only the dedicated multiplayer goal allows a linked, independently upheld blocking defect to satisfy the gate while retaining the coverage gap.
+
 ### Choose the pace
 
 - Prefer MCP `live_act`. For instance, pass `{"session":"/absolute/path/to/session","commands":["ls-right:30","ls-right+a:18"],"stage":"play"}`. Inspect the returned image directly. Skip a separate file read when the preview is sufficient.
-- When your harness allows it, use a fast vision model or low reasoning effort for familiar navigation and routine retries. Respect any model or effort the user specified. Keep one player in charge of the controller. If routing is unavailable, keep the current model and routine decisions brief.
+- When your harness allows it, use a fast vision model or low reasoning effort for familiar navigation and routine retries. Respect any model or effort the user specified. Keep one agent in charge of the controllers. If routing is unavailable, keep the current model and routine decisions brief.
 - Switch to a strong vision model with high effort for unfamiliar mechanics, precise combat, repeated failures, unclear results, the Look and Story passes and the independent skeptical review. Inspect original screens, crops and motion strips for evidence. Use the 960×540 coordinate system for crops and HUD watches, even when the preview is 640×360.
 
 ### Play deliberately

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 
+from . import roster
 from .game import Step
 from .report import index, render
 from .review import digest, load_trace
@@ -30,15 +32,16 @@ def vary(trial, number, hold):
         raise ValueError("Select a move from the input log, starting at 1")
     selected = trial["frames"][number]
     old = Step.parse(selected["input"])
-    if not old.keys:
+    if not old.pads:
         raise ValueError("Select a move that presses a control")
-    return _variant(trial, number, Step(old.keys, hold, old.rest))
+    return _variant(trial, number, replace(old, frames=hold))
 
 
 def alternatives(trial, game, number, commands):
     if number is not None and not 1 <= number < len(trial["frames"]):
         raise ValueError("Select a move from the input log, starting at 1")
-    options = [game.validate(Step.parse(c)) for c in commands]
+    count = len(roster.players(trial)) if game.device == "gamepad" else 1
+    options = [game.validate(Step.parse(c), pad_count=count) for c in commands]
     if len(set(options)) != len(options) or not 2 <= len(options) <= 30:
         raise ValueError("Use 2–30 distinct commands")
     original = options[0] if number is None else Step.parse(trial["frames"][number]["input"])

@@ -173,16 +173,18 @@ def cue_responses(directory, trace, base=PROFILES):
                     continue
                 next_row = rows[row["id"] + 1]
                 step = Step.parse(next_row["input"])
-                if not step.keys:
+                if not step.pads:
                     continue
                 prior = Step.parse(row["input"]) if row["input"] else None
-                continued = set(prior.keys) if prior and not prior.rest else set()
+                continued = set(prior.chord) if prior and not prior.rest else set()
                 current["command"] = {
                     "frame": next_row["id"],
                     "input": next_row["input"],
                     "source": next_row["source"],
-                    "includes_expected": includes(step.keys, ref["expected"]),
-                    "already_down": sorted(continued & set(step.keys)),
+                    "includes_expected": any(
+                        includes(names, ref["expected"]) for _, names in step.pads
+                    ),
+                    "already_down": sorted(continued & set(step.chord)),
                 }
     return observed
 
@@ -233,7 +235,9 @@ def guard_inputs(trace, result, base=PROFILES):
         if not keys or not isinstance(keys, list) or not all(allowed(k) for k in keys):
             raise ValueError(f"Invalid input condition in {path} for {key}")
         actions = trace["frames"][first : finding["frame"] + 1]
-        if any(includes(Step.parse(row["input"]).keys, keys) for row in actions):
+        if any(
+            includes(names, keys) for row in actions for _, names in Step.parse(row["input"]).pads
+        ):
             continue
         finding["original_result"] = finding["result"]
         finding["result"] = "unknown"

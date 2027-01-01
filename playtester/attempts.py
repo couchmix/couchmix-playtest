@@ -6,7 +6,7 @@ import hashlib
 import statistics
 from pathlib import Path
 
-from . import state
+from . import roster, state
 from .game import FPS
 
 OUTCOMES = ("win", "loss", "score", "abandoned")
@@ -138,11 +138,14 @@ def add(
             )
     moves = [r for r in frames[start + 1 : end + 1] if r.get("source") == "live"]
     ticks = moves[-1]["ticks"] - frames[moves[0]["id"] - 1]["ticks"]
+    players = roster.signature(trace)
     row = {
         "id": state.next_id(rows, "A"),
         "challenge": state.required(challenge, "the challenge's name as the game shows it", 1),
         "outcome": outcome,
         "session": name,
+        "players": len(players),
+        "roster": list(players),
         "start": start,
         "end": end,
         "seconds": round(ticks / FPS, 1),
@@ -182,7 +185,7 @@ def remove(directory: Path, attempt_id: str, reason: str) -> dict:
     return {"ok": True, "removed": row["id"]}
 
 
-def _summary(rows: list[dict]) -> dict:
+def _summary(rows: list[dict], players: int) -> dict:
     wins = [r for r in rows if r["outcome"] == "win"]
     decided = [r for r in rows if r["outcome"] in ("win", "loss")]
     scores = [r["score"] for r in rows if r["score"] is not None]
@@ -191,6 +194,10 @@ def _summary(rows: list[dict]) -> dict:
     for r in rows:
         if r["outcome"] == "loss":
             causes[r["cause"]] = causes.get(r["cause"], 0) + 1
+    assessed = players == 1 and len(rows) >= ENOUGH
+    verdict = "Assessed" if assessed else f"Not assessed ({len(rows)} of {ENOUGH} tries)"
+    if players > 1:
+        verdict = "Difficulty not assessed (one agent driving multiple pads)"
     return {
         "finished": len(rows),
         "wins": len(wins),
@@ -199,27 +206,29 @@ def _summary(rows: list[dict]) -> dict:
         "median_hits": statistics.median(hits) if hits else None,
         "median_score": statistics.median(scores) if scores else None,
         "causes": dict(sorted(causes.items(), key=lambda x: -x[1])),
-        "assessed": len(rows) >= ENOUGH,
-        "verdict": "Assessed" if len(rows) >= ENOUGH else f"Not assessed ({len(rows)} of {ENOUGH} tries)",
+        "assessed": assessed,
+        "verdict": verdict,
     }
 
 
 def assess(directory: Path, challenge: str | None = None) -> list[dict]:
-    """Per challenge, and per variant within it. Assisted and abandoned tries are only counted."""
+    """Per challenge and player count, then per variant. Assisted and abandoned tries are only counted."""
     rows = state.load(Path(directory), "attempts", [])
-    groups: dict[str, list[dict]] = {}
+    groups: dict[tuple[str, int], list[dict]] = {}
     for row in rows:
         if challenge is None or row["challenge"].casefold() == challenge.strip().casefold():
-            groups.setdefault(row["challenge"].casefold(), []).append(row)
+            # Attempts predating roster recording could only be solo.
+            key = (row["challenge"].casefold(), row.get("players", 1))
+            groups.setdefault(key, []).append(row)
     out = []
-    for group in groups.values():
+    for (_, players), group in groups.items():
         fair = [r for r in group if not r["assisted"] and r["outcome"] != "abandoned"]
         variants: dict[str, list[dict]] = {}
         for r in fair:
             if r["variant"]:
                 label = ", ".join(f"{k} {v}" for k, v in sorted(r["variant"].items()))
                 variants.setdefault(label, []).append(r)
-        parts = {k: _summary(v) for k, v in variants.items()}
+        parts = {k: _summary(v, players) for k, v in variants.items()}
         snapshots = {}
         for r in group:
             if name := r.get("snapshot"):
@@ -231,7 +240,8 @@ def assess(directory: Path, challenge: str | None = None) -> list[dict]:
         out.append(
             {
                 "challenge": group[0]["challenge"],
-                **_summary(fair),
+                "players": players,
+                **_summary(fair, players),
                 **({"snapshots": snapshots} if snapshots else {}),
                 "assisted": sum(r["assisted"] for r in group),
                 "abandoned": sum(r["outcome"] == "abandoned" for r in group),

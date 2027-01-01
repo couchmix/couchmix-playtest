@@ -25,6 +25,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from . import roster
 from .batching import replay_groups, sample_label, stream
 from .controls import AXES, BUTTONS, PAD_PROTOCOL
 from .film import FILM_FPS, Watch, finish
@@ -105,18 +106,17 @@ def _base_control(name: str) -> str:
     return name.split("@", 1)[0]
 
 
-def _controls_used(frames: list[dict]) -> set[str]:
-    used: set[str] = set()
+def _controls_by_pad(frames: list[dict]) -> dict[str, set[str]]:
+    used = {}
     for row in frames:
-        raw = row.get("input")
-        if not raw:
-            continue
-        cmd = raw.split(":", 1)[0]
-        if cmd == "wait":
-            continue
-        for token in cmd.split("+"):
-            used.add(_base_control(token))
+        if raw := row.get("input"):
+            for pad, keys in Step.parse(raw.partition(":")[0] + ":1").pads:
+                used.setdefault(str(pad), set()).update(_base_control(key) for key in keys)
     return used
+
+
+def _controls_used(frames: list[dict]) -> set[str]:
+    return set().union(*_controls_by_pad(frames).values())
 
 
 def live_ticks(frames: list[dict], stages: set[str] | None = None) -> int:
@@ -138,6 +138,7 @@ class _LiveRecording:
         self.path = directory / "trace.json"
         self.trace = trace
         self.controls: set[str] = set()
+        self.controls_by_pad = {str(pad): set() for pad in trace.get("controller", {}).get("pads", [1])}
         self._ticks = 0
         self._screens = ScreenClusters()
         self._encoded = bytearray()
@@ -152,7 +153,9 @@ class _LiveRecording:
             self._ticks += live_ticks([rows[-1], row])
             self._encoded.extend(b",\n")
         self._encoded.extend(data)
-        self.controls.update(_controls_used([row]))
+        for pad, keys in _controls_by_pad([row]).items():
+            self.controls_by_pad.setdefault(pad, set()).update(keys)
+            self.controls.update(keys)
         rows.append(row)
         self.trace["budget"] = len(rows) - 1
 
@@ -176,6 +179,9 @@ class _LiveRecording:
             "total_frames": len(self.trace["frames"]),
             "unique_screens": len(self._screens),
             "controls_tried": [c for c in PRIMARY_CONTROLS if c in used],
+            "controls_tried_by_pad": {
+                pad: sorted(keys) for pad, keys in self.controls_by_pad.items()
+            },
             "controls_untried": [c for c in PRIMARY_CONTROLS if c not in used],
             "all_buttons_tried": sorted(used & set(BUTTONS)),
             "all_axes_tried": sorted(used & set(AXES)),
@@ -246,13 +252,19 @@ def resolve_seed(
     game: Game, save_from: Path | None = None, *, replay: dict | None = None
 ) -> tuple[Path | None, dict]:
     """Return the initial save tree and provenance, never a replay's final save."""
+    seed, info, _ = _resolve_seed(game, save_from, replay)
+    return seed, info
+
+
+def _resolve_seed(game: Game, save_from: Path | None, replay: dict | None):
+    """Read the roster from the same metadata used to validate the starting save."""
     inherit = save_from is None and replay is not None
     if inherit and replay.get("save_from"):
         save_from = Path(replay["save_from"])
     if save_from is None:
         if inherit and replay.get("snapshot"):
             raise ValueError("Recording is missing its initial save. Supply --save-from explicitly")
-        return None, {}
+        return None, {}, None
     if save_from.is_symlink():
         raise ValueError(f"Refusing a linked save directory: {save_from}")
     origin = save_from.resolve()
@@ -264,6 +276,7 @@ def resolve_seed(
 
         data = validate(origin, game.slug)
         seed = origin
+        saved_players = data.get("players")
         info["snapshot"] = data["name"]
         info["snapshot_source"] = {"session": data["session"], "frame": data["frame"]}
     else:
@@ -279,6 +292,7 @@ def resolve_seed(
         if trace.is_file() or (session / "save-snapshot").is_dir():
             seed = session / "save-snapshot"
         data = json.loads(trace.read_text()) if trace.is_file() else {}
+        saved_players = roster.signature(data) if data else None
         if data.get("state") == "running" or data.get("save_export", {}).get("clean") is False:
             raise ValueError(f"No clean save export from {session}. Stop the game cleanly first")
         for key in ("snapshot", "snapshot_source"):
@@ -291,7 +305,7 @@ def resolve_seed(
         raise ValueError(f"Save at {origin} is for a different game or input device")
     if inherit and replay.get("snapshot") and info.get("snapshot") != replay["snapshot"]:
         raise ValueError("Recording's initial snapshot changed. Supply --save-from explicitly")
-    return seed, info
+    return seed, info, saved_players
 
 
 def _serve(config_path: Path):
@@ -312,6 +326,7 @@ def _serve(config_path: Path):
         build=False,
     )
 
+    tokens = tuple(cfg["players"])
     replay_from = Path(cfg["replay_from"]).resolve() if cfg.get("replay_from") else None
     until = cfg.get("until")
     save_seed = Path(cfg["save_seed"]) if cfg.get("save_seed") else None
@@ -356,15 +371,7 @@ def _serve(config_path: Path):
             "kind": game.kind,
             "resolution": [WIDTH, HEIGHT],
         },
-        "controller": {
-            "service": "couchmix-input",
-            "command": "dev_input",
-            "pad": 1,
-            "device": "couchmix evdev",
-            "layout": "xbox",
-            "readback": "couchmix evdev",
-            "session": "local P1 profile" if game.multi_profile else "single profile",
-        },
+        "controller": roster.controller(tokens),
         "frames": [],
     }
     if replay_from:
@@ -394,6 +401,13 @@ def _serve(config_path: Path):
     signal.signal(signal.SIGTERM, handle_sig)
     signal.signal(signal.SIGINT, handle_sig)
 
+    def pad_status():
+        controller = trace["controller"]
+        return {
+            "players": list(tokens),
+            **{k: controller[k] for k in ("pads_live", "stalled_drops") if k in controller},
+        }
+
     def write_meta(**extra):
         payload = {
             "pid": os.getpid(),
@@ -406,6 +420,7 @@ def _serve(config_path: Path):
             "frame_id": rows[-1]["id"] if rows else -1,
             "screen": str(directory / rows[-1]["file"]) if rows else None,
             **{k: trace[k] for k in ("save_from", "snapshot") if k in trace},
+            **pad_status(),
             **extra,
         }
         write_json(meta_path, payload)
@@ -490,7 +505,7 @@ def _serve(config_path: Path):
             prev_hash = h
         unread = 0
         if row["controller"]:
-            unread = int(row["controller"][-1].get("unread_bytes", 0))
+            unread = sum(p["unread_bytes"] for p in row["controller"][-1]["pads"].values())
         return {
             "frame_id": row_id,
             "screen": str(directory / filename),
@@ -527,6 +542,7 @@ def _serve(config_path: Path):
             cue=cue,
             stage=stage,
         )
+        roster.refresh(trace["controller"], renderer)
         recording.save()
         return info
 
@@ -592,6 +608,7 @@ def _serve(config_path: Path):
                 if results[-1]["watch_event"]:
                     break
         finally:
+            roster.refresh(trace["controller"], renderer)
             recording.save()
         return results
 
@@ -601,6 +618,7 @@ def _serve(config_path: Path):
         with launch(
             game,
             directory,
+            players=tokens,
             save_seed=save_seed,
             save_export=directory / "save-snapshot",
         ) as renderer:
@@ -609,9 +627,7 @@ def _serve(config_path: Path):
             if web_rt:
                 trace["runtime"]["web_runtime"] = web_rt.name
                 trace["source"] = source_id(game, web_rt)
-            if getattr(renderer, "proxy", None):
-                trace["controller"]["axis_check"] = renderer.proxy.axis_check
-                trace["controller"]["pad_opened"] = bool(getattr(renderer, "pad_opened", False))
+            roster.refresh(trace["controller"], renderer)
             boot_info = take(renderer, Step((), game.boot), "boot")
             last_info = boot_info
             renderer.start_film(directory)
@@ -631,7 +647,6 @@ def _serve(config_path: Path):
                         "distance": distance,
                         "expected": str(replay_from / source["file"]),
                     }
-            trace["controller"]["pad_opened"] = bool(getattr(renderer, "pad_opened", False))
             recording.save()
 
             if sock_path.exists():
@@ -697,7 +712,7 @@ def _serve(config_path: Path):
                             raw_cmds = req.get("commands") or []
                             if not raw_cmds:
                                 raise ValueError("Provide at least one command (e.g. a:5:45)")
-                            parsed = [game.validate(Step.parse(c)) for c in raw_cmds]
+                            parsed = [game.validate(Step.parse(c), pad_count=len(tokens)) for c in raw_cmds]
                             note = str(req.get("note") or "")
                             stage = req.get("stage")
                             burst = max(1, min(12, int(req.get("burst") or 1)))
@@ -746,17 +761,20 @@ def _serve(config_path: Path):
                                 stats=stats,
                             )
                         elif cmd == "probe":
+                            pad = req.get("pad", 1)
+                            if type(pad) is not int or not 1 <= pad <= len(tokens):
+                                raise ValueError(f"Choose a pad from 1 to {len(tokens)}")
                             req_ctrls = req.get("controls")
                             if req_ctrls:
                                 probe_list = [str(c).lower() for c in req_ctrls]
                             else:
-                                probe_list = [c for c in PROBE_ORDER if c not in recording.controls]
+                                probe_list = [c for c in PROBE_ORDER if c not in recording.controls_by_pad[str(pad)]]
                                 if not probe_list:
                                     probe_list = list(PROBE_ORDER[:9])
                             hold = max(1, min(120, int(req.get("hold") or 6)))
-                            rest = max(0, min(180, int(req.get("rest") or 24)))
+                            rest = max(0, min(180, int(req.get("rest", 24))))
                             move_hold = max(1, min(180, int(req.get("move_hold") or 20)))
-                            move_rest = max(0, min(120, int(req.get("move_rest") or 10)))
+                            move_rest = max(0, min(120, int(req.get("move_rest", 10))))
                             stop_on_change = bool(req.get("stop_on_change", True))
                             base_hash = rows[-1]["dhash"]
                             start_fid = rows[-1]["id"]
@@ -765,15 +783,16 @@ def _serve(config_path: Path):
                             ]
                             results = []
                             transitioned_ctrl = None
+                            probes = []
                             for ctrl in probe_list:
                                 is_dir = ctrl in AXES or ctrl in ("up", "down", "left", "right")
-                                action = game.validate(
-                                    Step(
-                                        (ctrl,),
-                                        move_hold if is_dir else hold,
-                                        move_rest if is_dir else rest,
-                                    )
+                                step = Step(
+                                    pads=((pad, (ctrl,)),),
+                                    frames=move_hold if is_dir else hold,
+                                    rest=move_rest if is_dir else rest,
                                 )
+                                probes.append((ctrl, game.validate(step, pad_count=len(tokens))))
+                            for ctrl, action in probes:
                                 info = take(
                                     renderer, action, "live", cue=f"probe {ctrl}", stage=req.get("stage")
                                 )
@@ -811,6 +830,7 @@ def _serve(config_path: Path):
                                 "session": str(directory),
                                 "frame_id": end_fid,
                                 "screen": str(directory / rows[-1]["file"]),
+                                "pad": pad,
                                 "sheet": str(sheet_path),
                                 "transitioned_control": transitioned_ctrl,
                                 "results": results,
@@ -845,10 +865,12 @@ def _serve(config_path: Path):
                             resp = {"ok": False, "error": f"Unknown command {cmd!r}"}
                     except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
                         resp = {"ok": False, "error": str(exc) or type(exc).__name__}
+                    if resp.get("ok") and cmd in ("status", "act", "probe"):
+                        resp.update(pad_status())
                     last_activity = time.monotonic()
                     with contextlib.suppress(OSError):
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
-            trace["controller"]["pad_opened"] = bool(renderer.pad_opened)
+            roster.refresh(trace["controller"], renderer)
         trace["state"] = "interrupted" if trace.get("error") else "complete"
     except BaseException as exc:
         trace["state"] = "interrupted"
@@ -908,6 +930,7 @@ def start_session(
     replay_from: Path | None = None,
     until: int | None = None,
     save_from: Path | None = None,
+    players: int | str | None = None,
     idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
 ) -> dict:
     """Launch a persistent frozen-between-turns Couchmix live session daemon."""
@@ -925,10 +948,15 @@ def start_session(
         boot=boot,
         build=build,
     )
+    tokens = roster.parse(players, game)
     replay = None
     extra_time = 0
     if replay_from:
         replay = json.loads((replay_from / "trace.json").read_text())
+        inherited = roster.signature(replay)
+        if players is not None and tokens != inherited:
+            raise ValueError("Replay must use the same players in the same order")
+        tokens = roster.parse(roster.selector(inherited), game)
         rows = replay["frames"]
         # Pin the input boundary even if another player continues the source session.
         if until is None:
@@ -936,12 +964,15 @@ def start_session(
         if not 0 <= until < len(rows):
             raise ValueError(f"--until must be between 0 and {len(rows) - 1}")
         extra_time = 1.5 * rows[until]["ticks"] / FPS + 0.5 * until
-    seed, provenance = resolve_seed(game, save_from, replay=replay)
+    seed, provenance, saved_players = _resolve_seed(game, save_from, replay)
+    if not replay and players is None and saved_players:
+        tokens = roster.parse(roster.selector(saved_players), game)
     directory.mkdir(parents=True, exist_ok=True)
     sock_path = _socket_path(directory)
     cfg_path = directory / ".live-config.json"
     cfg = {
         "target": str(game.archive or game.repo),
+        "players": list(tokens),
         "directory": str(directory),
         "socket": str(sock_path),
         "slug": game.slug,
@@ -991,6 +1022,7 @@ def start_session(
                     "pad_opened": meta.get("pad_opened", False),
                     "branch_drift": meta.get("branch_drift"),
                     "branch_reference": meta.get("branch_reference"),
+                    **{k: meta[k] for k in ("players", "pads_live", "stalled_drops") if k in meta},
                     **provenance,
                     "stats": meta.get("stats", {}),
                 }
@@ -1049,6 +1081,7 @@ def probe_session(
     directory: Path,
     *,
     controls: list[str] | None = None,
+    pad: int = 1,
     stage: str | None = None,
     hold: int = 6,
     rest: int = 24,
@@ -1064,6 +1097,7 @@ def probe_session(
         sock,
         {
             "cmd": "probe",
+            "pad": pad,
             "controls": controls,
             "stage": stage,
             "hold": hold,
@@ -1108,7 +1142,7 @@ def status_session(directory: Path) -> dict:
         "game": meta.get("game"),
         "title": meta.get("title"),
         "state": meta.get("state", "stopped"),
-        **{k: meta[k] for k in ("save_from", "snapshot") if k in meta},
+        **{k: meta[k] for k in ("save_from", "snapshot", "players", "pads_live", "stalled_drops") if k in meta},
         "frame_id": meta.get("frame_id"),
         "screen": meta.get("screen"),
         "frame_summary": meta.get("frame_summary"),

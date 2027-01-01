@@ -13,7 +13,7 @@ Choose between **Full** and **Targeted**. The [skill](../skills/couchmix-playtes
 
 ### Full
 
-“Playtest Nonsense” and “test the whole game” both start a Full campaign. `campaign init <game>` defaults to `--scope full`. In a new Full campaign, `goals.json` starts with five general goals and an inventory check.
+“Playtest Nonsense” and “test the whole game” both start a Full campaign. `campaign init <game>` defaults to `--scope full`. In a new Full campaign, `goals.json` starts with five general goals and an inventory check. Multiplayer games add a goal for two-player play and verification at the maximum supported count.
 
 | Goal | What to verify |
 | --- | --- |
@@ -38,13 +38,17 @@ Tag unrelated prerequisite play with `--stage access`. Reaching a locked area ca
 
 - Cite live frames with `--at session:frame`. Boot screens, replayed actions and reused samples cannot establish new results. Include a distinct relevant moment for each goal of the same kind. Supporting context can be shared.
 - Counts require distinct names. Levels, missions and main route goals need a recorded unassisted win or score ending at the cited frame. Reopen the goal before removing its attempt.
-- Use `not-applicable` with a reason for genuinely absent features. A requested target cannot be skipped. A `blocked` claim needs three recorded losses at one challenge with different approaches and inputs. The campaign remains unfinished. Defer with a retry plan, work on other reachable goals and return.
+- Use `not-applicable` with a reason for genuinely absent features. A requested target cannot be skipped. An ordinary `blocked` claim needs three recorded solo losses at one challenge with different approaches and inputs. The campaign remains unfinished. Defer with a retry plan, work on other reachable goals and return.
 - Both scopes require a [route audit](../skills/couchmix-playtest/references/full-game.md), resolution of open leads and independent review of the claims and inventory. Cite the live screens checked and explain how you looked for omissions with `--reason`. Full requires a main unit, an ending or equivalent result, and a reason for each missing route kind. Targeted checks only the requested content. Explain the relevant visual, text and motion checks. Leave out `--absent` and unrelated endings, scripts and clips.
 - New discoveries or refuted claims can reopen the inventory. `campaign gate` lists the remaining work. If a hard limit prevents finishing, `campaign end-early` records the reason and outstanding items at the top of the report.
 
 ### Continuing a campaign
 
 `campaign next` shows the next target, recent attempts, notes and save choice. `campaign resume` attaches to a running session first. If needed it starts a new session from a populated snapshot of the same game. A pinned checkpoint prefers its own descendants over unrelated restarts. With no usable save after play, choose an earlier save, a replay or a fresh run explicitly. A snapshot might only contain settings. Verify progress on screen.
+
+A campaign's `--players` selects a default roster. `campaign resume` follows the same players in the same order, or a pinned checkpoint's roster. Change players deliberately with `--fresh --players 2` or `--save-from NAME --players p1,guest`. A named save contains all household profiles and shared data. Branches inherit the roster unless overridden. Replays preserve it exactly. Guests have no personal save.
+
+The dedicated Full multiplayer goal needs an unassisted two-player win or score, isolated input evidence for each pad in that attempt and, for games supporting more players, the same independent controls check in one maximum-player session. Describe joining, HUD layout and frame rate. If a verified defect prevents this check, close that goal with `blocked --finding F01 --reason "..."`. The exception applies only while the linked finding has independent confirmation. [See the evidence checklist](../skills/couchmix-playtest/references/multiplayer.md).
 
 Use `campaign expand` to extend a shorter run to Full while retaining its evidence, saves and review history. Check the updated goals and account for the rest of the game.
 

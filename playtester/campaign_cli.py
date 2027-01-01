@@ -43,6 +43,7 @@ def add_parsers(subs):
     p = subs.add_parser("resume", help="Reattach to the running game or start from a campaign save")
     p.add_argument("campaign", type=Path)
     choice = p.add_mutually_exclusive_group()
+    p.add_argument("--players", help="1–4 or a roster. Use --save-from or --fresh to change players")
     choice.add_argument("--save-from", help="Name of a stopped session in this campaign")
     choice.add_argument("--fresh", action="store_true", help="Start a separate fresh run")
 
@@ -56,6 +57,7 @@ def add_parsers(subs):
     p.add_argument("campaign", type=Path)
     p.add_argument("name", help="Snapshot name")
     p.add_argument("--count", type=int, default=1, help="Number of parallel sessions")
+    p.add_argument("--players", help="Override the snapshot roster with 1–4 or e.g. p2,guest")
 
     p = subs.add_parser("reproduce", help="Replay a finding or range from its original save")
     p.add_argument("campaign", type=Path)
@@ -120,6 +122,7 @@ def add_parsers(subs):
     a.add_argument("status", choices=goals.CLOSED)
     a.add_argument("--at", action="append", help=AT)
     a.add_argument("--reason", default="")
+    a.add_argument("--finding", help="Reviewed finding blocking multiplayer, e.g. F01")
     a.add_argument("--challenge", default="", help="Challenge name for losses or counted units without an attempt")
     a = acts.add_parser("reopen")
     a.add_argument("goal")
@@ -224,11 +227,11 @@ def run(args) -> dict:
     if command == "next":
         return briefing.next_step(camp)
     if command == "resume":
-        return resume.resume(camp, save_from=args.save_from, fresh=args.fresh)
+        return resume.resume(camp, save_from=args.save_from, fresh=args.fresh, players=args.players)
     if command == "snapshot":
         return snapshot(camp, args.name, args.session, args.note)
     if command == "branch":
-        return snapshots.branch(camp, args.name, count=args.count)
+        return snapshots.branch(camp, args.name, count=args.count, players=args.players)
     if command == "reproduce":
         return reproduce.reproduce(
             camp, args.finding, session=args.session, start=args.start, end=args.end,
@@ -253,7 +256,7 @@ def run(args) -> dict:
             return goals.add(camp, args.text)
         if action == "close":
             return goals.close(
-                camp, args.goal, args.status, at=args.at, reason=args.reason, challenge=args.challenge
+                camp, args.goal, args.status, at=args.at, reason=args.reason, challenge=args.challenge, finding=args.finding
             )
         if action == "reopen":
             return goals.close(camp, args.goal, "open")

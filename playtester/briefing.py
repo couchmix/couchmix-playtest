@@ -4,7 +4,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import attempts, craft, goals, moments, resume, scope, snapshots, state, story, verdicts
+from . import (
+    attempts,
+    craft,
+    goals,
+    moments,
+    resume,
+    roster,
+    scope,
+    snapshots,
+    state,
+    story,
+    verdicts,
+)
 from .campaign import STOPPED, compute_coverage
 from .live import status_session
 
@@ -81,6 +93,8 @@ def next_step(directory: Path) -> dict:
         session = {
             "session": str(folder),
             "running": running,
+            "players": list(roster.signature(trace)),
+            "pads_live": trace.get("controller", {}).get("pads_live"),
             "snapshot": trace.get("snapshot"),
             "frame": frame["id"] if frame else None,
             "screen": str(folder / frame["file"]) if frame else None,
@@ -146,11 +160,14 @@ def next_step(directory: Path) -> dict:
     return {
         "ok": True,
         "scope": mode,
+        "players": list(roster.default(campaign)),
         "recent_tries": [
             {
                 k: a[k]
                 for k in (
                     "challenge",
+                    "players",
+                    "roster",
                     "approach",
                     "outcome",
                     "cause",
@@ -168,10 +185,10 @@ def next_step(directory: Path) -> dict:
         "checkpoint": notebook.get("checkpoint"),
         "snapshot_count": len(library),
         "snapshots": [
-            {k: s[k] for k in ("name", "note", "session", "frame", "parent")} for s in library[-8:]
+            {k: s[k] for k in ("name", "note", "session", "frame", "parent", "players") if k in s} for s in library[-8:]
         ],
         "running_sessions": [
-            {"session": name, "snapshot": trace.get("snapshot")}
+            {"session": name, "snapshot": trace.get("snapshot"), "players": list(roster.signature(trace))}
             for name, trace in everything
             if name in running_names
         ],
@@ -188,7 +205,7 @@ def next_step(directory: Path) -> dict:
         "goals": [
             {
                 k: g[k]
-                for k in ("id", "status", "text", "kind", "requested", "within", "after", "defer", "challenge")
+                for k in ("id", "status", "text", "kind", "requested", "within", "after", "defer", "challenge", "finding")
                 if k in g
             }
             for g in visible
@@ -199,7 +216,7 @@ def next_step(directory: Path) -> dict:
         "open_leads": [f"{x['id']}: {x['text']}" for x in coverage["open_leads"]],
         "recent_notes": [n["text"] for n in notebook.get("notes", [])[-5:]],
         "attempts": [
-            f"{a['challenge']}: {a['wins']} wins, {a['losses']} losses. {a['verdict']}"
+            f"{a['challenge']} ({a['players']}P): {a['wins']} wins, {a['losses']} losses. {a['verdict']}"
             for a in parts
         ],
         "runtime_errors": coverage["runtime_errors"],

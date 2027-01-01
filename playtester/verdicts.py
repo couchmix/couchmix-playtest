@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import attempts, scope, state
 from .batching import sample_label
+from .campaign import session_inputs
 from .game import FPS, ROOT
 from .live import live_ticks
 
@@ -29,10 +30,13 @@ _GOAL = ("text", "status", "reason", "evidence", "attempts")
 
 def _claim(item: dict) -> dict:
     keys = _FINDING if item["id"].startswith("F") else _GOAL
+    if "interrupted_session" in item:
+        keys += ("interrupted_session",)
     if item["id"].startswith("G"):
         # Leave fingerprints of pre-scope goals unchanged.
         scoped = ("kind", "after", "within", "requested", "counted", "challenge", "members")
         scoped += ("targets", "target_fingerprints", "leads", "critique_fingerprint")
+        scoped += ("finding", "finding_fingerprint")
         keys += tuple(k for k in scoped if k in item)
     return {k: item.get(k) for k in keys}
 
@@ -92,7 +96,22 @@ def _facts(sessions: dict) -> list[str]:
             text += f", named snapshot `{trace['snapshot']}`"
         if trace.get("save_from") and Path(trace["save_from"]).name != trace.get("snapshot"):
             text += f", continues the save from {Path(trace['save_from']).name}"
-        lines.append(text)
+        details = session_inputs(trace, live)
+        fps = details["active_fps"]
+        rate = f"{fps:g} active FPS" if fps is not None else "active FPS unavailable"
+        if details["roster_requested_only"]:
+            text += ", requested players only (launch unverified)"
+        lines.append(
+            f"{text}, {details['players']}P roster `{','.join(details['roster'])}`, "
+            f"frame_summary {rate} (whole session)"
+        )
+        for pad, controls in details["controls_by_pad"].items():
+            alive = details["pads_live"].get(pad, "unknown")
+            drops = details["stalled_drops"].get(pad, "unknown")
+            lines.append(
+                f"  - P{pad} · pads_live={alive}, stalled_drops={drops}, "
+                f"controls tried: {', '.join(controls) or 'none'}"
+            )
     return lines or ["- No sessions recorded."]
 
 
@@ -221,7 +240,11 @@ def packet(directory: Path) -> dict:
         label = sample_label(row)
         timing = f"({label}) · input" if label else "after"
         stage = " (access prerequisite)" if state.is_access(row) else ""
-        return f"[{place}]({_link(picture, folder)}){stage} {timing} `{row['input']}`"
+        text = f"[{place}]({_link(picture, folder)}){stage} {timing} `{row['input']}`"
+        if row.get("controller") and (pads := row["controller"][0].get("pads")) and len(pads) > 1:
+            delivered = [f"P{p}" for p, report in pads.items() if report.get("delivered")]
+            text += " (pads reading during hold: " + (", ".join(delivered) or "none") + ")"
+        return text
 
     lines = [
         f"# Review packet {number}: {game['title']}",
@@ -289,6 +312,30 @@ def _describe(directory: Path, base: Path, item: dict, earlier: list[dict], fram
     lines = [f"## {item['id']}", ""]
     if item["id"].startswith("G"):
         lines += [f"Goal: {item['text']}", "", f"Claimed: **{item['status']}**"]
+        if item.get("key") == "multiplayer":
+            if item.get("finding"):
+                finding = state.pick(state.load(directory, "findings", []), item["finding"], "finding")
+                lines.append(
+                    f"- Linked finding {finding['id']} · {finding['title']}. "
+                    "Check that it prevents the required multiplayer test. "
+                    "Refute a block caused by the test setup or an unrelated defect."
+                )
+                if fingerprint(finding) != item["finding_fingerprint"]:
+                    lines.append("- The linked finding changed after this claim. Re-link it before approval.")
+                elif finding.get("seen_in_play"):
+                    for number in finding["frames"]:
+                        place = f"{finding['session']}:{number}"
+                        if place not in item.get("evidence", []):
+                            lines.append(f"- {frame(place)}")
+                if finding.get("interrupted_session"):
+                    path = directory / "sessions" / finding["session"] / "trace.json"
+                    lines.append(f"- [Interrupted session]({_link(path, base)}): {finding['interrupted_session']}")
+            else:
+                lines.append(
+                    "- Verify a complete 2P unit, every player joined and each isolated input "
+                    "moving its own actor or viewport. Check HUD layout and the FPS observation. "
+                    "Compare frame rates only in matching scenes."
+                )
         if item.get("kind"):
             within = f" within {item['within']}" if item.get("within") else ""
             lines.append(f"- Route: {item['kind']}{within}")
@@ -309,12 +356,14 @@ def _describe(directory: Path, base: Path, item: dict, earlier: list[dict], fram
             place = f"{a['session']}:{a['end']}"
             shown = "" if place in item.get("evidence", []) else f" {frame(place)}"
             lines.append(
-                f"- {name} · {a['challenge']}: {a['approach']}, {a['moves']} moves in "
+                f"- {name} · {a.get('players', 1)}P · {a['challenge']}: {a['approach']}, {a['moves']} moves in "
                 f"{a['seconds']}s, {result}.{shown}"
             )
     else:
         lines += [f"**{item['title']}** ({item['category']})", "", item["summary"], ""]
         seen = "Seen in play." if item.get("seen_in_play") else "Found in the game's text or code, not seen in play."
+        if item.get("interrupted_session"):
+            seen = f"Interrupted session `{item['session']}` · {item['interrupted_session']}"
         lines.append(f"- {seen}")
         listed = set()
         if item.get("session"):
@@ -333,8 +382,10 @@ def _describe(directory: Path, base: Path, item: dict, earlier: list[dict], fram
                 lines.append(f"- {row['id']} `{row['path']}:{row['line']}`: “{row['text']}”")
         if item.get("challenge"):
             for part in attempts.assess(directory, item["challenge"]):
+                if item.get("claim") == "difficulty" and part["players"] > 1:
+                    continue
                 lines.append(
-                    f"- {part['challenge']}: {part['wins']} wins, {part['losses']} losses in "
+                    f"- {part['challenge']} ({part['players']}P): {part['wins']} wins, {part['losses']} losses in "
                     f"{part['finished']} fair tries. {part['verdict']}. Causes: {part['causes'] or 'none'}"
                 )
             lines.append(f"- {attempts.CAVEAT}")
@@ -397,7 +448,10 @@ def submit(
             row["claim"] = _claim(item)
             if scope.is_target(item) or item.get("key") == "inventory":
                 scope.invalidate(rows, within=item.get("within"))
-            for key in ("evidence", "reason", "closed", "attempts", "challenge", "members"):
+            for key in (
+                "evidence", "reason", "closed", "attempts", "challenge", "members",
+                "finding", "finding_fingerprint",
+            ):
                 item.pop(key, None)
             item["status"] = "open"
         item["updated"] = state.now()

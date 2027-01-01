@@ -128,6 +128,8 @@ def _goal_text(goal: dict, scoped: bool, *, show_kind=False) -> str:
 
 def _goal_note(goal: dict) -> str:
     note = goal.get("reason", "")
+    if goal.get("finding"):
+        note = f"{goal['finding']} · {note}"
     if goal.get("defer"):
         note = f"{note} Retry plan — {goal['defer']}".strip()
     return note
@@ -185,6 +187,8 @@ def gather(directory: Path, coverage: dict) -> dict:
         headline = f"Finished. Claims checked by {', '.join(reviewers)}."
     else:
         headline = f"Still in progress ({campaign['phase']})."
+    for gap in coverage.get("gaps", []):
+        headline += f" Coverage gap — {gap}"
     goals = [{**g, "waiting": g["id"] in waiting} for g in goal_rows]
     if route and not route["audited"]:
         # An edited critique can make an approved inventory obsolete without changing its row.
@@ -271,7 +275,8 @@ def _opinions(row: dict) -> str:
 
 
 def _balance_line(part: dict) -> str:
-    text = f"{part['verdict']}. {part['wins']} wins, {part['losses']} losses"
+    label = f"{part['players']}P · " if "players" in part else ""
+    text = f"{label}{part['verdict']}. {part['wins']} wins, {part['losses']} losses"
     if part["median_win_seconds"] is not None:
         text += f", median win {part['median_win_seconds']:.0f}s"
     if part["median_hits"] is not None:
@@ -285,6 +290,21 @@ def _balance_line(part: dict) -> str:
 
 def _bookmarks(g):
     """Share link destinations and evidence labels between both reports."""
+    multiplayer = [s for s in g["coverage"]["sessions"] if s.get("players", 1) > 1]
+    if multiplayer:
+        items = []
+        for session in multiplayer:
+            label = f"{session['name']} · {session['players']}P ({', '.join(session['roster'])})"
+            if session["roster_requested_only"]:
+                label += " · requested players only"
+            fps = session["active_fps"]
+            detail = [f"{fps:g} active FPS across the session" if fps is not None else "FPS unavailable"]
+            for pad, controls in session["controls_by_pad"].items():
+                live = "reading" if session["pads_live"].get(pad) else "no verified read"
+                drops = session["stalled_drops"].get(pad, 0)
+                detail.append(f"P{pad} {live}, {drops} stalled drops · {', '.join(controls) or 'idle'}")
+            items.append((label, " · ".join(detail), [("Trace", f"{session['path']}/trace.json")]))
+        yield "Multiplayer sessions", items
     if g["snapshots"]:
         items = []
         for item in g["snapshots"]:
@@ -323,6 +343,8 @@ def _story_line(s: dict) -> str:
 
 
 def _finding_context(f: dict) -> str:
+    if f.get("interrupted_session"):
+        return f"Session {f['session']} was interrupted. {f['interrupted_session']}"
     if not f.get("seen_in_play"):
         return "Found in the game's text or code. Not seen in play."
     if frames := f.get("access_frames"):
@@ -426,13 +448,14 @@ def html_body(directory: Path, g: dict, card) -> tuple[str, str]:
         missing = f"<ul>{missing}</ul>"
         if scoped and len(g["left"]) > 5:
             missing = f'<details><summary>{len(g["left"])} remaining tasks</summary>{missing}</details>'
+    complete = g["done"] and not g["coverage"].get("gaps")
     body = [
         ('<header><span class="tag">Couchmix playtest</span><nav><a href="#problems">Problems</a>'
         + ('<a href="#judge">For you to judge</a>' if show_clips else "")
         + ('<a href="#balance">Balance</a>' if show_balance else "")
         + '<a href="#sessions">Sessions</a></nav></header>'),
         f"<h1>{escape(game['title'])}</h1>",
-        f'<div class="banner{" good" if g["done"] else ""}"><b>{escape(g["headline"])}</b>'
+        f'<div class="banner{" good" if complete else ""}"><b>{escape(g["headline"])}</b>'
         + missing
         + "</div>",
         f'<p class="muted">{escape(_played(g["coverage"]))}</p>',

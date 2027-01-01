@@ -1,10 +1,10 @@
-"""Run Couchmix's real input service backed by a private evdev stream socket.
+"""Run Couchmix's real input service backed by private evdev stream sockets.
 
-Only this helper imports couchmix_input. Couchmix creates the P1 virtual pad,
-defines its evdev capabilities, and translates dev_input commands into Linux
+Only this helper imports couchmix_input. Couchmix creates the virtual pads,
+defines their evdev capabilities, and translates dev_input commands into Linux
 evdev SYN_REPORT packets as usual. Replacing virtualpad.UInput at the kernel
 boundary keeps the host desktop and physical controllers isolated while letting
-any engine inside Couchmix's jail read /dev/input/event0 through pad_shim.so.
+any engine inside Couchmix's jail read /dev/input/eventN through pad_shim.so.
 """
 
 from __future__ import annotations
@@ -41,12 +41,23 @@ HAT_X, HAT_Y = 16, 17
 AXIS_INDEX = {0: 0, 1: 1, 3: 2, 4: 3, 2: 4, 5: 5}  # ABS_X,Y,RX,RY,Z,RZ -> LX,LY,RX,RY,LT,RT
 
 
-def _free_minor() -> int:
-    """Pick an evdev minor not present on the host so libudev never misidentifies it."""
+def _free_minors(count: int) -> list[int]:
+    """Give each pad a distinct minor unknown to the host's libudev."""
+    available = []
     for minor in range(255, 191, -1):
         if not Path(f"/sys/dev/char/13:{minor}").exists():
-            return minor
-    return 255
+            available.append(minor)
+            if len(available) == count:
+                return available
+    raise RuntimeError(f"Not enough free evdev minors for {count} pads")
+
+
+def _listen(path: Path) -> socket.socket:
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(path))
+    server.listen(32)
+    server.setblocking(False)
+    return server
 
 
 class SocketEvdev:
@@ -54,22 +65,16 @@ class SocketEvdev:
 
     fd = None  # No host UI_GET_SYSNAME or mknod.
 
-    def __init__(self, work: Path):
-        self.work = work
-        self.meta_path = work / "pad.meta"
-        self.sock_path = work / "evdev.sock"
-        self.ctl_path = work / "evdev_ctl.sock"
-        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.server.bind(str(self.sock_path))
-        self.server.listen(32)
-        self.server.setblocking(False)
-        self.ctl = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.ctl.bind(str(self.ctl_path))
-        self.ctl.listen(8)
-        self.ctl.setblocking(False)
-        self.clients: list[socket.socket] = []
+    def __init__(self, ipc: Path, slot: int, minor: int):
+        self.minor = minor
+        self.meta_path = ipc / f"pad{slot}.meta"
+        self.server = _listen(ipc / f"evdev{slot}.sock")
+        # True only after this reader received a broadcast. A late open cannot
+        # confirm receipt of input sent before it connected.
+        self.clients: dict[socket.socket, bool] = {}
         self.total_opens = 0
         self.reports_sent = 0
+        self.stalled_drops = 0
         self.packet = bytearray()
         self.keys_down: set[int] = set()
         self.hat = [0, 0]
@@ -78,11 +83,10 @@ class SocketEvdev:
 
     def create(self, caps, name, vendor, product, version, bustype, phys, **_):
         if self.ready:
-            raise RuntimeError("Only one local controller is supported")
+            raise RuntimeError(f"Duplicate controller {phys}")
         axes = dict(caps[3])
-        minor = _free_minor()
         blob = (
-            struct.pack("<I4H", minor, bustype, vendor, product, version)
+            struct.pack("<I4H", self.minor, bustype, vendor, product, version)
             + name.encode().ljust(128, b"\0")[:128]
             + phys.encode().ljust(128, b"\0")[:128]
             + sum(1 << k for k in [0, *caps]).to_bytes(8, "little")
@@ -118,14 +122,19 @@ class SocketEvdev:
             self._broadcast(data)
 
     def _broadcast(self, data: bytes):
-        alive = []
-        for client in self.clients:
+        self.accept_clients()
+        for client in list(self.clients):
             try:
                 client.sendall(data)
-                alive.append(client)
+                self.clients[client] = True
+                continue
+            except (BrokenPipeError, ConnectionResetError):
+                # SDL routinely opens a probe, reads the device identity, then closes.
+                pass
             except OSError:
-                client.close()
-        self.clients = alive
+                self.stalled_drops += 1
+            del self.clients[client]
+            client.close()
 
     def _buttons(self) -> list[str]:
         pressed = [KEY_NAMES[k] for k in self.keys_down if k in KEY_NAMES]
@@ -141,38 +150,85 @@ class SocketEvdev:
 
     def _unread_bytes(self) -> int:
         total = 0
-        alive = []
+        # Unchanged holds do not emit a new packet. TIOCOUTQ can return zero
+        # after the reader has closed, so also check for hangups between writes.
+        poller = select.poll()
         for client in self.clients:
-            try:
-                buf = array.array("i", [0])
-                fcntl.ioctl(client.fileno(), termios.TIOCOUTQ, buf)
-                total += max(0, buf[0])
-                alive.append(client)
-            except OSError:
-                client.close()
-        self.clients = alive
+            poller.register(client, 0)
+        closed = {fd for fd, _ in poller.poll(0)}
+        for client in list(self.clients):
+            if client.fileno() not in closed:
+                try:
+                    buf = array.array("i", [0])
+                    fcntl.ioctl(client.fileno(), termios.TIOCOUTQ, buf)
+                    total += max(0, buf[0])
+                    continue
+                except OSError:
+                    pass
+            del self.clients[client]
+            client.close()
         return total
 
     def snapshot(self) -> dict:
+        unread_bytes = self._unread_bytes()
         return {
             "buttons": self._buttons(),
             "axes": [v / (32768 if v < 0 else 32767) for v in self.axes],
             "raw_axes": list(self.axes),
+            "unread_bytes": unread_bytes,
             "clients": len(self.clients),
+            "broadcast_clients": sum(self.clients.values()),
+            "stalled_drops": self.stalled_drops,
             "total_opens": self.total_opens,
             "reports_sent": self.reports_sent,
-            "unread_bytes": self._unread_bytes(),
         }
 
-    def poll_sockets(self):
+    def accept_clients(self):
         while True:
             try:
                 conn, _ = self.server.accept()
             except BlockingIOError:
                 break
-            conn.setblocking(True)
-            self.clients.append(conn)
+            conn.setblocking(False)
+            self.clients[conn] = False
             self.total_opens += 1
+
+    def close(self):
+        # The manager owns the sockets for the lifetime of the service.
+        pass
+
+    def destroy(self):
+        for client in self.clients:
+            client.close()
+        self.clients.clear()
+        self.server.close()
+
+
+class SocketPadManager:
+    """Route UInput construction by physical identity, independent of creation order."""
+
+    def __init__(self, work: Path, pad_count: int):
+        if type(pad_count) is not int or not 1 <= pad_count <= 4:
+            raise ValueError("Expected 1 to 4 pads")
+        ipc = work / "pads-ipc"
+        ipc.mkdir(exist_ok=True)
+        self.slots = [
+            SocketEvdev(ipc, slot, minor) for slot, minor in enumerate(_free_minors(pad_count))
+        ]
+        self.by_phys = {f"couchmix/pad{k}": pad for k, pad in enumerate(self.slots)}
+        self.ctl = _listen(ipc / "evdev_ctl.sock")
+
+    def create(self, *args, phys, **kwargs):
+        if phys not in self.by_phys:
+            raise RuntimeError(f"Unexpected virtual controller {phys}")
+        return self.by_phys[phys].create(*args, phys=phys, **kwargs)
+
+    def snapshot(self) -> dict:
+        return {str(n): pad.snapshot() for n, pad in enumerate(self.slots, 1)}
+
+    def poll_sockets(self):
+        for pad in self.slots:
+            pad.accept_clients()
         while True:
             try:
                 req, _ = self.ctl.accept()
@@ -180,26 +236,17 @@ class SocketEvdev:
                 break
             with req:
                 req.settimeout(1.0)
-                try:
+                with contextlib.suppress(OSError):
                     req.recv(64)
                     req.sendall(json.dumps(self.snapshot()).encode() + b"\n")
-                except OSError:
-                    pass
-
-    def close(self):
-        pass
 
     def destroy(self):
-        for client in self.clients:
-            with contextlib.suppress(OSError):
-                client.close()
-        self.clients.clear()
-        for sock in (self.server, self.ctl):
-            with contextlib.suppress(OSError):
-                sock.close()
+        for pad in self.slots:
+            pad.destroy()
+        self.ctl.close()
 
 
-def run(console: Path, work: Path):
+def run(console: Path, work: Path, pad_count: int = 1):
     sys.path.insert(0, str(console / "input"))
     import couchmix_input as proxy
 
@@ -209,11 +256,11 @@ def run(console: Path, work: Path):
         pads_dir=str(work / "pads"),
         results=str(work),
     )
-    pad = SocketEvdev(work)
-    proxy.virtualpad.UInput = pad.create
+    manager = SocketPadManager(work, pad_count)
+    proxy.virtualpad.UInput = manager.create
     proxy.virtualpad.AbsInfo = lambda *values: values
     service = proxy.Service(args)
-    announced = False
+    keys = [f"dev-pad-{k + 1}" for k in range(pad_count)]
     try:
         service.listen()
         service.handle_sup({"event": "state", "state": "idle"})
@@ -221,18 +268,22 @@ def run(console: Path, work: Path):
         # A closed parent pipe stops this private service even on a failed trial.
         while not select.select([sys.stdin], [], [], 0)[0]:
             service.step(max_wait=0.01)
-            if service.state == "idle" and service.pads:
+            # Entering running freezes the roster. Wait for every requested pad.
+            if service.state == "idle" and all(service.pad_of(key) for key in keys):
                 service.handle_sup({"event": "state", "state": "running"})
-                if service.game_slot("dev-pad-1") != 0 or 0 not in service.virtual:
-                    raise RuntimeError("Couchmix could not assign the P1 clone")
-                if not announced and pad.ready:
-                    print("READY", flush=True)
-                    announced = True
-            pad.poll_sockets()
+                for k, key in enumerate(keys):
+                    if (
+                        service.game_slot(key) != k
+                        or k not in service.virtual
+                        or not manager.slots[k].ready
+                    ):
+                        raise RuntimeError(f"Couchmix could not assign the P{k + 1} clone")
+                print("READY", flush=True)
+            manager.poll_sockets()
     finally:
         service.close()
-        pad.destroy()
+        manager.destroy()
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]), Path(sys.argv[2]))
+    run(Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else 1)

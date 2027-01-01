@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import live, snapshots, state
+from . import live, roster, snapshots, state
 from .batching import sample_label
 from .film import changed_fraction
 from .game import FPS, HEIGHT, WIDTH
@@ -340,6 +340,7 @@ def reproduce(
         "from": start,
         "to": end,
         "tail_seconds": round(trace["frames"][end]["ticks"] / FPS, 2),
+        "players": list(roster.signature(trace)),
         "snapshot": replay.get("snapshot"),
         "save_from": replay.get("save_from"),
         "target": str(target),

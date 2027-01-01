@@ -1,0 +1,107 @@
+# Local multiplayer
+
+Use one live session with several controllers. A player slot in the setup tells you which pad to drive. Verify in the game that each player actually joined and controls the expected actor.
+
+## Choose the scope and players
+
+- **Full** adds a multiplayer goal when the game advertises two or more players. Check `campaign goal <camp> list` for the ID. A new Full campaign normally uses G07. Keep the main save safe before testing other rosters.
+- **Targeted** keeps the requested boundaries. For “test room 7 with a guest,” start with `--room 7 --players p1,guest`. Test that roster in the room and cite its actual interactions. For “test all multiplayer,” use `--target "All local multiplayer"`, discover modes and player counts, and attach each to the request with `campaign route <camp> add ... --within G02`. A targeted run gets the general multiplayer goal only if expanded to Full.
+- A count of 1–4 selects that many local players, up to the game's limit. The default is one. Games with profiles also accept a comma-separated list of `p1`, `p2`, `p3`, `p4` and `guest`. Each real profile can appear once. Guests can repeat. On games without profiles, use counts.
+
+For example, start a Targeted run or add a separate 2P session to an existing Full run.
+
+```bash
+./playtest campaign init <game> --room 7 --players p1,guest --out <camp>
+./playtest campaign resume <camp>
+```
+
+```bash
+./playtest live start <game> --campaign <camp> --name duo --players 2
+./playtest live status <camp>/sessions/duo
+```
+
+For MCP, pass `players` as an integer or roster string to `campaign_init`, `live_start` or `campaign_branch`. Use absolute paths. A `live_start` session belongs under `<camp>/sessions/`. To resume via `campaign_command`, pass e.g. `{"args":["resume","/path/to/camp","--players","2","--fresh"]}`.
+
+## Join and control each player
+
+Read the prompts first. Try the displayed join button on each additional pad, check character selection and ready indicators, then advance. When uncertain, probe one pad at a time. Default probes track untried controls separately for each pad. Check the returned sheet before continuing.
+
+```bash
+./playtest live act <session> p2=a:6:20 --stage menu
+./playtest live probe <session> --pad 2 --controls start a --stage menu
+./playtest live act <session> ls-left:30 p2=ls-right:30 --stage play --each
+```
+
+MCP `live_probe` accepts `pad: 2`. In `live_act`, use `each: true` to capture a fresh picture after each command. Compare the screen before and after each move. Record which actor, camera and HUD responded.
+
+| Input | Effect |
+| --- | --- |
+| `a:6:20` | Pad 1 taps A for 6 ticks, then all pads rest for 20. |
+| `p2=a:6:20` | Pad 2 taps A. Pad 1 stays neutral. |
+| `p1=ls-left,p2=ls-right:60` | Both players move apart for one second. |
+| `all=rt:60` | Every active pad holds its right trigger. |
+| `wait:30` | All pads rest for half a second. |
+
+Pad numbers always refer to controller order. With `--players guest,p2`, `p1=a:6` taps A as the guest. Omitted pads are neutral. A release in `p1=ls-right,p2=a:6:20` releases **all** pads for 20 ticks. To keep P1 moving through P2's tap, stream these three commands together without a release.
+
+```bash
+./playtest live act <session> p1=ls-right:20 p1=ls-right,p2=a:6 p1=ls-right:34 --stage play
+```
+
+## Look for failures
+
+- Verify join, ready, pause, menu ownership and return to play from P2 through the last supported pad. Switch the join order where possible. Check whether one player can indefinitely lock out another.
+- Move in opposite directions to test a shared camera. In split screen, inspect each viewport for clipping, overlapping HUDs, hidden prompts and incorrect player colors. A four-way split of the 960×540 capture leaves about 480×270 per quadrant. Check a full-size crop for actual clipping or overlap before filing a legibility claim.
+- Let one player die, respawn or finish ahead. Check controls, camera, lives, scoring and recovery for all players. `--stop-on-stall` watches the whole screen. A moving teammate can hide a stuck character. Use `live watch <session> p2hp=530,12,90,16:darker` with a tight box measured on that player's HUD.
+- Check frame pacing in the busiest scene. For an FPS comparison, branch a solo and a maximum-player run from the same named save. Play the same scene for comparable spans and stop each session. Use `runtime.frame_summary` in `trace.json` or the active FPS in the packet. The summary spans the session. Avoid comparisons distorted by menus, loading or different scenes. Explain any missing measurement.
+- On multi-profile games, save distinct progress, switch the order and reload. Check which progress follows each profile and which is shared. Try `guest,p2` and `guest,guest`. Verify guest progress doesn't overwrite personal saves. Return to solo, then restore two players and verify both saves again.
+
+## Preserve progress and replay
+
+Stop a running session before changing its roster. A campaign resume follows the campaign's default roster or the pinned checkpoint. Use `--save-from NAME` to select a specific stopped session, or `--fresh` to start over. Give `--players` explicitly when changing the count or order. A separate four-player test should leave a solo checkpoint untouched.
+
+```bash
+./playtest campaign snapshot <camp> dock --session solo --note "Saved before the ferry"
+./playtest campaign branch <camp> dock --players 4
+./playtest campaign resume <camp> --save-from solo --players 2
+./playtest live start <game> --campaign <camp> --name retry --replay-from <camp>/sessions/duo --until 12
+```
+
+These are separate starts. Stop each session when finished. Snapshot capture stops its source. Branches inherit the saved roster unless explicitly changed. A replay preserves the exact original roster, including guest positions. Verify the screen for drift before taking over. Use `campaign reproduce <camp> F01` for a finding with recorded frames. See [named saves and reproduction](live-tools.md#named-saves-and-reproduction).
+
+## Prove Full multiplayer coverage
+
+1. **Two players.** Complete a whole unit and record an unassisted win or a completed run with its score. Cite its end frame. Within that same attempt, cite at least one live gameplay frame for each pad acting alone.
+2. **Maximum players, when three or more.** Get everyone into play in one session at the advertised limit. Cite a separate live gameplay frame for each pad acting alone. Inspect joining, HUD, viewports and FPS. No additional win is required.
+3. Check the trace. `controller.pads_live` records whether the game read from each pad. The held segment of the cited move must have `delivered` true for that pad. A successful release, menu tap, replay, stale picture or simultaneous chord cannot prove independent control. The reviewer still needs to see the correct actor respond.
+
+Example for a four-player game, using session names and frame numbers from that run.
+
+```bash
+./playtest campaign attempt <camp> add "Ferry crossing" --session duo --from 8 --to 43 \
+  --outcome win --approach "One held the bridge while the other boarded"
+./playtest campaign goal <camp> close G07 reached \
+  --at duo:11 --at duo:13 --at duo:43 \
+  --at four:9 --at four:10 --at four:11 --at four:12 \
+  --reason "Both boarded. All four steered separate boats. HUDs fit their quadrants at 57 active FPS."
+```
+
+For an endless run use `--outcome score --score 120` with the actual final score. On a saved branch, declare `--from-start` only if you can show the full challenge from its beginning. Keep recording all attempts. Statistics separate player counts. One agent handling several pads can't measure human multiplayer difficulty. Reserve `--claim difficulty` for solo evidence. Use `--claim structure` for a demonstrated design flaw. Ordinary setback and blocked goals count solo losses only.
+
+## When multiplayer itself is broken
+
+Retry from a clean start, verify the advertised player limit, vary join order, inspect individual reads and `stalled_drops`, and check the game log. Distinguish a game defect from a failed launch or controller setup. Missing input alone doesn't establish the cause.
+
+```bash
+./playtest campaign finding <camp> add --category ui --severity major \
+  --title "P2 cannot join" --session duo --frames 5 7 9 \
+  --summary "The prompt stays on screen after P2 presses the displayed join button in two fresh runs."
+./playtest campaign goal <camp> close G07 blocked --finding F01 \
+  --reason "P2 cannot enter the match after retrying both join orders."
+./playtest campaign review <camp> packet
+./playtest campaign gate <camp>
+```
+
+Link the actual finding ID from a 2P or maximum-player session. If the game crashed before the first playable picture, use `--category crash --session NAME` without frames only when the interrupted trace records the error. The requested roster describes the attempted launch. It cannot establish that players joined.
+
+Give the packet to an independent reviewer. Both the finding and the blocked goal need approval. If the finding changes, link the current finding again and request another review. This exception applies only to the dedicated multiplayer goal. It never waives a requested target or another route item. The coverage gap stays visible in the report. Never mark advertised multiplayer `not-applicable`.

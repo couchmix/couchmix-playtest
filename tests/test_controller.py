@@ -16,9 +16,9 @@ from playtester.controls import AXIS_CHECK, CONTROLS, PAD_PROTOCOL, State
 from playtester.game import Step, load_game
 from playtester.player import decide
 from playtester.proxy import CONSOLE, RUNTIME, Proxy
-from playtester.review import check_controller, check_device, load_trace
+from playtester.review import check_controller, check_device, digest, load_review, load_trace
 from playtester.runtime import WEB_RUNTIME_CACHE, launch
-from playtester.session import replay_actions, run
+from playtester.session import replay_actions, run, write_json
 
 
 def pad_game(game):
@@ -105,6 +105,7 @@ def test_old_traces_and_screen_rules_stay_separate(game, trial_factory, tmp_path
 
 
 def couchmix_metadata():
+    """Pre-multiplayer protocol, retained verbatim for the legacy validation path."""
     axis_check = []
     for names in AXIS_CHECK:
         s = State.from_controls(names)
@@ -120,7 +121,7 @@ def couchmix_metadata():
             }
         )
     return {
-        "protocol": PAD_PROTOCOL,
+        "protocol": 5,
         "runtime": {"backend": "couchmix", "compositor": "labwc", "capture": "grim"},
         "controller": {
             "service": "couchmix-input",
@@ -192,7 +193,7 @@ def test_dropped_release_is_not_valid_evidence():
             }
         ],
     }
-    trace = {"protocol": PAD_PROTOCOL, "game": {"kind": "native"}}
+    trace = {"protocol": 5, "game": {"kind": "native"}}
     with pytest.raises(ValueError, match="readback"):
         check_controller(trace, row)
     row["controller"].append({**row["controller"][0], "frames": 2, "buttons": []})
@@ -293,7 +294,7 @@ requestAnimationFrame(draw);
     assert trace["protocol"] == PAD_PROTOCOL
     assert trace["runtime"]["backend"] == "couchmix"
     assert trace["controller"]["pad_opened"] is True
-    assert len(trace["controller"]["axis_check"]) == 2
+    assert len(trace["controller"]["axis_check"]["1"]) == 2
 
 
 @pytest.mark.runtime
@@ -396,25 +397,14 @@ def test_repeated_menu_input_counts_edges_not_holds():
     assert not opening_repeats([{**r, "source": "setup"} for r in rows], 8)
 
 
-@pytest.mark.runtime
-def test_index_defaults_to_controller_and_can_show_history(trial_factory, tmp_path):
-    from playwright.sync_api import sync_playwright
-
-    from playtester.report import index
-    from playtester.session import write_json
-
-    legacy = trial_factory("legacy", total=3, with_review=False)
-    modern = trial_factory("modern", total=3, with_review=False)
-    t = load_trace(legacy)
-    t["game"].pop("device", None)
-    write_json(legacy / "trace.json", t)
+def _write_protocol_5(modern):
     t = load_trace(modern)
     t["game"]["device"] = "gamepad"
     t["game"]["keys"] = CONTROLS
     t.update(couchmix_metadata())
     for i, row in enumerate(t["frames"]):
         row["sha256"] = hashlib.sha256((modern / row["file"]).read_bytes()).hexdigest()
-        row["input"] = [None, "right:5:10", "a+ls-up+rs-right@50+rt@25:5:10"][i]
+        row["input"] = [None, "right:5:10", "a+ls-up+rs-right@50+rt@25:5:10", "a:5:10"][i]
         command = Step.parse(row["input"]) if i else Step((), t["game"]["boot"])
         row["ticks"] = i * 15
         row["controller"] = []
@@ -432,6 +422,33 @@ def test_index_defaults_to_controller_and_can_show_history(trial_factory, tmp_pa
                 }
             )
     write_json(modern / "trace.json", t)
+    return digest(t)
+
+
+def test_protocol_5_review_digest_survives_loading(trial_factory):
+    folder = trial_factory(total=4)
+    original = _write_protocol_5(folder)
+    review = folder / "review.json"
+    data = json.loads(review.read_text())
+    write_json(review, {**data, "trace": original})
+    trace = load_trace(folder)
+    assert digest(trace) == original
+    assert load_review(folder, trace)["trace"] == original
+    assert "pads" not in trace["controller"]
+
+
+@pytest.mark.runtime
+def test_index_defaults_to_controller_and_can_show_history(trial_factory, tmp_path):
+    from playwright.sync_api import sync_playwright
+
+    from playtester.report import index
+
+    legacy = trial_factory("legacy", total=3, with_review=False)
+    modern = trial_factory("modern", total=3, with_review=False)
+    t = load_trace(legacy)
+    t["game"].pop("device", None)
+    write_json(legacy / "trace.json", t)
+    _write_protocol_5(modern)
     index(tmp_path)
     with sync_playwright() as pw:
         if not Path(os.getenv("CHROMIUM") or pw.chromium.executable_path).exists():
@@ -440,7 +457,7 @@ def test_index_defaults_to_controller_and_can_show_history(trial_factory, tmp_pa
         page = browser.new_page(offline=True)
         page.goto((tmp_path / "index.html").as_uri())
         assert page.locator("#device").input_value() == "gamepad"
-        assert page.locator("#count").inner_text() == "1 complete · 5 P1 states verified"
+        assert page.locator("#count").inner_text() == "1 complete · 5 pad states verified"
         assert page.locator(".tile:visible").count() == 1
         assert "couchmix p1" in page.locator(".tile:visible").inner_text().lower()
         page.locator("#device").select_option("keyboard")
