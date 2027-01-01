@@ -29,6 +29,11 @@ PIXEL_DELTA = 48
 DEFAULT_WATCH_THRESHOLD = 0.12
 # Two pictures in a row, so a one-frame flash doesn't end a move.
 WATCH_SAMPLES = 2
+# Hearts shake and flash after a hit. A box that just ended a move rests this long.
+WATCH_REST = 45
+# Compare with every screen from the last half second, so a change spread over several short moves still counts.
+WATCH_MEMORY = 30
+WATCH_ONLY = ("darker", "brighter")
 
 
 @dataclass(frozen=True)
@@ -36,35 +41,49 @@ class Watch:
     name: str
     box: tuple[int, int, int, int]
     threshold: float = DEFAULT_WATCH_THRESHOLD
+    only: str | None = None
 
     @classmethod
     def parse(cls, spec: str) -> Watch:
-        """Read name=left,top,right,bottom[@threshold]."""
+        """Read name=left,top,right,bottom[@threshold][:darker|:brighter]."""
+        usage = f"Use name=left,top,right,bottom[@threshold][:darker], got {spec!r}"
         name, sep, rest = spec.partition("=")
+        rest, colon, only = rest.partition(":")
+        if colon and only not in WATCH_ONLY:
+            raise ValueError(usage)
         coords, _, limit = rest.partition("@")
         try:
             box = tuple(int(v) for v in coords.split(","))
             threshold = float(limit) if limit else DEFAULT_WATCH_THRESHOLD
         except ValueError as exc:
-            raise ValueError(f"Use name=left,top,right,bottom[@threshold], got {spec!r}") from exc
+            raise ValueError(usage) from exc
         if not sep or not name.strip() or len(box) != 4:
-            raise ValueError(f"Use name=left,top,right,bottom[@threshold], got {spec!r}")
+            raise ValueError(usage)
         left, top, right, bottom = box
         if not (0 <= left < right <= WIDTH and 0 <= top < bottom <= HEIGHT):
             raise ValueError(f"Watch box {box} must lie inside {WIDTH}x{HEIGHT}")
         if not 0 < threshold <= 1:
             raise ValueError("Watch threshold is a fraction of the box between 0 and 1")
-        return cls(name.strip(), box, threshold)
+        return cls(name.strip(), box, threshold, only or None)
 
     def serializable(self) -> dict:
-        return {"name": self.name, "box": list(self.box), "threshold": self.threshold}
+        return {"name": self.name, "box": list(self.box), "threshold": self.threshold, "only": self.only}
 
 
-def changed_fraction(before: Image.Image, after: Image.Image) -> float:
-    """Share of pixels whose strongest channel moved by more than PIXEL_DELTA."""
-    r, g, b = ImageChops.difference(before.convert("RGB"), after.convert("RGB")).split()
-    strongest = ImageChops.lighter(ImageChops.lighter(r, g), b)
-    histogram = strongest.histogram()
+def _strongest(image: Image.Image) -> Image.Image:
+    r, g, b = image.convert("RGB").split()
+    return ImageChops.lighter(ImageChops.lighter(r, g), b)
+
+
+def changed_fraction(before: Image.Image, after: Image.Image, only: str | None = None) -> float:
+    """Share of pixels that moved by more than PIXEL_DELTA, or got that much darker or brighter."""
+    if only == "darker":
+        moved = ImageChops.subtract(_strongest(before), _strongest(after))
+    elif only == "brighter":
+        moved = ImageChops.subtract(_strongest(after), _strongest(before))
+    else:
+        moved = _strongest(ImageChops.difference(before.convert("RGB"), after.convert("RGB")))
+    histogram = moved.histogram()
     return sum(histogram[PIXEL_DELTA + 1 :]) / max(1, sum(histogram))
 
 
@@ -88,8 +107,10 @@ class Filmer:
         self._closed = False
         # Each action has its own number, so a picture that arrives late can't count for the next.
         self._take = 0
-        self._baseline: dict[str, Image.Image] = {}
+        self._baseline: dict[str, list[Image.Image]] = {}
         self._streak: dict[str, int] = {}
+        self._rest_until: dict[str, int] = {}
+        self._recent: dict[str, list[tuple[int, Image.Image]]] = {}
         self._started = 0.0
         self._tick = 0
         self._step = 0
@@ -103,11 +124,7 @@ class Filmer:
             self.trip = None
             self.tripped.clear()
             self._streak = {}
-            self._baseline = (
-                {name: before.crop(w.box) for name, w in self.watches.items()}
-                if watching and before is not None
-                else {}
-            )
+            self._remember(before if watching else None, tick)
             self._tick, self._step = tick, step
             self._started = time.monotonic()
             self._rolling = True
@@ -137,18 +154,39 @@ class Filmer:
     def _elapsed(self) -> int:
         return self._tick + round((time.monotonic() - self._started) * FPS)
 
+    def forget(self):
+        """Start fresh after the boxes were changed."""
+        with self._changed:
+            self._recent, self._rest_until = {}, {}
+
+    def _remember(self, before: Image.Image | None, tick: int):
+        """Choose what each box is compared with during the next action."""
+        recent = {}
+        for name, watch in self.watches.items() if before is not None else ():
+            kept = [r for r in self._recent.get(name, []) if r[0] >= tick - WATCH_MEMORY]
+            recent[name] = [*kept, (tick, before.crop(watch.box))]
+        self._recent = recent
+        self._baseline = {name: [r[1] for r in rows] for name, rows in recent.items()}
+
     def _compare(self, image: Image.Image, tick: int, *, final: bool = False):
-        for name, before in self._baseline.items():
+        for name, before in list(self._baseline.items()):
             watch = self.watches.get(name)
             if watch is None:
                 continue
-            part = changed_fraction(before, image.crop(watch.box))
+            now = image.crop(watch.box)
+            if tick < self._rest_until.get(name, 0):
+                self._baseline[name] = [now]
+                self._recent[name] = [(tick, now)]
+                continue
+            part = max(changed_fraction(b, now, watch.only) for b in before)
             if part < watch.threshold:
                 self._streak[name] = 0
                 continue
             self._streak[name] = self._streak.get(name, 0) + 1
             if final or self._streak[name] >= WATCH_SAMPLES:
                 self.trip = {"name": name, "tick": tick, "changed": round(part, 3)}
+                self._rest_until[name] = tick + WATCH_REST
+                self._recent[name] = []
                 self.tripped.set()
                 return
 
@@ -206,6 +244,12 @@ def read_index(directory: Path) -> list[dict]:
     return rows
 
 
+def _length(start: int, end: int) -> str:
+    """Seconds between two ticks, rounded so the errors of thousands of pictures cancel out."""
+    micro = [round(tick * 1_000_000 / FPS) for tick in (start, end)]
+    return f"{(micro[1] - micro[0]) / 1_000_000:.6f}"
+
+
 def _encode(folder: Path, rows: list[dict], start: int, end: int, out: Path):
     """Write pictures as constant-rate video, holding each one until the next was taken."""
     if not shutil.which("ffmpeg"):
@@ -224,7 +268,8 @@ def _encode(folder: Path, rows: list[dict], start: int, end: int, out: Path):
     for row, following in zip(inside, [*inside[1:], {"tick": end}], strict=True):
         picture = (folder / f"{row['n']:06}.jpg").resolve()
         quoted = str(picture).replace("'", "'\\''")
-        lines += [f"file '{quoted}'", f"duration {max(1, following['tick'] - row['tick']) / FPS:.4f}"]
+        until = max(row["tick"] + 1, following["tick"])
+        lines += [f"file '{quoted}'", f"duration {_length(row['tick'], until)}"]
     with tempfile.TemporaryDirectory(prefix="couchmix-film-") as tmp:
         listing = Path(tmp) / "list.txt"
         listing.write_text("\n".join(lines) + "\n", encoding="utf-8")

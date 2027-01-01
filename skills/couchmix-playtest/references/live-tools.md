@@ -67,7 +67,9 @@ Format: `<controls>:<hold_ticks>[:<release_ticks>]` at **60 ticks = 1 second**.
 Categories: `graphics`, `ui`, `dialogue`, `mission`, `balance`, `feel`, `crash`.
 Severities: `blocker`, `major`, `minor`, `polish`.
 
-`--session` takes the name under `<camp>/sessions/`. In attempts, moments and strips, `--from` is the frame before the first move and `--to` is the frame that shows the result.
+`--session` takes the name under `<camp>/sessions/`. In attempts, moments and strips, `--from` is the frame before the first move and `--to` is the frame that shows the result. A bonus room played inside a level is its own attempt under its own name, and may lie inside the level's.
+
+Screens are numbered with at least three digits (`007.jpg`, `1000.jpg`), so sort them by number.
 
 ## Live Session Commands
 
@@ -87,13 +89,19 @@ Severities: `blocker`, `major`, `minor`, `polish`.
 ./playtest live act <session> "ls-right:48" --note "Move toward purple door" --stage play --burst 5
 ./playtest live act <session> "a:5:45" "a:5:45" --note "Advance dialogue"
 
+# Send several commands and see one picture after each: the reply's "sheet" is a single PNG
+./playtest live act <session> "ls-right:40" "ls-right+a:20" "x:8:12" --stage play --each
+
 # Probe untried controls (auto-stops on first screen transition unless --all is passed)
 ./playtest live probe <session>
 ./playtest live probe <session> --controls a b x y rb lb rt lt --all
 
 # End an action early when a box on screen changes (960x540 coordinates), such as health.
 # The reply then has watch_event and dropped_commands. Boxes stay set until --clear.
-./playtest live watch <session> hp=40,15,110,40 [timer=430,10,530,40@0.3]
+# :darker or :brighter only counts changes that way, so :darker ignores a heart you gain.
+# After it stops a move, a box rests for 45 ticks while the display settles. A second loss within
+# that time isn't reported. Commands sent with --stage menu are never stopped.
+./playtest live watch <session> hp=40,15,110,40:darker [timer=430,10,530,40@0.3]
 ./playtest live watch <session> --clear
 
 # See motion: film from frame A to frame B on one PNG (running or stopped sessions)

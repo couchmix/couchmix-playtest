@@ -31,7 +31,7 @@ Get into real play, then work through the goals (`campaign goal <camp> list`). A
 How to play well:
 
 - Tag every action with `--stage menu`, `play`, `combat`, `dialogue` or `result`. The report shows how much of your time was really play.
-- Find the health, lives or timer display and watch it: `live watch <session> hp=40,15,110,40`. An action then stops as soon as that box changes, so you can send long moves and several commands at once. Make the box tight around the part that changes. If it keeps stopping for nothing, raise the limit (`hp=40,15,110,40@0.3`) or clear it.
+- Find the health, lives or timer display and watch it: `live watch <session> hp=40,15,110,40:darker`. An action then stops as soon as that box changes, so you can send long moves and several commands at once. Make the box tight around the part that changes. `:darker` ignores health you gain; leave it off if losses don't darken the display. If it keeps stopping for nothing, raise the limit (`hp=40,15,110,40@0.3:darker`) or clear it. Tag menu moves `--stage menu`, which turns watches off for them.
 - Start with short moves. Once you know how far a jump or a turn goes, send three to six commands per call.
 - When stuck, look at the last few screens before acting: `live strip <session> --from A --to B`. Then change one thing: timing, route, tool, character. Use `live probe` for controls you haven't tried.
 - Keep notes for your future self: `campaign note <camp> --control "rb=swap weapon" --lead "fence at the dock flickers" --note "crane drops every 3s"`.

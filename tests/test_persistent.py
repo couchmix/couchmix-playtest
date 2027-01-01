@@ -161,6 +161,16 @@ def test_attempts_reject_slices_and_count_time_themselves(camp):
     assert part["verdict"] == "Not assessed (2 of 3 tries)" and part["causes"] == {"a rock": 2}
 
 
+def test_a_bonus_room_inside_a_level_is_its_own_try(camp):
+    record(camp, "a", play(12))
+    lose(camp, "a", 3, 6, challenge="1-B")
+    outer = lose(camp, "a", 0, 9, challenge="1-2")
+    assert outer["seconds"] == 9
+    for start, end, challenge in ((1, 8, "1-2"), (0, 9, "Other"), (2, 5, "Other"), (7, 11, "Other")):
+        with pytest.raises(ValueError, match="Overlaps"):
+            lose(camp, "a", start, end, challenge=challenge)
+
+
 def test_a_replay_into_the_middle_is_assisted(camp):
     record(camp, "a", play(8))
     lose(camp, "a", 2, 8)
@@ -307,6 +317,8 @@ def test_text_for_players_is_kept_and_text_for_tools_is_not(tmp_path):
     text = "\n".join(f'\tsay("{line}")' for line in kept)
     text += '\n\t_run_error("Couldn\'t save your current run.")\n\tpush_error("The save folder is gone.")\n'
     (tmp_path / "game/main.gd").write_text(text + '\tvar a = "C1273 48 98 27 38 91"\n')
+    code = "faults.push('the exit needs more than a jump')\nconst parts = 'heart halt smack tuft scute'.split(' ')\n"
+    (tmp_path / "game/pilot.ts").write_text(code)
     (tmp_path / "source/raft.json").write_text('{"prompt": "An isolated 3D model on pure white."}')
     presets = '[preset.0]\nexclude_filter="tests/*,source/*"\n'
     (tmp_path / "export_presets.cfg").write_text(presets)

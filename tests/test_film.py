@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image, ImageDraw
 
-from playtester.film import Filmer, Watch, changed_fraction, cut, finish, read_index
+from playtester.film import Filmer, Watch, _length, changed_fraction, cut, finish, read_index
 
 
 def screen(hearts=3):
@@ -23,7 +23,8 @@ def screen(hearts=3):
 def test_watch_spec_is_checked():
     watch = Watch.parse("hp=20,20,100,40@0.2")
     assert watch.box == (20, 20, 100, 40) and watch.threshold == 0.2
-    for bad in ("hp", "hp=1,2,3", "hp=50,20,40,40", "hp=0,0,961,40", "hp=0,0,9,9@2", "=1,1,2,2"):
+    assert Watch.parse("hp=20,20,100,40@0.2:darker").only == "darker"
+    for bad in ("hp=1,1,2,2:smaller", "hp", "hp=1,2,3", "hp=50,20,40,40", "hp=0,0,961,40", "hp=0,0,9,9@2", "=1,1,2,2"):
         with pytest.raises(ValueError):
             Watch.parse(bad)
 
@@ -63,6 +64,34 @@ def test_change_on_the_frozen_screen_is_reported(tmp_path):
         assert film.trip is None
     finally:
         film.close()
+
+
+def test_a_lost_heart_ends_one_move_and_a_gained_one_none(tmp_path):
+    film = Filmer(tmp_path, lambda: screen(1), fps=1)
+    try:
+        film.watches["hp"] = Watch.parse("hp=20,20,100,40:darker")
+
+        def move(tick, before, after):
+            film.begin(tick, tick, screen(before), watching=True)
+            film.end(screen(after), tick + 10)
+            return film.trip and film.trip["name"]
+
+        # The heart is still shaking in the next move. A later loss counts again.
+        assert [move(0, 3, 2), move(10, 2, 1), move(60, 1, 3), move(80, 3, 2)] == ["hp", None, None, "hp"]
+        # A bar that drains over three short moves, each too small to count, still ends the third.
+        film.watches = {"hp": Watch.parse("hp=20,20,110,40@0.5:darker")}
+        film.forget()
+        assert [move(200, 3, 2), move(210, 2, 1), move(220, 1, 0)] == [None, None, "hp"]
+        # The same change spread over two seconds doesn't.
+        assert [move(300, 3, 2), move(350, 2, 1), move(400, 1, 0)] == [None, None, None]
+    finally:
+        film.close()
+
+
+def test_rounding_does_not_add_up_over_a_long_film():
+    # Nine minutes of pictures five ticks apart used to end 0.2 s early.
+    total = sum(float(_length(t, t + 5)) for t in range(0, 33000, 5))
+    assert abs(total - 550) < 1e-4
 
 
 def test_changed_fraction():

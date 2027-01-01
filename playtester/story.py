@@ -29,7 +29,7 @@ CHUNK = 60
 # The words just before a literal that is written for developers.
 DEVELOPER = re.compile(
     r"(console\.\w+|\bprint\w*|push_error|push_warning|\b(?:new|raise|throw) \w*Error|\bassert\w*|\blog\w*(\.\w+)?"
-    r"|\bpanic!?|\bdescribe|\bit|\btest|\bimport|\brequire|\bfrom|querySelector\w*|\bload)"
+    r"|\bpanic!?|\b(?:faults|errors|warnings|failures)\.(?:push|append)|\bdescribe|\bit|\btest|\bimport|\brequire|\bfrom|querySelector\w*|\bload)"
     r"\s*\(?\s*[fr]?$",
     re.IGNORECASE,
 )
@@ -140,8 +140,8 @@ def scan_text(name: str, text: str) -> list[dict]:
     for number, before, raw, after in literals(text, suffix):
         if suffix in (".json", ".json5") and after.lstrip().startswith(":"):
             continue
-        if DEVELOPER.search(before):
-            continue
+        if DEVELOPER.search(before) or re.match(r"\s*\.split\((?:' '|\" \")?\)", after):
+            continue  # Words split on spaces are a list of names in code.
         value = _clean(raw)
         kind = kind_of(value)
         if kind:
@@ -157,7 +157,7 @@ def _wanted(name: str, skip_built: bool) -> bool:
     if skip_built and "dist" in folders:
         return False
     lower = path.name.lower()
-    if re.search(r"(^|[._-])(test|spec|config|lock|verify|export_presets)([._-]|$)", lower) or lower in (
+    if re.search(r"(^|[._-])(test|spec|config|lock|verify|build|export_presets)([._-]|$)", lower) or lower in (
         "package.json",
         "couchmix.json",
         "couchmix-dev.json",

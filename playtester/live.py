@@ -46,6 +46,9 @@ from .visuals import (
 DEFAULT_IDLE_TIMEOUT = 1200.0
 # Inputs repeated from another recording, by a branch or by an experiment.
 REPLAYED = ("branch", "replay")
+# An act reply lists every command briefly, and leaves these to `live status` and trace.json.
+STEP_KEYS = ("frame_id", "input", "ticks", "change", "is_new_screen")
+QUIET_KEYS = ("dhash", "closest_prior_frame", "closest_hamming", "unread_bytes", "loading_ticks")
 PRIMARY_CONTROLS = (
     "a",
     "b",
@@ -531,27 +534,26 @@ def _serve(config_path: Path):
                                     stage=stage,
                                     cue=note if idx == 0 else "",
                                     burst=b,
-                                    watching=True,
+                                    watching=stage != "menu",
                                 )
                                 step_results.append(info)
                                 if info["watch_event"]:
                                     break
                             last = step_results[-1]
+                            stats = _session_stats(rows)
                             resp = {
                                 "ok": True,
-                                "session": str(directory),
-                                "commands": [str(s) for s in parsed],
                                 "dropped_commands": [str(s) for s in parsed[len(step_results) :]],
-                                **last,
-                                "steps": step_results if len(step_results) > 1 else None,
-                                "stats": _session_stats(rows),
+                                **{k: v for k, v in last.items() if k not in QUIET_KEYS},
+                                "steps": [{k: s[k] for k in STEP_KEYS} for s in step_results],
+                                "live_seconds": stats["live_seconds"],
                             }
                             write_meta(
                                 ready=True,
                                 stopped=False,
                                 pad_opened=bool(renderer.pad_opened),
                                 dhash=last["dhash"],
-                                stats=resp["stats"],
+                                stats=stats,
                             )
                         elif cmd == "probe":
                             req_ctrls = req.get("controls")
@@ -636,6 +638,7 @@ def _serve(config_path: Path):
                                 watches.clear()
                             for item in [Watch.parse(s) for s in req.get("specs") or []]:
                                 watches[item.name] = item
+                            renderer.film.forget()
                             trace["watches"] = [w.serializable() for w in watches.values()]
                             write_json(directory / "trace.json", trace)
                             resp = {
@@ -804,6 +807,7 @@ def act_session(
     note: str = "",
     stage: str | None = None,
     burst: int = 1,
+    each: bool = False,
 ) -> dict:
     meta = _read_meta(directory)
     sock = Path(meta["socket"])
@@ -821,6 +825,10 @@ def act_session(
     )
     if not resp.get("ok"):
         raise RuntimeError(resp.get("error", "Live action failed"))
+    if each:
+        ids = [s["frame_id"] for s in resp["steps"]]
+        out = directory / "clips" / f"each-{ids[0]:03}-{ids[-1]:03}.png"
+        resp["sheet"] = sheet_session(directory, frames=ids, out_path=out)["sheet"]
     return resp
 
 

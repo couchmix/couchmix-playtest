@@ -195,6 +195,7 @@ TOOLS = [
                 "note": {"type": "string"},
                 "stage": {"type": "string"},
                 "burst": {"type": "integer"},
+                "each": {"type": "boolean"},
             },
             "required": ["session", "commands"],
         },
@@ -412,6 +413,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             note=args.get("note", ""),
             stage=args.get("stage"),
             burst=int(args.get("burst", 1)),
+            each=bool(args.get("each", False)),
         )
     if name == "live_probe":
         return probe_session(

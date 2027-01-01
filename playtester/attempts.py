@@ -38,6 +38,13 @@ def _assisted(directory: Path, rows, trace: dict, start: int, from_start: bool) 
     return not from_start
 
 
+def _nested(row: dict, challenge: str, start: int, end: int) -> bool:
+    """Is one of the two a side challenge entered and left inside the other?"""
+    if row["challenge"].casefold() == " ".join(challenge.split()).casefold():
+        return False
+    return row["start"] < start < end < row["end"] or start < row["start"] < row["end"] < end
+
+
 @state.transaction
 def add(
     directory: Path,
@@ -69,9 +76,12 @@ def add(
         raise ValueError(f"Use 0 <= start < end <= {len(frames) - 1} for session {session}")
     state.live_frame(directory, session, end)
     name = state.session_name(directory, session)
-    clash = next((r for r in rows if r["session"] == name and start < r["end"] and r["start"] < end), None)
-    if clash:
-        raise ValueError(f"Overlaps {clash['id']} (frames {clash['start']}–{clash['end']})")
+    for r in rows:
+        if r["session"] == name and start < r["end"] and r["start"] < end and not _nested(r, challenge, start, end):
+            raise ValueError(
+                f"Overlaps {r['id']} (frames {r['start']}–{r['end']}). Only a different challenge "
+                "played from start to finish inside this one, such as a bonus room, may overlap"
+            )
     moves = [r for r in frames[start + 1 : end + 1] if r.get("source") == "live"]
     ticks = moves[-1]["ticks"] - frames[moves[0]["id"] - 1]["ticks"]
     if len(moves) < MIN_STEPS or ticks < MIN_TICKS:
