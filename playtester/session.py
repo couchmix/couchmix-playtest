@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 
-from . import audio, roster
+from . import audio, roster, virtual_clock
 from .batching import replay_groups, stream
 from .controls import PAD_PROTOCOL
 from .game import FPS, HEIGHT, WIDTH, Game, Step, parse_resolution
@@ -153,6 +153,7 @@ def run(
     client=None,
     replay=None,
     no_audio=False,
+    no_virtual_clock=False,
 ):
     if not 1 <= steps <= 1000 or not 0 <= jitter <= 0.5:
         raise ValueError("Use 1–1000 decisions and jitter between 0 and 0.5")
@@ -166,6 +167,8 @@ def run(
     tokens = roster.parse(None, game)
     resolution = (WIDTH, HEIGHT)
     launch_options = {"no_audio": True} if no_audio else {}
+    if no_virtual_clock:
+        launch_options["no_virtual_clock"] = True
     provenance = {}
     if mode == "replay":
         if replay["ticks_per_second"] != FPS:
@@ -280,6 +283,13 @@ def run(
             "render_seconds": round(seconds, 2),
             "decision_seconds": round(thinking, 2),
         }
+        ms = (
+            getattr(move, "virtual_ms", None)
+            if streamed
+            else getattr(renderer, "last_virtual_ms", None)
+        )
+        if ms is not None:
+            row["virtual_ms"] = ms
         if game.device == "gamepad":
             row["controller"] = readbacks
         if sample:
@@ -293,6 +303,10 @@ def run(
     try:
         with contextlib.ExitStack() as resources, launch(game, directory, **launch_options) as renderer:
             renderer_ref = renderer
+            if getattr(renderer, "clock_stats", None):
+                trace["runtime"]["virtual_clock"] = renderer.clock_stats
+                if mode == "replay" and (note := virtual_clock.replay_note(replay, trace)):
+                    trace["clock_note"] = note
             web_rt = getattr(renderer, "web_runtime", None)
             if web_rt:
                 trace["runtime"]["web_runtime"] = web_rt.name

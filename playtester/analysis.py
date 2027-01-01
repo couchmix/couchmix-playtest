@@ -304,6 +304,8 @@ def condition(trace):
         "loading": game.get("loading"),
         "ticks_per_second": trace["ticks_per_second"],
     }
+    if (trace.get("runtime", {}).get("virtual_clock") or {}).get("enabled"):
+        policy["virtual_clock"] = True
     if game.get("device") == "gamepad":
         policy["roster"] = roster.signature(trace)
     if mode in ("route", "idle", "guided"):

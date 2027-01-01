@@ -181,7 +181,16 @@ def capture(directory: Path, name: str, session: str, note: str) -> dict:
     return {"ok": True, "snapshot": info, "screen": str(path / "screen.jpg")}
 
 
-def branch(directory: Path, name: str, *, count: int = 1, players=None, resolution=None, no_audio=False) -> dict:
+def branch(
+    directory: Path,
+    name: str,
+    *,
+    count: int = 1,
+    players=None,
+    resolution=None,
+    no_audio=False,
+    no_virtual_clock=False,
+) -> dict:
     """Start independent sessions in parallel. A failed launch stops its siblings."""
     if type(count) is not int or count < 1:
         raise ValueError("Choose a positive integer for the number of branches")
@@ -205,6 +214,7 @@ def branch(directory: Path, name: str, *, count: int = 1, players=None, resoluti
                         players=players,
                         resolution=resolution,
                         no_audio=no_audio,
+                        no_virtual_clock=no_virtual_clock,
                     )
                 started = [job.result() for job in jobs.values()]
         except BaseException as exc:

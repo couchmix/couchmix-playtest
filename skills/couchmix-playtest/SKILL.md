@@ -15,7 +15,7 @@ Use exactly two scopes. **Full** is the default for an unqualified request. **Ta
 
 | Request | Flags on `./playtest campaign init <game>` |
 | --- | --- |
-| “Playtest Nonsense”, the whole game, every world, 100% | No selector, or `--scope full` |
+| “Playtest this game”, the whole game, every world, 100% | No selector, or `--scope full` |
 | First world or first chapter | `--target "First world"` or `--target "First chapter"` |
 | Chapters 2–4 | `--target "Chapters 2–4"` |
 | One level or the first three levels | `--count 1` or `--count 3` |
@@ -25,9 +25,9 @@ Use exactly two scopes. **Full** is the default for an unqualified request. **Ta
 | Five races | `--count 5 --unit race` |
 | Every boss and crafting | `--target "Every boss" --target "Crafting"` |
 | Every dialogue branch in mission X | `--target "Every dialogue branch in mission X"` |
-| Check buying an item or fighting one boss as Barb | `--focus "Buy and equip an item"` or `--focus "Fight the ice boss as Barb"` |
+| Check buying an item or fighting one boss as Scout | `--focus "Buy and equip an item"` or `--focus "Fight the ice boss as Scout"` |
 
-Any selector implies `--scope targeted`. For a specific check use `--focus`. For a whole area, range, category or mechanic, preserve the user's wording in `--target` and discover the full list yourself. Repeat it for separate requests. Follow the user's order if given. Otherwise a count means distinct units in game order. Use the game's labels for numbered requests. Record how you resolved ambiguity. Never substitute an easier target. Use `--goal` only for extra context such as "as Barb" or "in reverse order".
+Any selector implies `--scope targeted`. For a specific check use `--focus`. For a whole area, range, category or mechanic, preserve the user's wording in `--target` and discover the full list yourself. Repeat it for separate requests. Follow the user's order if given. Otherwise a count means distinct units in game order. Use the game's labels for numbered requests. Record how you resolved ambiguity. Never substitute an easier target. Use `--goal` only for extra context such as "as Scout" or "in reverse order".
 
 When asked to continue, use `./playtest campaign next <camp>` first. To extend an existing run to the entire game, use `campaign expand <camp>` once. Keep its saves, observations, review history and attempts. Map previously reached content too, using its existing evidence. For a new request with a different scope start a separate campaign unless the user wants a continuation.
 
@@ -104,8 +104,8 @@ Use an exact screen for goal results whenever possible. A film sample can show s
 **Record every real try** at a level, race, boss or puzzle within scope, won or lost, as you go. Keep notes about unrelated access attempts separately.
 
 ```bash
-./playtest campaign attempt <camp> add "1-1 Grand Theft Hammock" --outcome loss --session cold-start \
-  --from 18 --to 64 --approach "run and jump, no weapon" --variant character=Barb --cause "crane hook"
+./playtest campaign attempt <camp> add "1-1 Forest Crossing" --outcome loss --session cold-start \
+  --from 18 --to 64 --approach "run and jump, no weapon" --variant character=Scout --cause "falling log"
 ```
 
 Cite the frame that shows the result and explain what happened, e.g. `campaign goal <camp> close G02 reached --at cold-start:142 --reason "The raft docked and the gate opened"`. For levels, missions and main route entries, cite the end of one unassisted win or score. If the result is on a menu, repeat `--at` to include the gameplay outcome from the same attempt. Give separate wins distinct names and goals. Include `--challenge "actual name"` for counted rooms or other units without an attempt. Enter a requested room and exercise its interactions. Demonstrate each specific check. Include a distinct relevant frame for each goal of the same kind.

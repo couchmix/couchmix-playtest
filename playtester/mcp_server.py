@@ -112,6 +112,7 @@ TOOLS = [
                 "players": PLAYERS,
                 "resolution": RESOLUTION,
                 "no_audio": {"type": "boolean"},
+                "no_virtual_clock": {"type": "boolean"},
                 "campaign": {"type": "string"},
                 "name": {"type": "string"},
                 "count": {"type": "integer", "minimum": 1, "default": 1},
@@ -133,6 +134,7 @@ TOOLS = [
                     for key in ("campaign", "finding", "session", "snapshot", "target", "build_dir")
                 },
                 "no_audio": {"type": "boolean"},
+                "no_virtual_clock": {"type": "boolean"},
                 "from": {
                     "type": "integer",
                     "minimum": 0,
@@ -277,6 +279,7 @@ TOOLS = [
                 "players": PLAYERS,
                 "resolution": RESOLUTION,
                 "no_audio": {"type": "boolean"},
+                "no_virtual_clock": {"type": "boolean"},
                 "target": {"type": "string"},
                 "directory": {"type": "string"},
                 "slug": {"type": "string"},
@@ -493,6 +496,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             players=args.get("players"),
             resolution=args.get("resolution"),
             no_audio=bool(args.get("no_audio", False)),
+            no_virtual_clock=bool(args.get("no_virtual_clock", False)),
         )
     if name == "campaign_reproduce":
         return reproduce.reproduce(
@@ -501,6 +505,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             target=args.get("target"), build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
             box=args.get("box"),
             no_audio=bool(args.get("no_audio", False)),
+            no_virtual_clock=bool(args.get("no_virtual_clock", False)),
         )
     if name == "campaign_note":
         close = args.get("close_lead")
@@ -575,6 +580,7 @@ def dispatch_tool(name: str, args: dict) -> dict:
             players=args.get("players"),
             resolution=args.get("resolution"),
             no_audio=bool(args.get("no_audio", False)),
+            no_virtual_clock=bool(args.get("no_virtual_clock", False)),
             replay_from=Path(args["replay_from"]) if args.get("replay_from") else None,
             until=args.get("until"),
             save_from=Path(args["save_from"]) if args.get("save_from") else None,

@@ -93,6 +93,10 @@ def test_batch_resume_and_partial_run(tmp_path, monkeypatch, game, prior_state):
     assert len(started) == 2
     with pytest.raises(ValueError, match="changed"):
         cli.main([*args, "--resume", "--seed", "6"])
+    with monkeypatch.context() as env:
+        env.setenv("PLAYTEST_VIRTUAL_CLOCK", "0")
+        with pytest.raises(ValueError, match="changed"):
+            cli.main([*args, "--resume"])
     bad = folder / "trial-02/fake"
     trial = load_trace(bad)
     trial["state"] = prior_state

@@ -42,7 +42,7 @@ Full is the default. Any selector implies Targeted. If you specify `--scope targ
   [--explored "..."] [--lead "..."] [--close-lead L01 tested --lead-note "..."] [--note "..."]
 
 ./playtest campaign goal <camp> list
-./playtest campaign route <camp> add main "Beat Smokestack"  # add --within for a request
+./playtest campaign route <camp> add main "Beat the tower boss"  # add --within for a request
 ./playtest campaign goal <camp> close G02 reached --at session:frame [--at session:frame] --reason "..." [--challenge "..."]
 ./playtest campaign goal <camp> close G05 not-applicable --reason "..." [--at session:frame]
 ./playtest campaign goal <camp> close G03 blocked --challenge "1-4" --reason "..."  # repeated losses, still due
@@ -50,7 +50,7 @@ Full is the default. Any selector implies Targeted. If you specify `--scope targ
 ./playtest campaign goal <camp> reopen G02
 
 ./playtest campaign attempt <camp> add "<challenge>" --outcome win|loss|score|abandoned \
-  --session <name> --from <frame> --to <frame> --approach "..." [--variant character=Barb] \
+  --session <name> --from <frame> --to <frame> --approach "..." [--variant character=Scout] \
   [--cause "..."] [--hits N] [--score N] [--from-start]
 ./playtest campaign attempt <camp> list             # win rates and what is or isn't assessed
 ./playtest campaign attempt <camp> remove A03 --reason "..."
@@ -145,6 +145,10 @@ New sessions default to 960×540. For materials, shadows, seams and small split-
 
 Measure `left,top,right,bottom` on the exact saved screen. At 1080p, frozen screenshots and burst frames are 1920×1080. Watches and reproduction boxes use those coordinates. Film and intermediate film samples stay 960×540. Use the actual source image dimensions for `live crop`.
 
+## Replay timing
+
+Engine monotonic clocks pause between turns. Compare each action’s `virtual_ms` with its nominal duration in milliseconds (`1000 × ticks added / 60`). Check `runtime.virtual_clock` for stop timeouts. Wall timers, display cadence and random events can still cause replay drift. For a comparison, use `--no-virtual-clock` on any launch command or `no_virtual_clock` on the corresponding MCP tool. Stop a running session before switching modes.
+
 ## Audio clips
 
 Each session tries to capture game audio privately. To disable capture, add `--no-audio` to `live start`, `campaign resume`, `campaign branch`, `campaign reproduce`, `run`, `replay` or `sweep`. Stop a recording session before switching modes. MCP `live_start`, `campaign_branch` and `campaign_reproduce` accept `"no_audio":true`.
@@ -178,7 +182,7 @@ Use the `couchmix-playtest` stdio server (`/home/criccomini/Code/couchmix-playte
 Example `campaign_init` arguments for two broad requests
 
 ```json
-{"target":"nonsense","directory":"/path/to/camp","targets":["Every boss","Crafting"]}
+{"target":"/path/to/game","directory":"/path/to/camp","targets":["Every boss","Crafting"]}
 ```
 
 With `campaign_command`, pass the words after `campaign`. Put the absolute campaign path before the action, as in `{"args":["impression","/path/to/camp","list"]}` and `{"args":["stress","/path/to/camp","list"]}`. The same order applies to `{"args":["route","/path/to/camp","add","main","Forest boss","--within","G02"]}`. For resume, use `{"args":["resume","/path/to/camp"]}`.

@@ -11,7 +11,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from playtester import audio, campaign_cli, scope
+from playtester import audio, campaign_cli, scope, virtual_clock
 from playtester.anchors import rule_id, snapshot_rules, teach
 from playtester.audit import evaluate
 from playtester.campaign import (
@@ -99,7 +99,7 @@ def parser():
     location(p)
 
     p = subs.add_parser("run", help="Play any Couchmix game directory, archive, or slug")
-    campaign_cli.audio_option(p)
+    campaign_cli.runtime_options(p)
     p.add_argument(
         "games",
         nargs="+",
@@ -135,14 +135,14 @@ def parser():
     vision_args(p)
 
     p = subs.add_parser("replay", help="Replay recorded Couchmix controller inputs on a fresh run")
-    campaign_cli.audio_option(p)
+    campaign_cli.runtime_options(p)
     p.add_argument("trial", type=Path)
     p.add_argument("target", nargs="?", help="Optional game directory, archive, or slug override")
     p.add_argument("--out", type=Path)
     location(p)
 
     p = subs.add_parser("sweep", help="Replay while varying a single command or hold duration")
-    campaign_cli.audio_option(p)
+    campaign_cli.runtime_options(p)
     p.add_argument("trial", type=Path)
     p.add_argument("target", nargs="?", help="Optional game directory, archive, or slug override")
     position = p.add_mutually_exclusive_group(required=True)
@@ -211,7 +211,7 @@ def parser():
     live_subs = live_p.add_subparsers(dest="live_cmd", required=True)
 
     ls = live_subs.add_parser("start", help="Launch a live frozen-between-turns Couchmix game")
-    campaign_cli.audio_option(ls)
+    campaign_cli.runtime_options(ls)
     ls.add_argument("target", help="Couchmix game directory, .tar.gz archive, or slug")
     ls.add_argument("--out", type=Path, help="Explicit session output directory")
     ls.add_argument("--campaign", type=Path, help="Campaign folder to create the session inside")
@@ -474,6 +474,9 @@ def remaining_trial(folder):
 
 
 def run_batch(args):
+    # Pin the effective clock mode so an environment change cannot silently
+    # mix two timing policies in the same resumed batch.
+    args.no_virtual_clock = not virtual_clock.enabled(args.no_virtual_clock)
     if args.games == ["all"]:
         discovered = discover_games(args.games_root)
         if not discovered:
@@ -555,6 +558,7 @@ def play_batch(args, directory, games):
                     seed=seed,
                     client=player,
                     no_audio=args.no_audio,
+                    no_virtual_clock=args.no_virtual_clock,
                 )
             if review_after and not (folder / "review.json").is_file():
                 print(f"{game.slug} · reviewing sampled screens", flush=True)
@@ -597,14 +601,30 @@ def main(argv=None):
         trace = load_trace(args.trial)
         game = load_for_trace(trace, args)
         folder = (args.out or destination()).resolve()
-        run(game, folder, "replay", replay=trace, no_audio=args.no_audio)
+        run(
+            game,
+            folder,
+            "replay",
+            replay=trace,
+            no_audio=args.no_audio,
+            no_virtual_clock=args.no_virtual_clock,
+        )
         render(folder)
         print(folder / "report.html")
     elif args.command == "sweep":
         trace = load_trace(args.trial)
         game = load_for_trace(trace, args)
         folder = (args.out or destination()).resolve()
-        sweep(game, args.trial, folder, args.move, args.holds, commands=args.commands, no_audio=args.no_audio)
+        sweep(
+            game,
+            args.trial,
+            folder,
+            args.move,
+            args.holds,
+            commands=args.commands,
+            no_audio=args.no_audio,
+            no_virtual_clock=args.no_virtual_clock,
+        )
         print(folder / "index.html")
     elif args.command == "review":
         for folder in args.trials:
@@ -709,6 +729,7 @@ def run_live_cmd(args):
             players=args.players,
             resolution=args.resolution,
             no_audio=args.no_audio,
+            no_virtual_clock=args.no_virtual_clock,
             idle_timeout=args.idle_timeout,
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))

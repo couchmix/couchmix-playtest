@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import live, roster, snapshots, state
+from . import live, roster, snapshots, state, virtual_clock
 from .batching import sample_label
 from .film import FILM_FPS, changed_fraction
 from .game import FPS, Step, archive_path, parse_resolution
@@ -334,6 +334,7 @@ def reproduce(
     build_dir: Path | None = None,
     box: list[int] | None = None,
     no_audio: bool = False,
+    no_virtual_clock: bool = False,
 ) -> dict:
     """Replay only this session. The requested range is the observation window, not a seek."""
     directory = directory.resolve()
@@ -361,6 +362,7 @@ def reproduce(
             until=0,
             save_from=seed,
             **({"no_audio": True} if no_audio else {}),
+            **({"no_virtual_clock": True} if no_virtual_clock else {}),
         )
         started = True
         interruption = _play(run, trace, end)
@@ -404,6 +406,8 @@ def reproduce(
     }
     if (output / "comparison.png").is_file():
         result["sheet"] = str(output / "comparison.png")
+    if note := virtual_clock.replay_note(trace, replay):
+        result["clock_note"] = note
     write_json(output / "result.json", result)
     _index(directory, result)
     return result

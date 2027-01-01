@@ -1,4 +1,4 @@
-"""Exercise audio options at the CLI and MCP boundaries without starting a game."""
+"""Exercise launch and audio options at the CLI and MCP boundaries without starting a game."""
 
 import json
 import wave
@@ -16,24 +16,36 @@ from playtester.game import FPS
 from playtester.session import write_json
 
 
-@pytest.mark.parametrize("no_audio", [False, True])
-def test_batch_replay_and_each_sweep_variant(tmp_path, game, monkeypatch, no_audio):
+@pytest.mark.parametrize(("no_audio", "no_clock"), [(False, False), (True, False), (False, True)])
+def test_batch_replay_and_each_sweep_variant(tmp_path, game, monkeypatch, no_audio, no_clock):
     launches = []
 
-    def launch(game, directory, *, no_audio=False):
-        launches.append(no_audio)
-        return nullcontext(SimpleNamespace(step=lambda *a, **kw: Image.new("RGB", (960, 540))))
+    def launch(game, directory, *, no_audio=False, no_virtual_clock=False):
+        launches.append((no_audio, no_virtual_clock))
+        return nullcontext(SimpleNamespace(
+            step=lambda *a, **kw: Image.new("RGB", (960, 540)),
+            clock_stats={"enabled": not no_virtual_clock},
+        ))
 
     monkeypatch.setattr(session, "launch", launch)
     monkeypatch.setattr(cli, "load_game", lambda *a, **kw: game)
     flags = ["--no-audio"] if no_audio else []
+    if no_clock:
+        flags.append("--no-virtual-clock")
     batch = tmp_path / "batch"
     trial = str(batch / game.slug)
     assert cli.main(["run", game.slug, "--mode", "idle", "--out", str(batch), *flags]) == 0
+    # Replay a trace from before virtual clocks and check the visible diagnostic.
+    old = batch / game.slug / "trace.json"
+    recording = json.loads(old.read_text())
+    recording["runtime"].pop("virtual_clock")
+    write_json(old, recording)
     assert cli.main(["replay", trial, "--out", str(tmp_path / "replay"), *flags]) == 0
+    report = (tmp_path / "replay" / "report.html").read_text()
+    assert ("Only the replay" in report) == (not no_clock)
     sweep = ["sweep", trial, "--next", "--commands", "left:3", "right:3"]
     assert cli.main([*sweep, "--out", str(tmp_path / "sweep"), *flags]) == 0
-    assert launches == [no_audio] * 4
+    assert launches == [(no_audio, no_clock)] * 4
 
 
 @pytest.fixture
@@ -48,19 +60,24 @@ def campaign(tmp_path, game, trial_factory):
     return folder
 
 
-@pytest.mark.parametrize("no_audio", [False, True])
-def test_live_and_campaign_launch_config(campaign, game, tmp_path, monkeypatch, read, no_audio):
+@pytest.mark.parametrize(("no_audio", "no_clock"), [(False, False), (True, False), (False, True)])
+def test_live_and_campaign_launch_config(
+    campaign, game, tmp_path, monkeypatch, read, no_audio, no_clock
+):
     class DaemonLaunch(Exception):
         pass
 
     # Stop after writing the real daemon config but before executing any subprocess.
     def launch(argv, **kwargs):
         assert read(argv[-1])["no_audio"] is no_audio
+        assert read(argv[-1])["no_virtual_clock"] is no_clock
         raise DaemonLaunch
 
     monkeypatch.setattr(live, "subprocess", Mock(Popen=launch))
     flags = ["--no-audio"] if no_audio else []
-    options = {"no_audio": True} if no_audio else {}
+    if no_clock:
+        flags.append("--no-virtual-clock")
+    options = {"no_audio": no_audio, "no_virtual_clock": no_clock}
     camp, target, out = str(campaign), str(game.repo), str(tmp_path / "live")
     resume = ["resume", camp, "--fresh", *flags]
     replay = ["reproduce", camp, "--session", "start", "--from", "0", "--to", "1"]
@@ -89,12 +106,14 @@ def test_live_and_campaign_launch_config(campaign, game, tmp_path, monkeypatch, 
 def test_resume_cannot_disable_recording_on_an_existing_session(campaign, game, monkeypatch, read):
     folder = campaign / "sessions/start"
     trace = read(folder / "trace.json")
-    trace.update(state="running", runtime={"audio": {"recording": True}})
+    trace.update(state="running", runtime={"audio": {"recording": True}, "virtual_clock": {"enabled": True}})
     write_json(folder / "trace.json", trace)
     write_json(folder / "live.json", {"game": game.slug, "running": True, "session": str(folder)})
     monkeypatch.setattr(live, "status_session", lambda path: read(path / "live.json"))
     with pytest.raises(ValueError, match="recording.*live stop"):
         cli.main(["campaign", "resume", str(campaign), "--no-audio"])
+    with pytest.raises(ValueError, match="virtual clock.*live stop"):
+        cli.main(["campaign", "resume", str(campaign), "--no-virtual-clock"])
 
 
 def test_mcp_advertises_optional_opt_out_and_clip_range():
@@ -102,6 +121,7 @@ def test_mcp_advertises_optional_opt_out_and_clip_range():
     for name in ("live_start", "campaign_branch", "campaign_reproduce"):
         assert schemas[name]["properties"]["no_audio"]["type"] == "boolean"
         assert "no_audio" not in schemas[name]["required"]
+        assert schemas[name]["properties"]["no_virtual_clock"]["type"] == "boolean"
     assert set(schemas["live_audio"]["required"]) == {"session", "from", "to"}
     assert schemas["live_audio"]["properties"]["out_path"]["type"] == "string"
 

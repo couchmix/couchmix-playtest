@@ -181,3 +181,47 @@ def test_boot_still_settles_and_returns_a_single_image_without_filming(rig):
     runner.film.end.assert_not_called()
     assert runner._wait_evdev_drain.call_count == 2
     assert runner.frozen and runner.ticks == 4
+
+
+def test_readback_does_not_extend_every_later_input(rig):
+    runner, clock = rig
+    delivered = []
+
+    def verify(keys, frames):
+        delivered.append(clock.now)
+        clock.sleep(0.008)
+        return {"keys": keys, "frames": frames}
+
+    runner.proxy.verify.side_effect = verify
+    _, steps = batch(runner, *(["right:4:2", "left:4:2"] * 25))
+    assert delivered == pytest.approx([i / FPS for n in range(50) for i in (6 * n + 4, 6 * n + 6)])
+    assert clock.now == pytest.approx(5 + 0.008 + 0.03)
+    assert [s.virtual_ms for s in steps] == pytest.approx([108] + [100] * 49)
+    assert runner.last_virtual_ms == pytest.approx(100)
+
+
+def test_late_readback_preserves_short_taps_and_recovers_on_the_next_long_hold(rig):
+    runner, clock = rig
+    sent = []
+    runner.proxy.send.side_effect = lambda keys: sent.append(clock.now) or keys
+
+    def verify(keys, frames):
+        if len(sent) == 1:
+            clock.sleep(0.05)
+        return {"keys": keys, "frames": frames}
+
+    runner.proxy.verify.side_effect = verify
+    _, steps = batch(runner, "right:3:1", "x:1:1", "left:6")
+    assert sent == pytest.approx([i / FPS for i in (0, 6, 7, 8, 9)])
+    assert all(r["late_ms"] == 50 for r in steps[1].readbacks)
+    assert "late_ms" not in steps[-1].readbacks[0]
+    assert sum(s.virtual_ms for s in steps) == pytest.approx(200, abs=0.002)
+
+
+def test_batch_does_not_charge_a_slow_screenshot_to_the_next_action(rig):
+    runner, clock = rig
+    runner._capture.side_effect = lambda: clock.sleep(0.5)
+    for _ in range(2):
+        _, steps = batch(runner, "left:6")
+        assert steps[0].virtual_ms == pytest.approx(100)
+        assert steps[0].seconds == pytest.approx(0.63)

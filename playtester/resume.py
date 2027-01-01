@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from itertools import count
 from pathlib import Path
 
-from . import live, roster, runtime, state
+from . import live, roster, runtime, state, virtual_clock
 from .game import parse_resolution
 
 
@@ -218,7 +218,14 @@ def reserve(root: Path) -> Path:
 
 
 def start(
-    game: dict, destination: Path, save_from: Path | None, *, players=None, resolution=None, no_audio=False
+    game: dict,
+    destination: Path,
+    save_from: Path | None,
+    *,
+    players=None,
+    resolution=None,
+    no_audio=False,
+    no_virtual_clock=False,
 ) -> dict:
     """Use the same build and isolated save handling for resumes and named branches."""
     return live.start_session(
@@ -230,6 +237,7 @@ def start(
         **({"players": players} if players is not None else {}),
         **({"resolution": resolution} if resolution is not None else {}),
         **({"no_audio": True} if no_audio else {}),
+        **({"no_virtual_clock": True} if no_virtual_clock else {}),
     )
 
 
@@ -253,6 +261,7 @@ def resume(
     players=None,
     resolution=None,
     no_audio=False,
+    no_virtual_clock=False,
 ) -> dict:
     """Reattach without sending input, or reserve and launch one new session."""
     with session_lock(directory) as folder:
@@ -279,7 +288,12 @@ def resume(
 
         if choice["action"] == "attach":
             result = running[name]
-            if no_audio and ((state.read_trace(folder, name).get("runtime") or {}).get("audio") or {}).get("recording"):
+            active = state.read_trace(folder, name).get("runtime") or {}
+            if not virtual_clock.enabled(no_virtual_clock) and (active.get("virtual_clock") or {}).get("enabled"):
+                raise ValueError(
+                    f"This session uses a virtual clock. Stop {name} with live stop before resuming with --no-virtual-clock"
+                )
+            if no_audio and (active.get("audio") or {}).get("recording"):
                 raise ValueError(
                     f"This session is recording audio. Stop {name} with live stop before resuming with --no-audio"
                 )
@@ -303,6 +317,7 @@ def resume(
                 players=players,
                 resolution=resolution,
                 no_audio=no_audio,
+                no_virtual_clock=no_virtual_clock,
             )
         if campaign.get("phase") == "stopped-early":
             _clear_stop(folder, campaign.get("stopped"))

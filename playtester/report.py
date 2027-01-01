@@ -476,6 +476,10 @@ def render(path: Path, rules=PROFILES):
         header += f'<p class="notice">Incomplete trial. {escape(trace.get("error", "Recording stopped before completion."))}</p>'
     if trace.get("baseline_source") and trace["baseline_source"] != trace["source"]:
         header += '<p class="notice">This replay uses a different build fingerprint from its original recording.</p>'
+    if trace.get("clock_note"):
+        header += f'<p class="notice">{escape(trace["clock_note"])}</p>'
+    if (trace.get("runtime", {}).get("virtual_clock") or {}).get("stop_timeouts"):
+        header += '<p class="notice">At least one pause timed out. Engine time may include those pauses.</p>'
     if trace["mode"] == "idle":
         header += '<p class="notice">All controls returned to neutral after setup. The waits preserve the scripted route’s timing. Inspect unexpected progress for automatic actions or false alarms.</p>'
     if trace["mode"] in ("route", "replay", "guided"):

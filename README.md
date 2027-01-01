@@ -170,6 +170,8 @@ Use `a b x y`, `lb rb`, `back start`, `ls rs` for stick clicks, `up down left ri
 
 Requires Linux with Python 3.11+, a C compiler (`cc`), `labwc`, `grim`, `wlr-randr`, `wlrctl`, `bwrap`, `zstd`, `python3-seccomp`, and a local Couchmix checkout (`COUCHMIX_ROOT`, default `../couchmix`).
 
+The Linux preload uses glibc and `libatomic.so.1` to pause engine monotonic clocks between turns. The controller follows one absolute schedule per batch. If a delay would swallow a tap, the controller holds it for a tick and records the extension as `late_ms` in the readback. The trace records measured `virtual_ms` per command alongside nominal ticks, plus total frozen time and stop timeouts under `runtime.virtual_clock`. When a stop times out, the engine clock keeps that pause to avoid jumping backward. Real-time clocks and display refresh can still affect replay. To compare with unadjusted kernel time, launch with `--no-virtual-clock` or set `PLAYTEST_VIRTUAL_CLOCK=0`.
+
 For film and moment clips, put `ffmpeg` and `ffprobe` on the path. For optional audio capture, install `pulseaudio` and `pulseaudio-utils` (provides `parec`). Play continues silently if capture is unavailable or you pass `--no-audio`.
 
 ```sh

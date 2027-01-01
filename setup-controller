@@ -13,8 +13,8 @@ arch=$(cc -print-multiarch)
 mkdir -p "$dest"
 
 # Compile the zero-dependency evdev preload shim for jailed Couchmix games.
-cc -O2 -shared -fPIC -Wall -Wextra "$base/playtester/pad_shim.c" -o "$dest/libpad_shim.so" -ldl
-sha256sum "$base/playtester/pad_shim.c" | cut -d' ' -f1 >"$dest/libpad_shim.sha256"
+cc -O2 -shared -fPIC -Wall -Wextra -Wl,-z,now "$base/playtester/pad_shim.c" -o "$dest/libpad_shim.so" -ldl
+cat "$base/playtester/pad_shim.c" "$base/playtester/clock_shim.h" | sha256sum | cut -d' ' -f1 >"$dest/libpad_shim.sha256"
 
 # Couchmix's pinned web runtime's pads helper links against libSDL2-2.0.so.0.
 # On dev containers where libsdl2-2.0-0 isn't installed system-wide, unpack it locally.

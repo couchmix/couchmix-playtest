@@ -23,6 +23,7 @@ CONSOLE = (
 )
 PAD_HOST = Path(__file__).with_name("pad_host.py")
 SHIM_SRC = Path(__file__).with_name("pad_shim.c")
+CLOCK_SRC = SHIM_SRC.with_name("clock_shim.h")
 SHIM_BIN = RUNTIME / "libpad_shim.so"
 SHIM_HASH = RUNTIME / "libpad_shim.sha256"
 
@@ -34,7 +35,7 @@ def awaiting_read(pads: dict) -> bool:
 
 def ensure_pad_shim() -> Path:
     """Compile the zero-dependency evdev preload shim on demand."""
-    digest = hashlib.sha256(SHIM_SRC.read_bytes()).hexdigest()
+    digest = hashlib.sha256(SHIM_SRC.read_bytes() + CLOCK_SRC.read_bytes()).hexdigest()
     if SHIM_BIN.is_file() and SHIM_HASH.is_file() and SHIM_HASH.read_text().strip() == digest:
         return SHIM_BIN
     cc = shutil.which(os.getenv("CC", "cc"))
@@ -51,6 +52,7 @@ def ensure_pad_shim() -> Path:
                 "-fPIC",
                 "-Wall",
                 "-Wextra",
+                "-Wl,-z,now",  # Bind clock-path symbols before signal handlers can run.
                 str(SHIM_SRC),
                 "-o",
                 str(tmp),
@@ -80,6 +82,7 @@ def fingerprint(kind: str = "native", web_runtime: Path | None = None) -> dict[s
         CONSOLE / "runner/wayland.py",
         CONSOLE / "runner/couchmix-wlproxy",
         SHIM_SRC,
+        CLOCK_SRC,
         PAD_HOST,
     ]
     if not all(p.is_file() for p in files):

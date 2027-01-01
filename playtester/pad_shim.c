@@ -1,9 +1,9 @@
-/* Minimal process-local evdev preload for Couchmix's virtual pads.
+/* Process-local evdev and optional virtual-time preload for Couchmix.
  *
- * Intercepts only configured /dev/input/eventN inside the game's Couchmix jail so any
+ * Pad emulation intercepts only configured /dev/input/eventN inside the game's Couchmix jail so any
  * Linux engine (native or couchmix-web) receives real evdev packets emitted
  * by couchmix-input without requiring root or host /dev/uinput, and without
- * touching /sys, /dev/dri, Vulkan, or any other file descriptor.
+ * touching /sys, /dev/dri, or Vulkan. clock_shim.h handles play time.
  */
 
 #define _GNU_SOURCE
@@ -27,6 +27,9 @@
 
 #define MAX_TRACKED_FD 8192
 #define MAX_PADS 4
+
+static void mark_fd(int fd, unsigned char pad);
+#include "clock_shim.h"
 
 /* 0 means ordinary fd. A pad number is the zero-based evdev slot plus 1. */
 static atomic_uchar tracked[MAX_TRACKED_FD];
@@ -118,8 +121,16 @@ static unsigned char path_pad(const char *path) {
 }
 
 static void mark_fd(int fd, unsigned char pad) {
-    if (fd >= 0 && fd < MAX_TRACKED_FD)
+    if (fd >= 0 && fd < MAX_TRACKED_FD) {
         atomic_store_explicit(&tracked[fd], pad, memory_order_relaxed);
+        if (fd_timer(fd)) set_timer(fd, NULL);
+    }
+}
+
+static void copy_fd(int dst, int src) {
+    if (dst < 0 || dst == src || dst >= MAX_TRACKED_FD) return;
+    atomic_store_explicit(&tracked[dst], fd_pad(src), memory_order_relaxed);
+    set_timer(dst, fd_timer(src));
 }
 
 static int connect_pad(unsigned char pad, int flags) {
@@ -244,7 +255,7 @@ int dup(int oldfd) {
     static int (*real_dup)(int) = NULL;
     if (!real_dup) real_dup = dlsym(RTLD_NEXT, "dup");
     int n = real_dup(oldfd);
-    if (n >= 0) mark_fd(n, fd_pad(oldfd));
+    copy_fd(n, oldfd);
     return n;
 }
 
@@ -252,7 +263,7 @@ int dup2(int oldfd, int newfd) {
     static int (*real_dup2)(int, int) = NULL;
     if (!real_dup2) real_dup2 = dlsym(RTLD_NEXT, "dup2");
     int n = real_dup2(oldfd, newfd);
-    if (n >= 0) mark_fd(n, fd_pad(oldfd));
+    copy_fd(n, oldfd);
     return n;
 }
 
@@ -260,7 +271,7 @@ int dup3(int oldfd, int newfd, int flags) {
     static int (*real_dup3)(int, int, int) = NULL;
     if (!real_dup3) real_dup3 = dlsym(RTLD_NEXT, "dup3");
     int n = real_dup3(oldfd, newfd, flags);
-    if (n >= 0) mark_fd(n, fd_pad(oldfd));
+    copy_fd(n, oldfd);
     return n;
 }
 
@@ -272,7 +283,7 @@ static int pad_fcntl(int (*real)(int, int, ...), int fd, int cmd, va_list ap) {
         return real(fd, cmd);
     case F_DUPFD: case F_DUPFD_CLOEXEC:
         result = real(fd, cmd, va_arg(ap, int));
-        if (result >= 0) mark_fd(result, fd_pad(fd));
+        copy_fd(result, fd);
         return result;
     case F_SETFD: case F_SETFL: case F_SETOWN: case F_SETSIG:
     case F_SETLEASE: case F_SETPIPE_SZ: case F_ADD_SEALS: case F_NOTIFY:

@@ -55,6 +55,10 @@ def test_groups_do_not_pool_different_routes_replays_or_builds(trial_factory):
     assert condition(t) != condition({**t, "source": {"revision": "different"}})
     assert condition(t) != condition({**t, "model": "other"})
     assert condition(t) != condition({**t, "protocol": 2})
+    unpaused = {**t.get("runtime", {}), "virtual_clock": {"enabled": False}}
+    paused = {**unpaused, "virtual_clock": {"enabled": True}}
+    assert condition(t) == condition({**t, "runtime": unpaused})
+    assert condition(t) != condition({**t, "runtime": paused})
     other = {**t, "game": {**t["game"], "route": ["up:20"]}}
     assert condition(t) == condition(other)  # private route is hidden from first-look agents
     assert condition({**t, "mode": "route"}) != condition({**other, "mode": "route"})

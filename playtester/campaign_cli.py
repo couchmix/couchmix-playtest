@@ -52,8 +52,11 @@ def _pairs(items, *, kinds=False) -> dict[str, str]:
     return out
 
 
-def audio_option(parser):
+def runtime_options(parser):
     parser.add_argument("--no-audio", action="store_true", help="Disable capture and use dummy audio")
+    parser.add_argument(
+        "--no-virtual-clock", action="store_true", help="Leave engine clocks running during pauses"
+    )
 
 
 def add_parsers(subs):
@@ -61,7 +64,7 @@ def add_parsers(subs):
     p.add_argument("campaign", type=Path)
 
     p = subs.add_parser("resume", help="Reattach to the running game or start from a campaign save")
-    audio_option(p)
+    runtime_options(p)
     p.add_argument("campaign", type=Path)
     choice = p.add_mutually_exclusive_group()
     p.add_argument("--players", help="1–4 or a roster. Use --save-from or --fresh to change players")
@@ -80,7 +83,7 @@ def add_parsers(subs):
     p.add_argument("--note", help="What was saved and where to continue")
 
     p = subs.add_parser("branch", help="Start isolated live sessions from a named snapshot")
-    audio_option(p)
+    runtime_options(p)
     p.add_argument("campaign", type=Path)
     p.add_argument("name", help="Snapshot name")
     p.add_argument("--count", type=int, default=1, help="Number of parallel sessions")
@@ -92,7 +95,7 @@ def add_parsers(subs):
     )
 
     p = subs.add_parser("reproduce", help="Replay a finding or range from its original save")
-    audio_option(p)
+    runtime_options(p)
     p.add_argument("campaign", type=Path)
     p.add_argument("finding", nargs="?", help="Finding ID with cited session frames")
     p.add_argument("--session", help="Recorded session name for a range")
@@ -201,13 +204,13 @@ def add_parsers(subs):
     acts = p.add_subparsers(dest="action", required=True)
     acts.add_parser("list", help="Results per challenge and per variant")
     a = acts.add_parser("add")
-    a.add_argument("challenge", help="Its name on screen, such as '1-1 Grand Theft Hammock'")
+    a.add_argument("challenge", help="Its name on screen, such as '1-1 Forest Crossing'")
     a.add_argument("--outcome", required=True, choices=attempts.OUTCOMES)
     a.add_argument("--session", required=True)
     a.add_argument("--from", dest="start", type=int, required=True, help="Frame before the first move")
     a.add_argument("--to", dest="end", type=int, required=True, help="Frame that shows how it ended")
     a.add_argument("--approach", required=True, help="How it was played, in a few words")
-    a.add_argument("--variant", action="append", help="Such as character=Barb (repeatable)")
+    a.add_argument("--variant", action="append", help="Such as character=Scout (repeatable)")
     a.add_argument("--cause", default="", help="For a loss: what caused it")
     a.add_argument("--hits", type=int, help="Hits taken, if you counted them")
     a.add_argument("--score", type=float, help="Score, distance or place, if the game gives one")
@@ -308,18 +311,33 @@ def run(args) -> dict:
             players=args.players,
             resolution=args.resolution,
             no_audio=args.no_audio,
+            no_virtual_clock=args.no_virtual_clock,
         )
     if command == "snapshot":
         return snapshot(camp, args.name, args.session, args.note)
     if command == "branch":
         return snapshots.branch(
-            camp, args.name, count=args.count, players=args.players, resolution=args.resolution, no_audio=args.no_audio
+            camp,
+            args.name,
+            count=args.count,
+            players=args.players,
+            resolution=args.resolution,
+            no_audio=args.no_audio,
+            no_virtual_clock=args.no_virtual_clock,
         )
     if command == "reproduce":
         return reproduce.reproduce(
-            camp, args.finding, session=args.session, start=args.start, end=args.end,
-            snapshot=args.snapshot, target=args.target, build_dir=args.build_dir, box=args.box,
+            camp,
+            args.finding,
+            session=args.session,
+            start=args.start,
+            end=args.end,
+            snapshot=args.snapshot,
+            target=args.target,
+            build_dir=args.build_dir,
+            box=args.box,
             no_audio=args.no_audio,
+            no_virtual_clock=args.no_virtual_clock,
         )
     if command == "checkpoint":
         return resume.checkpoint(camp, args.session, args.note)

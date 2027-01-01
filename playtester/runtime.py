@@ -27,7 +27,7 @@ from pathlib import Path
 
 from PIL import Image, ImageStat
 
-from . import audio, roster
+from . import audio, roster, virtual_clock
 from .film import Filmer
 from .game import FPS, HEIGHT, WIDTH, Game, Step, parse_resolution
 from .proxy import CONSOLE, RUNTIME, Proxy, awaiting_read
@@ -71,7 +71,7 @@ def _extra_lib_dir() -> Path | None:
     return None
 
 
-def _descendants(root_pid: int, children_fn) -> list[int]:
+def _descendants(root_pid: int, children_fn, *, stop=False) -> list[int]:
     out = []
     stack = [root_pid]
     seen = set()
@@ -81,20 +81,46 @@ def _descendants(root_pid: int, children_fn) -> list[int]:
             continue
         seen.add(pid)
         out.append(pid)
-        for child in children_fn(pid):
-            if child not in seen:
-                stack.append(child)
+        if stop:
+            # Helpers can start their own process groups. Stop each parent
+            # before walking its children, including those born on workers.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGSTOP)
+        stack.extend(children_fn(pid))
+        # Linux reports children per task. The jail helper reads the leader.
+        root = f"/proc/{pid}/task"
+        with contextlib.suppress(OSError):
+            for tid in os.listdir(root):
+                if tid != str(pid):
+                    with contextlib.suppress(OSError), open(f"{root}/{tid}/children") as children:
+                        stack.extend(int(child) for child in children.read().split())
     return out
 
 
-def _signal_tree(root_pid: int, sig: int, children_fn) -> int:
+def _signal_tree(root_pid: int, sig: int, children_fn, *, pids=None) -> list[int]:
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(root_pid, sig)
-    pids = _descendants(root_pid, children_fn)
+    if sig == signal.SIGSTOP:
+        return _descendants(root_pid, children_fn, stop=True)
+    if pids is None:
+        pids = _descendants(root_pid, children_fn)
     for pid in pids:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.kill(pid, sig)
-    return len(pids)
+    return pids
+
+
+def _wait_tree_stopped(root_pid, children_fn, pids, deadline):
+    # SIGSTOP is asynchronous. A worker can fork after its children were
+    # listed. Recheck the tree once all known parents have actually stopped.
+    while (remaining := deadline - time.monotonic()) > 0:
+        if not virtual_clock.wait_stopped(pids, timeout=remaining):
+            return False
+        observed = _descendants(root_pid, children_fn, stop=True)
+        if set(observed).issubset(pids):
+            return time.monotonic() <= deadline
+        pids = observed
+    return False
 
 
 def _source_files(app_root: Path, man_bytes: bytes) -> dict[str, str | bytes]:
@@ -196,6 +222,7 @@ class ExecutedStep:
     action: Step
     readbacks: list[dict]
     seconds: float
+    virtual_ms: float = 0.0
 
 
 def _moving(keys: tuple[str, ...] | dict[int, tuple[str, ...]]) -> bool:
@@ -231,10 +258,23 @@ class CouchmixRuntime:
         save_export: Path | None = None,
         resolution: tuple[int, int] = (WIDTH, HEIGHT),
         no_audio: bool = False,
+        no_virtual_clock: bool = False,
     ):
         self.game = game
         self.no_audio = no_audio
         self.audio: audio.Capture | None = None
+        self.clock: virtual_clock.VirtualClock | None = None
+        self.clock_stats = {
+            "enabled": virtual_clock.enabled(no_virtual_clock),
+            "frozen_ms": 0.0,
+            "stop_wait_ms": 0.0,
+            "stop_timeouts": 0,
+            "pauses": 0,
+            "clocks": ["monotonic", "monotonic_raw", "boottime"],
+            "caveat": "Date.now(), CLOCK_REALTIME and display refresh can differ from nominal ticks / 60.",
+        }
+        self._frozen_at = None
+        self.last_virtual_ms = None
         self.width, self.height = parse_resolution(resolution)
         self.directory = directory
         self.work = work
@@ -446,6 +486,13 @@ class CouchmixRuntime:
         pad_dir = "/run/couchmix/pad"
         ipc = self.proxy.ipc
         pad_binds = ["--ro-bind", str(self.proxy.shim_path), f"{pad_dir}/libpad_shim.so"]
+        if self.clock_stats["enabled"]:
+            clock_path = self.work / "clock"
+            self.clock = virtual_clock.VirtualClock(clock_path)
+            pad_binds += [
+                "--ro-bind", str(clock_path), f"{pad_dir}/clock",
+                "--setenv", "PLAYTEST_CLOCK", f"{pad_dir}/clock",
+            ]
         for slot in range(self.proxy.pad_count):
             pad_binds += [
                 "--ro-bind", str(self.work / f"event{slot}"), f"/dev/input/event{slot}",
@@ -544,16 +591,42 @@ class CouchmixRuntime:
             return
         if self.jail and self.jail.proxy:
             self.jail.proxy.set_frozen(True)
-        _signal_tree(self.proc.pid, signal.SIGSTOP, self.children_fn)
+        started = time.monotonic()
+        pids = _signal_tree(self.proc.pid, signal.SIGSTOP, self.children_fn)
         self.frozen = True
+        if self.clock:
+            if _wait_tree_stopped(self.proc.pid, self.children_fn, pids, started + 0.025):
+                self.clock.freeze()
+            else:
+                # A live reader may already have observed time during this
+                # pause. Subtracting it would send that clock backwards.
+                self.clock_stats["stop_timeouts"] += 1
+        self._frozen_at = time.monotonic()
+        self.clock_stats["stop_wait_ms"] = round(
+            self.clock_stats["stop_wait_ms"] + 1000 * (self._frozen_at - started), 3
+        )
+        self.clock_stats["pauses"] += 1
+        return self._frozen_at
 
     def _unfreeze(self):
         if not self.frozen or not self.proc:
             return
-        _signal_tree(self.proc.pid, signal.SIGCONT, self.children_fn)
+        # Discover helpers while time is still stopped. Walking /proc after
+        # SIGCONT would spend part of the first input holding the old state.
+        pids = _descendants(self.proc.pid, self.children_fn)
+        if self.clock:
+            self.clock.resume()
+        resumed_at = time.monotonic()
+        if self._frozen_at is not None:
+            self.clock_stats["frozen_ms"] = round(
+                self.clock_stats["frozen_ms"] + 1000 * (resumed_at - self._frozen_at), 3
+            )
+            self._frozen_at = None
+        _signal_tree(self.proc.pid, signal.SIGCONT, self.children_fn, pids=pids)
         if self.jail and self.jail.proxy:
             self.jail.proxy.set_frozen(False)
         self.frozen = False
+        return resumed_at
 
     def _capture(self) -> Image.Image:
         result = subprocess.run(
@@ -631,6 +704,8 @@ class CouchmixRuntime:
         tick: int,
         step_id: int,
         first: bool,
+        origin: float,
+        first_tick: int,
         burst: int,
     ) -> ExecutedStep | None:
         """Send and verify a command while the game and the film continue running."""
@@ -650,7 +725,15 @@ class CouchmixRuntime:
                     break
             seg_start = time.monotonic()
             state = self.proxy.send(keys)
-            deadline = seg_start + frames / FPS
+            # Verification and capture take time while the game is running.
+            # Charge it to this batch instead of extending every following hold.
+            deadline = origin + (tick - first_tick + frames) / FPS
+            # Don't send a tap or release back-to-back when a slow readback
+            # consumed its time slot. Recover on later, longer holds. Allow
+            # sub-millisecond scheduler jitter on consecutive one-tick inputs.
+            lateness = time.monotonic() + 1 / FPS - deadline
+            if lateness > 0.001:
+                deadline += lateness
             while True:
                 self._ensure_alive()
                 now = time.monotonic()
@@ -675,6 +758,8 @@ class CouchmixRuntime:
                     time.sleep(sleep_for)
             held.append(frames)
             evidence = self.proxy.verify(state, frames)
+            if lateness > 0.001:
+                evidence["late_ms"] = round(1000 * lateness, 2)
             evidence["duration_ms"] = round((time.monotonic() - seg_start) * 1000, 1)
             readbacks.append(evidence)
             self.ticks += frames
@@ -712,7 +797,7 @@ class CouchmixRuntime:
         try:
             if sound:
                 sound.begin(tick)
-            self._unfreeze()
+            resumed_at = self._unfreeze()
             if boot:
                 # Wait until non-blank content appears and any attached game drains
                 # its opening controller probe (clearing static boot splash screens).
@@ -738,6 +823,8 @@ class CouchmixRuntime:
                     moving=_moving(next(actions[0].segments())[0]),
                     continue_screen_watch=continue_screen_watch,
                 )
+            origin = time.monotonic() if boot or resumed_at is None else resumed_at
+            previous = origin
             for index, action in enumerate(actions):
                 step = self._hold(
                     action,
@@ -745,10 +832,15 @@ class CouchmixRuntime:
                     tick=tick,
                     step_id=step_id + index,
                     first=index == 0,
+                    origin=origin,
+                    first_tick=first_tick,
                     burst=burst if index == len(actions) - 1 else 1,
                 )
                 if step is None:
                     break
+                now = time.monotonic()
+                step.virtual_ms = (now - previous) * 1000
+                previous = now
                 executed.append(step)
                 tick += step.action.ticks
                 if film and film.tripped.is_set():
@@ -764,7 +856,12 @@ class CouchmixRuntime:
                     self.idle_ticks += round(post_s * FPS)
             if film:
                 film.pause()
-            self._freeze()
+            frozen_at = self._freeze()
+            # Count the final live interval but exclude frozen screenshot and encoding time.
+            executed[-1].virtual_ms += ((frozen_at or time.monotonic()) - previous) * 1000
+            for step in executed:
+                step.virtual_ms = round(step.virtual_ms, 3)
+            self.last_virtual_ms = executed[-1].virtual_ms
             # Allow labwc one compositor refresh to finish presenting the last committed buffer.
             time.sleep(0.03)
             final = self._capture()
@@ -842,6 +939,9 @@ class CouchmixRuntime:
                     self._export_saves()
                     self.save_status = {"clean": True}
         finally:
+            if self.clock:
+                self.clock.close()
+                self.clock = None
             # The game still needs its audio driver while flushing saves and
             # shutting down. The monitor discards everything after the last tick.
             if self.audio:
@@ -885,6 +985,7 @@ def launch(
     save_export: Path | None = None,
     resolution: tuple[int, int] = (WIDTH, HEIGHT),
     no_audio: bool = False,
+    no_virtual_clock: bool = False,
 ):
     with (
         tempfile.TemporaryDirectory(prefix="couchmix-playtest-") as tmp,
@@ -908,6 +1009,7 @@ def launch(
             save_export=save_export,
             resolution=resolution,
             no_audio=no_audio,
+            no_virtual_clock=no_virtual_clock,
         )
         stack.callback(renderer.close)
         renderer.start()

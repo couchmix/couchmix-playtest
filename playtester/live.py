@@ -25,7 +25,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import audio, roster
+from . import audio, roster, virtual_clock
 from .batching import replay_groups, sample_label, stream
 from .controls import AXES, BUTTONS, PAD_PROTOCOL
 from .film import FILM_FPS, Watch, finish
@@ -50,6 +50,7 @@ DEFAULT_IDLE_TIMEOUT = 1200.0
 REPLAYED = ("branch", "replay")
 # An act reply lists every command briefly, and leaves these to `live status` and trace.json.
 STEP_KEYS = ("frame_id", "input", "ticks", "change", "is_new_screen")
+SESSION_KEYS = ("players", "pads_live", "stalled_drops", "audio", "virtual_clock", "clock_note")
 QUIET_KEYS = ("dhash", "closest_prior_frame", "closest_hamming", "unread_bytes", "loading_ticks")
 PRIMARY_CONTROLS = (
     "a",
@@ -417,6 +418,8 @@ def _serve(config_path: Path):
             "players": list(tokens),
             "resolution": list(size),
             "audio": trace["runtime"]["audio"],
+            "virtual_clock": trace["runtime"].get("virtual_clock"),
+            "clock_note": trace.get("clock_note"),
             **{k: controller[k] for k in ("pads_live", "stalled_drops") if k in controller},
         }
 
@@ -446,6 +449,7 @@ def _serve(config_path: Path):
         seconds,
         *,
         extra=0,
+        virtual_ms=None,
         stage=None,
         cue="",
         sample=None,
@@ -498,6 +502,8 @@ def _serve(config_path: Path):
             "decision_seconds": 0.0,
             "controller": readbacks,
         }
+        if virtual_ms is not None:
+            row["virtual_ms"] = virtual_ms
         if strip_rel:
             row["strip"] = strip_rel
             row["burst_files"] = burst_rel
@@ -551,6 +557,7 @@ def _serve(config_path: Path):
             renderer.readbacks,
             time.monotonic() - before,
             extra=renderer.idle_ticks - extra,
+            virtual_ms=getattr(renderer, "last_virtual_ms", None),
             cue=cue,
             stage=stage,
         )
@@ -610,6 +617,7 @@ def _serve(config_path: Path):
                         image,
                         move.readbacks,
                         move.seconds,
+                        virtual_ms=getattr(move, "virtual_ms", None),
                         stage=stage,
                         cue=note if not results else "",
                         sample=sample,
@@ -633,10 +641,15 @@ def _serve(config_path: Path):
             players=tokens,
             resolution=size,
             no_audio=cfg.get("no_audio", False),
+            no_virtual_clock=cfg.get("no_virtual_clock", False),
             save_seed=save_seed,
             save_export=directory / "save-snapshot",
         ) as renderer:
             renderer_ref = renderer
+            if getattr(renderer, "clock_stats", None):
+                trace["runtime"]["virtual_clock"] = renderer.clock_stats
+                if replay_from and (note := virtual_clock.replay_note(base_trace, trace)):
+                    trace["clock_note"] = note
             if getattr(renderer, "audio", None):
                 trace["runtime"]["audio"] = {"captured": False, "driver": "pulse-null-sink", "recording": True}
             web_rt = getattr(renderer, "web_runtime", None)
@@ -973,6 +986,7 @@ def start_session(
     players: int | str | None = None,
     resolution: str | tuple[int, int] | list[int] | None = None,
     no_audio: bool = False,
+    no_virtual_clock: bool = False,
     idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
 ) -> dict:
     """Launch a persistent frozen-between-turns Couchmix live session daemon."""
@@ -1021,6 +1035,7 @@ def start_session(
         "resolution": list(size),
         "directory": str(directory),
         "no_audio": no_audio,
+        "no_virtual_clock": no_virtual_clock,
         "socket": str(sock_path),
         "slug": game.slug,
         "build_dir": str(game.app_root) if not game.archive else None,
@@ -1070,7 +1085,7 @@ def start_session(
                     "pad_opened": meta.get("pad_opened", False),
                     "branch_drift": meta.get("branch_drift"),
                     "branch_reference": meta.get("branch_reference"),
-                    **{k: meta[k] for k in ("players", "pads_live", "stalled_drops", "audio") if k in meta},
+                    **{k: meta[k] for k in SESSION_KEYS if k in meta},
                     **provenance,
                     "stats": meta.get("stats", {}),
                 }
@@ -1194,7 +1209,7 @@ def status_session(directory: Path) -> dict:
         "title": meta.get("title"),
         "state": meta.get("state", "stopped"),
         "resolution": list(parse_resolution(meta.get("resolution"))),
-        **{k: meta[k] for k in ("save_from", "snapshot", "players", "pads_live", "stalled_drops", "audio") if k in meta},
+        **{k: meta[k] for k in ("save_from", "snapshot", *SESSION_KEYS) if k in meta},
         "frame_id": meta.get("frame_id"),
         "screen": meta.get("screen"),
         "frame_summary": meta.get("frame_summary"),
