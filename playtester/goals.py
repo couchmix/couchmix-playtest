@@ -130,7 +130,9 @@ def _block_finding(directory: Path, finding_id: str, *, multiplayer: bool) -> di
             raise ValueError("Link a finding from a 2P or maximum-player session")
     if entry.get("seen_in_play") and entry["frames"]:
         for number in entry["frames"]:
-            state.live_frame(directory, entry["session"], number, allow_access=True)
+            state.live_frame(
+                directory, entry["session"], number, allow_access=True, allow_lifecycle=True
+            )
     elif not multiplayer:
         raise ValueError("A route blocker needs live frames showing where progress stops")
     elif not entry.get("interrupted_session") or (
@@ -235,7 +237,9 @@ def close(
     places = state.places(directory, at)
     allow_access = status == "blocked" and finding is not None
     frames = [
-        state.live_frame(directory, session, frame, allow_access=allow_access)
+        state.live_frame(
+            directory, session, frame, allow_access=allow_access, allow_lifecycle=allow_access
+        )
         for session, frame in places
     ]
     update = {"status": status, "reason": " ".join(reason.split()), "closed": state.now()}

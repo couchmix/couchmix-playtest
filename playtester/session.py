@@ -16,10 +16,10 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 
-from . import audio, roster, virtual_clock
+from . import audio, lifecycle, roster, virtual_clock
 from .batching import replay_groups, stream
 from .controls import PAD_PROTOCOL
-from .game import FPS, HEIGHT, WIDTH, Game, Step, parse_resolution
+from .game import FPS, HEIGHT, WIDTH, Game, Step, display_options
 from .player import decide
 from .proxy import fingerprint
 from .runtime import launch
@@ -124,7 +124,15 @@ def replay_actions(trace: dict, game: Game):
     if trace["game"].get("device", "keyboard") != game.device:
         raise ValueError("Replay must use the same input device as the recording")
     count = len(roster.signature(trace))
-    return [game.validate(Step.parse(row["input"]), pad_count=count) for row in trace["frames"][1:]]
+    actions = []
+    for i, row in enumerate(trace["frames"][1:], 1):
+        action = game.validate(Step.parse(row["input"]), pad_count=count)
+        if "lifecycle" in row or row.get("source") == "lifecycle":
+            lifecycle.normalize(row.get("lifecycle"), count)
+            if action != Step((), 12) or row.get("sample") or trace["frames"][i - 1].get("sample"):
+                raise ValueError("Lifecycle events require a separate neutral settling step")
+        actions.append(action)
+    return actions
 
 
 def _extract_runtime_errors(log_path: Path) -> list[str]:
@@ -134,7 +142,14 @@ def _extract_runtime_errors(log_path: Path) -> list[str]:
     messages = []
     for line in log_path.read_text(errors="replace").splitlines():
         if (
-            line.startswith(("SCRIPT ERROR:", "PAGE ERROR:", "[couchmix-web] Error:"))
+            line.startswith(
+                (
+                    "SCRIPT ERROR:",
+                    "PAGE ERROR:",
+                    "[couchmix-web] Error:",
+                    "Error occurred in handler for 'couchmix:",
+                )
+            )
             or (line.startswith("ERROR:") and "ERR_CANT_OPEN" not in line)
             or (line.startswith("[error] ") and "dbus/" not in line)
         ):
@@ -153,6 +168,10 @@ def run(
     client=None,
     replay=None,
     no_audio=False,
+    no_rumble=False,
+    cap_height=None,
+    performance_mode=False,
+    resolution=None,
     no_virtual_clock=False,
     record_film=False,
     quiet=False,
@@ -167,8 +186,17 @@ def run(
         raise ValueError("Guided mode requires --controls (use discover mode for zero-config play)")
     rng = random.Random(seed)
     tokens = roster.parse(None, game)
-    resolution = (WIDTH, HEIGHT)
+    previous = (replay.get("runtime") or {}) if mode == "replay" else {}
+    resolution, cap_height = display_options(
+        resolution, cap_height, performance_mode, recorded=previous
+    )
     launch_options = {"no_audio": True} if no_audio else {}
+    if resolution != (WIDTH, HEIGHT):
+        launch_options["resolution"] = resolution
+    if cap_height is not None:
+        launch_options["cap_height"] = cap_height
+    if no_rumble or (previous.get("rumble") or {}).get("enabled") is False:
+        launch_options["no_rumble"] = True
     if no_virtual_clock:
         launch_options["no_virtual_clock"] = True
     provenance = {}
@@ -177,14 +205,10 @@ def run(
             raise ValueError("Replay tick rate must match this runtime")
         game = replace(game, boot=replay["game"]["boot"])
         actions = replay_actions(replay, game)
-        if game.device == "gamepad":
-            resolution = parse_resolution((replay.get("runtime") or {}).get("resolution"))
-            if resolution != (WIDTH, HEIGHT):
-                launch_options["resolution"] = resolution
         tokens = roster.parse(roster.selector(roster.signature(replay)), game)
         if tokens != roster.parse(None, game):
             launch_options["players"] = tokens
-        if replay.get("save_from") or replay.get("snapshot"):
+        if replay.get("save_from") or replay.get("snapshot") or replay.get("corrupt_save"):
             # Standalone replays and sweeps start from the same save as live branches.
             from .live import resolve_seed
 
@@ -225,6 +249,7 @@ def run(
             "sandbox": "bwrap+seccomp+wlproxy",
             "kind": game.kind,
             "resolution": list(resolution),
+            "cap_height": cap_height,
             "audio": {"captured": False, "driver": "dummy"},
         },
         "frames": [],
@@ -245,7 +270,9 @@ def run(
             roster.refresh(trace["controller"], renderer_ref)
         write_json(directory / "trace.json", trace)
 
-    def take(renderer, action, source, stage=None, cue="", thinking=0.0, *, streamed=None):
+    def take(
+        renderer, action, source, stage=None, cue="", thinking=0.0, *, streamed=None, event=None
+    ):
         nonlocal prev, elapsed
         row_id = len(rows)
         filename = f"screens/{row_id:03}.jpg"
@@ -296,6 +323,10 @@ def run(
             row["controller"] = readbacks
         if sample:
             row["sample"] = sample
+        if event:
+            row["lifecycle"] = event
+        if getattr(renderer, "disconnected_pads", None):
+            row["disconnected_pads"] = sorted(renderer.disconnected_pads)
         rows.append(row)
         prev = thumb
         if not sample:
@@ -323,14 +354,20 @@ def run(
                     target = Path(resources.enter_context(tempfile.TemporaryDirectory(dir=directory)))
                 renderer.start_film(target)
                 for group in replay_groups(actions, replay["frames"]):
+                    event = replay["frames"][len(rows)].get("lifecycle")
+                    observed = renderer.lifecycle(event) if event else None
                     for result in stream(
                         renderer, directory, group, step_id=len(rows), tick=elapsed, watching=False
                     ):
-                        take(renderer, result[0].action, mode, streamed=result)
+                        take(renderer, result[0].action, mode, streamed=result, event=observed)
             else:
                 for i, action in enumerate(actions):
                     source = "setup" if mode != "replay" and i < len(game.intro) else mode
-                    take(renderer, action, source)
+                    event = replay["frames"][i + 1].get("lifecycle") if mode == "replay" else None
+                    observed = renderer.lifecycle(event) if event else None
+                    if getattr(renderer, "disconnected_pads", None):
+                        action = renderer.effective_step(action)
+                    take(renderer, action, source, event=observed)
             if mode in ("guided", "discover", "manual"):
                 for _ in range(steps):
                     previous = directory / rows[-1]["file"]
@@ -364,6 +401,8 @@ def run(
         trace["runtime"]["audio"] = audio.finish(directory, getattr(renderer_ref, "audio", None), rows)
         if renderer_ref and getattr(renderer_ref, "frame_summary", None):
             trace["runtime"]["frame_summary"] = renderer_ref.frame_summary
+        if renderer_ref and hasattr(renderer_ref, "rumble_summary"):
+            trace["runtime"].update(renderer_ref.rumble_summary())
         if game.device == "gamepad":
             trace["runtime_errors"] = _extract_runtime_errors(directory / "game.log")
         save_trace()

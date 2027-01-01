@@ -171,8 +171,8 @@ def _cut_session(directory, name, trace, out, clips, size, overlap):
     if any((folder / f).is_symlink() for f in ("trace.json", "film.mp4", "audio.wav")):
         raise ValueError("Cannot export a linked recording")
     frames = trace["frames"]
-    first = next((i for i, row in enumerate(frames) if row["source"] == "live"), None)
-    if not first or any(row["source"] != "live" for row in frames[first:]):
+    first = next((i for i, row in enumerate(frames) if state.observed_frame(row)), None)
+    if not first or any(not state.observed_frame(row) for row in frames[first:]):
         raise ValueError(f"Expected a boot or replay prefix followed by live play in {name}")
     start, end = frames[first - 1]["ticks"], frames[-1]["ticks"]
     if end <= start or trace.get("ticks_per_second", FPS) != FPS:

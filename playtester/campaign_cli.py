@@ -57,9 +57,26 @@ def _pairs(items, *, kinds=False) -> dict[str, str]:
 
 
 def runtime_options(parser):
+    parser.add_argument(
+        "--no-rumble", action="store_true", help="Disable virtual controller force feedback"
+    )
     parser.add_argument("--no-audio", action="store_true", help="Disable capture and use dummy audio")
     parser.add_argument(
         "--no-virtual-clock", action="store_true", help="Leave engine clocks running during pauses"
+    )
+
+
+def performance_options(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--performance-mode",
+        action="store_true",
+        help="Use the console's 720p game cap on 1080p output",
+    )
+    group.add_argument(
+        "--cap-height",
+        type=int,
+        help="Limit game rendering below the output height (defaults to 1080p output)",
     )
 
 
@@ -69,6 +86,7 @@ def add_parsers(subs):
 
     p = subs.add_parser("resume", help="Reattach to the running game or start from a campaign save")
     runtime_options(p)
+    performance_options(p)
     p.add_argument("campaign", type=Path)
     choice = p.add_mutually_exclusive_group()
     p.add_argument("--players", help="1–4 or a roster. Use --save-from or --fresh to change players")
@@ -88,6 +106,12 @@ def add_parsers(subs):
 
     p = subs.add_parser("branch", help="Start isolated live sessions from a named snapshot")
     runtime_options(p)
+    performance_options(p)
+    p.add_argument(
+        "--corrupt-save",
+        choices=snapshots.CORRUPT_MODES,
+        help="Damage only the private save copy used by the new branch",
+    )
     p.add_argument("campaign", type=Path)
     p.add_argument("name", help="Snapshot name")
     p.add_argument("--count", type=int, default=1, help="Number of parallel sessions")
@@ -95,7 +119,7 @@ def add_parsers(subs):
     p.add_argument(
         "--resolution",
         choices=RESOLUTION_CHOICES,
-        help="Branch at 540p (default) or 1080p for inspection.",
+        help="Select 540p or 1080p and clear the saved render cap unless a new cap is specified.",
     )
 
     p = subs.add_parser("reproduce", help="Replay a finding or range from its original save")
@@ -402,6 +426,9 @@ def run(args) -> dict:
             fresh=args.fresh,
             players=args.players,
             resolution=args.resolution,
+            cap_height=args.cap_height,
+            performance_mode=args.performance_mode,
+            no_rumble=args.no_rumble,
             no_audio=args.no_audio,
             no_virtual_clock=args.no_virtual_clock,
         )
@@ -414,6 +441,10 @@ def run(args) -> dict:
             count=args.count,
             players=args.players,
             resolution=args.resolution,
+            cap_height=args.cap_height,
+            performance_mode=args.performance_mode,
+            no_rumble=args.no_rumble,
+            corrupt_save=args.corrupt_save,
             no_audio=args.no_audio,
             no_virtual_clock=args.no_virtual_clock,
         )
@@ -428,6 +459,7 @@ def run(args) -> dict:
             target=args.target,
             build_dir=args.build_dir,
             box=args.box,
+            no_rumble=args.no_rumble,
             no_audio=args.no_audio,
             no_virtual_clock=args.no_virtual_clock,
         )

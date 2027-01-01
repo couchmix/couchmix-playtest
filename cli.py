@@ -35,6 +35,7 @@ from playtester.live import (
     DEFAULT_IDLE_TIMEOUT,
     act_session,
     crop_session,
+    lifecycle_session,
     probe_session,
     sheet_session,
     start_session,
@@ -99,6 +100,8 @@ def parser():
 
     p = subs.add_parser("run", help="Play any Couchmix game directory, archive, or slug")
     campaign_cli.runtime_options(p)
+    campaign_cli.performance_options(p)
+    p.add_argument("--resolution", choices=campaign_cli.RESOLUTION_CHOICES)
     p.add_argument(
         "games",
         nargs="+",
@@ -211,6 +214,7 @@ def parser():
 
     ls = live_subs.add_parser("start", help="Launch a live frozen-between-turns Couchmix game")
     campaign_cli.runtime_options(ls)
+    campaign_cli.performance_options(ls)
     ls.add_argument("target", help="Couchmix game directory, .tar.gz archive, or slug")
     ls.add_argument("--out", type=Path, help="Explicit session output directory")
     ls.add_argument("--campaign", type=Path, help="Campaign folder to create the session inside")
@@ -228,6 +232,33 @@ def parser():
     ls.add_argument("--brief", help="Optional session brief")
     ls.add_argument("--idle-timeout", type=float, default=DEFAULT_IDLE_TIMEOUT)
     location(ls)
+
+    for name, help_text in (
+        ("console", "Suspend and resume the game"),
+        ("pad", "Disconnect or reconnect a controller"),
+    ):
+        event = live_subs.add_parser(name, help=help_text)
+        event.add_argument("session", type=Path)
+        if name == "console":
+            event.add_argument("operation", choices=("suspend",))
+        else:
+            event.add_argument("operation", choices=("disconnect", "reconnect"))
+            event.add_argument("pad", type=int, choices=range(1, 5))
+            event.add_argument(
+                "--with-suspend",
+                action="store_true",
+                default=None,
+                help="Disconnect, open Home, then reconnect before resuming",
+            )
+        event.add_argument(
+            "--seconds", type=float, help="Suspension duration in seconds (default 3)"
+        )
+        event.add_argument(
+            "--pause-clock",
+            action="store_true",
+            default=None,
+            help="Pause engine monotonic time during suspension",
+        )
 
     la = live_subs.add_parser("act", help="Send one or more gamepad commands to a live session")
     la.add_argument("session", type=Path)
@@ -563,6 +594,11 @@ def play_batch(args, directory, games):
                     seed=seed,
                     client=player,
                     no_audio=args.no_audio,
+                    **{
+                        k: v
+                        for k in ("no_rumble", "cap_height", "performance_mode", "resolution")
+                        if (v := getattr(args, k, None)) is not None and v is not False
+                    },
                     no_virtual_clock=args.no_virtual_clock,
                 )
             if review_after and not (folder / "review.json").is_file():
@@ -612,6 +648,7 @@ def main(argv=None):
             "replay",
             replay=trace,
             no_audio=args.no_audio,
+            **({"no_rumble": True} if args.no_rumble else {}),
             no_virtual_clock=args.no_virtual_clock,
         )
         render(folder)
@@ -628,6 +665,7 @@ def main(argv=None):
             args.holds,
             commands=args.commands,
             no_audio=args.no_audio,
+            **({"no_rumble": True} if args.no_rumble else {}),
             no_virtual_clock=args.no_virtual_clock,
         )
         print(folder / "index.html")
@@ -735,10 +773,21 @@ def run_live_cmd(args):
             save_from=args.save_from,
             players=args.players,
             resolution=args.resolution,
+            cap_height=args.cap_height,
+            performance_mode=args.performance_mode,
+            no_rumble=args.no_rumble,
             no_audio=args.no_audio,
             no_virtual_clock=args.no_virtual_clock,
             idle_timeout=args.idle_timeout,
         )
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif cmd in ("console", "pad"):
+        event = {
+            k: v
+            for k in ("seconds", "pause_clock", "pad", "with_suspend")
+            if (v := getattr(args, k, None)) is not None
+        }
+        res = lifecycle_session(args.session, {"op": args.operation, **event})
         print(json.dumps(res, indent=2, ensure_ascii=False))
     elif cmd == "act":
         res = act_session(

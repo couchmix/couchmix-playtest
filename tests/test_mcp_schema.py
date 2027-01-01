@@ -32,6 +32,8 @@ _EXAMPLES = {
     "live_act": {**_RUN, "commands": ["a:5"], "burst": 12},
     "live_probe": {**_RUN, "hold": 120, "rest": 0, "pad": 4},
     "live_status": _RUN,
+    "live_console": {**_RUN, "action": "suspend"},
+    "live_pad": {**_RUN, "action": "disconnect", "pad": 2},
     "live_watch": {**_RUN, "clear": True},
     "live_audio": _SPAN,
     "live_strip": {**_SPAN, "count": 24},

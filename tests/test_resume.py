@@ -77,6 +77,20 @@ def test_attach_even_if_a_newer_detour_has_a_save(camp, monkeypatch):
     assert not (camp / "sessions/session-01").exists()
 
 
+def test_attach_by_cap_at_same_resolution(camp, monkeypatch):
+    for name, cap in (("full", None), ("capped", 720)):
+        folder = record(
+            camp, name, state="running", runtime={"resolution": [1920, 1080], "cap_height": cap}
+        )
+        (folder / "live.json").write_text("{}")
+    monkeypatch.setattr(
+        live, "status_session", lambda d: {"session": str(d), "running": True, "game": "fake"}
+    )
+    assert resume.resume(camp, performance_mode=True)["resume"]["session"] == "capped"
+    with pytest.raises(ValueError, match="render cap"):
+        resume.resume(camp, cap_height=480)
+
+
 def test_latest_usable_save_skips_experiments_and_invalid_snapshots(camp):
     record(camp, "old")
     shared = record(camp, "latest", saved=False, state="interrupted")

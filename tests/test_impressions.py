@@ -21,10 +21,12 @@ def run(camp, trial_factory):
     folder = trial_factory("camp/sessions/one", total=16, source="live", with_review=False)
     original = state.read_trace(camp, "one")
 
-    def show(count, *, source=None, stale=False, **changes):
+    def show(count, *, source=None, stale=False, lifecycle=None, **changes):
         frames = [dict(f) for f in original["frames"][:count]]
         if source:
             frames[-1]["source"] = source
+        if lifecycle:
+            frames[-1].update(source="lifecycle", lifecycle=lifecycle, input="wait:12")
         if stale:
             frames[-1]["sample"] = {"step": count - 2}
         data = {**original, "frames": frames, "state": "running", **changes}
@@ -76,6 +78,22 @@ def test_head_and_live_order_are_mandatory_and_history_is_immutable(camp, run):
     with pytest.raises(ValueError, match="already resolved"):
         resolve(camp)
     assert impressions.listing(camp)["by_clarity"] == {"surprising": 1}
+
+
+def test_console_return_can_start_a_prediction_but_needs_a_later_live_result(camp, run):
+    run(2, source="lifecycle")
+    with pytest.raises(ValueError, match="fresh picture"):
+        predict(camp, at="one:1")
+    run(2, lifecycle={"op": "suspend"}, stale=True)
+    with pytest.raises(ValueError, match="fresh picture"):
+        predict(camp, at="one:1")
+    run(2, lifecycle={"op": "suspend"})
+    assert predict(camp, at="one:1")["expect_at"] == "one:1"
+    run(3, lifecycle={"op": "disconnect", "pad": 1})
+    with pytest.raises(ValueError, match="live play"):
+        resolve(camp, at="one:2")
+    run(4)
+    assert resolve(camp, at="one:3")["status"] == "resolved"
 
 
 @pytest.mark.parametrize("source", ["boot", "replay", "branch", "live"])

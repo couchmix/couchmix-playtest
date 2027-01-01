@@ -104,6 +104,11 @@ def _early_watch(row, result):
 def _play(run, trace, end):
     active = (None, [])
     for group, config in _groups(trace["frames"], end):
+        if event := group[0].get("lifecycle"):
+            result = live.lifecycle_session(run, event)
+            if result["frame_id"] != group[0]["id"] or len(group) != 1:
+                return "Console event did not align with the recording"
+            continue
         specs = [_spec(w) for w in config.get("watches", [])]
         setting = (config.get("revision") if specs else None, specs)
         if setting != active:
@@ -334,6 +339,7 @@ def reproduce(
     build_dir: Path | None = None,
     box: list[int] | None = None,
     no_audio: bool = False,
+    no_rumble: bool = False,
     no_virtual_clock: bool = False,
 ) -> dict:
     """Replay only this session. The requested range is the observation window, not a seek."""
@@ -362,6 +368,7 @@ def reproduce(
             until=0,
             save_from=seed,
             **({"no_audio": True} if no_audio else {}),
+            **({"no_rumble": True} if no_rumble else {}),
             **({"no_virtual_clock": True} if no_virtual_clock else {}),
         )
         started = True
@@ -392,6 +399,7 @@ def reproduce(
         "to": end,
         "tail_seconds": round(trace["frames"][end]["ticks"] / FPS, 2),
         "resolution": list(parse_resolution((trace.get("runtime") or {}).get("resolution"))),
+        "cap_height": (trace.get("runtime") or {}).get("cap_height"),
         "players": list(roster.signature(trace)),
         "snapshot": replay.get("snapshot"),
         "save_from": replay.get("save_from"),

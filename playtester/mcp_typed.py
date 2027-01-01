@@ -25,6 +25,19 @@ RESOLUTION = {
 }
 
 
+DISPLAY = {
+    "resolution": RESOLUTION,
+    "no_rumble": _FLAG,
+    "performance_mode": {**_FLAG, "description": "Use a 720p cap and 1080p output."},
+    "cap_height": {
+        "type": "integer",
+        "minimum": 120,
+        "maximum": 4320,
+        "description": "Render below the output height. A cap implies 1080p output by default.",
+    },
+}
+
+
 def _choice(values):
     return {"type": "string", "enum": list(values)}
 
@@ -59,7 +72,7 @@ TOOLS = [
         "Attach or start from a campaign save and show the opening screen. Choose save_from or fresh to override.",
         {
             "players": PLAYERS,
-            "resolution": RESOLUTION,
+            **DISPLAY,
             "save_from": {**_TEXT, "description": "Name of a stopped session in this campaign."},
             "fresh": _FLAG,
             "no_audio": _FLAG,

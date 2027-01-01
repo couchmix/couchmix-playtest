@@ -75,11 +75,11 @@ def _timeline(directory, watch):
 
 
 def frame_ids(frames, first, last):
-    """Return live moves whose positive-duration tick intervals overlap this window."""
+    """Map a film window to live play and post-event frames, excluding replayed inputs."""
     return [
         row["id"]
         for before, row in pairwise(frames)
-        if row.get("source") == "live" and max(first, before["ticks"]) < min(last, row["ticks"])
+        if state.observed_frame(row) and max(first, before["ticks"]) < min(last, row["ticks"])
     ]
 
 

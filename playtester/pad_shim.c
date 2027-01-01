@@ -28,11 +28,19 @@
 #define MAX_TRACKED_FD 8192
 #define MAX_PADS 4
 
-static void mark_fd(int fd, unsigned char pad);
+static void mark_fd(int fd, unsigned file);
 #include "clock_shim.h"
 
-/* 0 means ordinary fd. A pad number is the zero-based evdev slot plus 1. */
-static atomic_uchar tracked[MAX_TRACKED_FD];
+/* An open file description is shared by dup aliases. Pack its index and pad
+ * into the high 16 bits of each effect, leaving 48 for length and magnitudes.
+ * An ordinary descriptor and an empty effect both use owner zero. */
+#define PAD_BITS 3
+#define PAD_NUMBER(file) ((file) & ((1u << PAD_BITS) - 1))
+#define FF_SLOTS 16
+_Static_assert(MAX_TRACKED_FD <= (1u << (16 - PAD_BITS)) &&
+               MAX_PADS < (1u << PAD_BITS), "FF owner must fit in 16 bits");
+static atomic_uint tracked[MAX_TRACKED_FD], file_refs[MAX_TRACKED_FD];
+static _Atomic uint64_t effects[MAX_PADS][FF_SLOTS];
 
 struct pad_meta {
     uint32_t minor;
@@ -46,7 +54,14 @@ struct pad_meta {
     uint8_t key_bits[96];
     uint8_t abs_bits[8];
     struct input_absinfo abs[ABS_CNT];
+    uint8_t ff_bits[16];
+    uint32_t max_effects;
 };
+
+_Static_assert(sizeof(struct pad_meta) == 1936, "pad_host metadata ABI");
+_Static_assert(ATOMIC_CHAR_LOCK_FREE == 2 && ATOMIC_POINTER_LOCK_FREE == 2 &&
+               ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_LONG_LOCK_FREE == 2 &&
+               ATOMIC_LLONG_LOCK_FREE == 2, "write must be signal-safe");
 
 static struct pad_meta metas[MAX_PADS];
 static pthread_once_t meta_once = PTHREAD_ONCE_INIT;
@@ -81,9 +96,13 @@ static void init_meta(void) {
     }
 }
 
-static unsigned char fd_pad(int fd) {
+static unsigned fd_file(int fd) {
     if (fd < 0 || fd >= MAX_TRACKED_FD) return 0;
-    return atomic_load_explicit(&tracked[fd], memory_order_relaxed);
+    return atomic_load(&tracked[fd]);
+}
+
+static unsigned char fd_pad(int fd) {
+    return PAD_NUMBER(fd_file(fd));
 }
 
 /* A dirfd may come from opendir, duplication or inheritance. Check its
@@ -120,17 +139,171 @@ static unsigned char path_pad(const char *path) {
     return at_pad(AT_FDCWD, path, 0);
 }
 
-static void mark_fd(int fd, unsigned char pad) {
-    if (fd >= 0 && fd < MAX_TRACKED_FD) {
-        atomic_store_explicit(&tracked[fd], pad, memory_order_relaxed);
-        if (fd_timer(fd)) set_timer(fd, NULL);
+static int erase_effect(unsigned slot, unsigned id, unsigned file) {
+    _Atomic uint64_t *dst = &effects[slot][id];
+    uint64_t prev = atomic_load(dst);
+    do {
+        if ((prev >> 48) != file) return 0;
+    } while (!atomic_compare_exchange_strong(dst, &prev, 0));
+    return 1;
+}
+
+/* refs == 0 is free, 1 is reserved while flushing, and each open alias
+ * contributes one more. Don't recycle an owner until its effects are gone. */
+static unsigned new_file(unsigned pad) {
+    for (unsigned i = 0; i < MAX_TRACKED_FD; i++) {
+        unsigned free = 0;
+        if (atomic_compare_exchange_strong(&file_refs[i], &free, 2))
+            return (i << PAD_BITS) | pad;
     }
+    return 0;
+}
+
+static void mark_fd(int fd, unsigned file) {
+    if ((unsigned)fd >= MAX_TRACKED_FD) return;
+    unsigned old = atomic_exchange(&tracked[fd], file);
+    if (old && atomic_fetch_sub(&file_refs[old >> PAD_BITS], 1) == 2) {
+        for (unsigned i = 0; i < FF_SLOTS; i++)
+            erase_effect(PAD_NUMBER(old) - 1, i, old);
+        atomic_store(&file_refs[old >> PAD_BITS], 0);
+    }
+    if (fd_timer(fd)) set_timer(fd, NULL);
 }
 
 static void copy_fd(int dst, int src) {
     if (dst < 0 || dst == src || dst >= MAX_TRACKED_FD) return;
-    atomic_store_explicit(&tracked[dst], fd_pad(src), memory_order_relaxed);
+    unsigned file = fd_file(src);
+    if (file) atomic_fetch_add(&file_refs[file >> PAD_BITS], 1);
+    mark_fd(dst, file); /* dup2/3 implicitly close the old destination. */
     set_timer(dst, fd_timer(src));
+}
+
+/* Fixed-size little-endian frames on the evdev socket's reverse channel.
+ * The shim only records requests. No physical motors are touched. */
+enum ff_op {FF_COUNTER, FF_UPLOAD, FF_PLAY, FF_ERASE, FF_SET_GAIN};
+struct ff_frame {
+    uint32_t magic, dropped;
+    uint64_t time_ns;
+    uint16_t op, id, strong, weak, length, reserved;
+    int32_t value;
+};
+_Static_assert(sizeof(struct ff_frame) == 32, "pad_host feedback ABI");
+#define FF_MAGIC UINT32_C(0x31464650)
+static _Atomic(_Atomic uint64_t *) drop_counter[MAX_PADS];
+static atomic_uint pending_drops[MAX_PADS];
+
+/* A full socket may stay full right up to exit. Share a size-sealed counter
+ * once per process and pad so the host still sees even the last dropped event.
+ * No new writable mount in the jail. Fall back to piggybacking on later events. */
+static void share_counter(int fd, unsigned slot) {
+    if (atomic_load(&drop_counter[slot])) return;
+    int counter = memfd_create("playtest-ff", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (counter < 0) return;
+    size_t n = sizeof(uint64_t);
+    if (ftruncate(counter, n) || fcntl(counter, F_ADD_SEALS,
+                                     F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)) goto out;
+    _Atomic uint64_t *ptr = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, counter, 0);
+    if (ptr == MAP_FAILED) goto out;
+    struct ff_frame init = {.magic=FF_MAGIC, .op=FF_COUNTER};
+    struct iovec data = {&init, sizeof(init)};
+    union {struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))];} anc = {0};
+    struct msghdr msg = {.msg_iov=&data, .msg_iovlen=1, .msg_control=anc.bytes,
+                         .msg_controllen=sizeof(anc.bytes)};
+    struct cmsghdr *h = CMSG_FIRSTHDR(&msg);
+    h->cmsg_level = SOL_SOCKET;
+    h->cmsg_type = SCM_RIGHTS;
+    h->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(h), &counter, sizeof(counter));
+    _Atomic uint64_t *empty = NULL;
+    if (sendmsg(fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof(init) ||
+        !atomic_compare_exchange_strong(&drop_counter[slot], &empty, ptr))
+        munmap(ptr, n);
+out:
+    close(counter);
+}
+
+static void ff_send(int fd, unsigned slot, uint16_t op, uint16_t id,
+                    uint64_t effect, int32_t value) {
+    int saved = errno;
+    struct timespec now = {0};
+    syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &now);
+    uint32_t lost = atomic_exchange_explicit(&pending_drops[slot], 0, memory_order_relaxed);
+    struct ff_frame event = {
+        .magic = FF_MAGIC, .dropped = lost, .time_ns = ns(now), .op = op, .id = id,
+        .strong = (uint16_t)effect, .weak = (uint16_t)(effect >> 16),
+        .length = (uint16_t)(effect >> 32), .value = value,
+    };
+    if (send(fd, &event, sizeof(event), MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof(event)) {
+        _Atomic uint64_t *counter = atomic_load(&drop_counter[slot]);
+        if (counter) atomic_fetch_add_explicit(counter, 1u + lost, memory_order_relaxed);
+        else atomic_fetch_add_explicit(&pending_drops[slot], 1u + lost, memory_order_relaxed);
+    }
+    errno = saved;
+}
+
+static int ff_upload(int fd, unsigned file, struct ff_effect *eff) {
+    unsigned slot = PAD_NUMBER(file) - 1;
+    if (!eff || eff->type != FF_RUMBLE || eff->id < -1 || eff->id >= FF_SLOTS) {
+        errno = EINVAL;
+        return -1;
+    }
+    uint64_t value = ((uint64_t)file << 48) | eff->u.rumble.strong_magnitude |
+                     ((uint64_t)eff->u.rumble.weak_magnitude << 16) |
+                     ((uint64_t)eff->replay.length << 32);
+    if (eff->id == -1) {
+        for (int i = 0; i < FF_SLOTS; ++i) {
+            uint64_t empty = 0;
+            if (atomic_compare_exchange_strong(&effects[slot][i], &empty, value)) {
+                eff->id = i;
+                break;
+            }
+        }
+        if (eff->id == -1) {errno = ENOSPC; return -1;}
+    } else {
+        _Atomic uint64_t *dst = &effects[slot][eff->id];
+        uint64_t prev = atomic_load(dst);
+        do {
+            if ((prev >> 48) != file) {errno = EINVAL; return -1;}
+        } while (!atomic_compare_exchange_strong(dst, &prev, value));
+    }
+    ff_send(fd, slot, FF_UPLOAD, eff->id, value, 0);
+    return 0;
+}
+
+/* This path is also used by async signal handlers and earlier DSO constructors.
+ * Do not resolve symbols, allocate, or take locks here or in ff_send. */
+ssize_t write(int fd, const void *buf, size_t size) {
+    unsigned file = fd_file(fd);
+    unsigned pad = PAD_NUMBER(file);
+    if (!pad) {
+        if (!real_write) return syscall(SYS_write, fd, buf, size);
+        return real_write(fd, buf, size);
+    }
+    unsigned slot = pad - 1;
+    if (!size) return 0;
+    if (!buf || size % sizeof(struct input_event)) {errno = EINVAL; return -1;}
+    for (size_t off = 0; off < size; off += sizeof(struct input_event)) {
+        struct input_event ev;
+        memcpy(&ev, (const uint8_t *)buf + off, sizeof(ev));
+        if (ev.type != EV_FF) continue;
+        if (!metas[slot].max_effects || ev.value < 0) {errno = EINVAL; return -1;}
+        if (ev.code == FF_GAIN) {
+            if (ev.value > 65535) {errno = EINVAL; return -1;}
+            ff_send(fd, slot, FF_SET_GAIN, ev.code, 0, ev.value);
+            continue;
+        }
+        if (ev.code >= FF_SLOTS) {errno = EINVAL; return -1;}
+        uint64_t effect = atomic_load(&effects[slot][ev.code]);
+        if ((effect >> 48) != file) {
+            /* Some clients send a redundant stop after erasure or on a
+             * fresh descriptor. It cannot stop a different client's effect. */
+            if (!ev.value) continue;
+            errno = EINVAL;
+            return -1;
+        }
+        ff_send(fd, slot, FF_PLAY, ev.code, effect, ev.value);
+    }
+    return (ssize_t)size;
 }
 
 static int connect_pad(unsigned char pad, int flags) {
@@ -155,7 +328,14 @@ static int connect_pad(unsigned char pad, int flags) {
         errno = saved;
         return -1;
     }
-    mark_fd(fd, pad);
+    unsigned file = new_file(pad);
+    if (!file) {
+        close(fd);
+        errno = EMFILE;
+        return -1;
+    }
+    mark_fd(fd, file);
+    if (metas[pad - 1].max_effects) share_counter(fd, pad - 1);
     return fd;
 }
 
@@ -379,9 +559,11 @@ static int copy_bytes(void *dst, size_t dst_len, const void *src, size_t src_len
 int ioctl(int fd, unsigned long req, ...) {
     va_list ap;
     va_start(ap, req);
-    void *arg = va_arg(ap, void *);
+    /* EVIOCRMFF is an integer effect ID, even though the request uses _IOW. */
+    void *arg = req == EVIOCRMFF ? (void *)(intptr_t)va_arg(ap, int) : va_arg(ap, void *);
     va_end(ap);
-    unsigned char pad = fd_pad(fd);
+    unsigned file = fd_file(fd);
+    unsigned pad = PAD_NUMBER(file);
     if (!pad) {
         static int (*real_ioctl)(int, unsigned long, ...) = NULL;
         if (!real_ioctl) real_ioctl = dlsym(RTLD_NEXT, "ioctl");
@@ -420,6 +602,7 @@ int ioctl(int fd, unsigned long req, ...) {
     if (nr >= 0x20 && nr < 0x20 + EV_MAX) { /* EVIOCGBIT(ev) */
         unsigned int ev = nr - 0x20;
         if (ev == 0) return copy_bytes(arg, size, meta->ev_bits, sizeof(meta->ev_bits));
+        if (ev == EV_FF) return copy_bytes(arg, size, meta->ff_bits, sizeof(meta->ff_bits));
         if (ev == EV_KEY) return copy_bytes(arg, size, meta->key_bits, sizeof(meta->key_bits));
         if (ev == EV_ABS) return copy_bytes(arg, size, meta->abs_bits, sizeof(meta->abs_bits));
         memset(arg, 0, size);
@@ -431,8 +614,18 @@ int ioctl(int fd, unsigned long req, ...) {
         memcpy(arg, &meta->abs[code], n);
         return 0;
     }
-    if (nr == 0x84) { /* EVIOCGEFFECTS */
-        *(int *)arg = 0;
+    if (req == EVIOCGEFFECTS) {
+        *(int *)arg = meta->max_effects;
+        return 0;
+    }
+    if (meta->max_effects && req == EVIOCSFF) return ff_upload(fd, file, arg);
+    if (meta->max_effects && req == EVIOCRMFF) {
+        int id = (int)(intptr_t)arg;
+        if (id < 0 || id >= FF_SLOTS || !erase_effect(pad - 1, id, file)) {
+            errno = EINVAL;
+            return -1;
+        }
+        ff_send(fd, pad - 1, FF_ERASE, id, 0, 0);
         return 0;
     }
     if (nr == 0x90 || nr == 0xa0) { /* EVIOCGRAB / EVIOCSCLOCKID */

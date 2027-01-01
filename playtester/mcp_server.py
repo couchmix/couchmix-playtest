@@ -32,6 +32,7 @@ from .campaign_report import render_campaign
 from .live import (
     act_session,
     crop_session,
+    lifecycle_session,
     probe_session,
     sheet_session,
     start_session,
@@ -89,7 +90,10 @@ TOOLS = [
                 "players": PLAYERS,
                 "target": _TEXT,
                 "directory": _TEXT,
-                "goal": {"type": "string", "description": "Extra context. Use selectors to limit scope."},
+                "goal": {
+                    "type": "string",
+                    "description": "Extra context. Use selectors to limit scope.",
+                },
                 "scope": {
                     "type": "string",
                     "enum": list(scope.SCOPES),
@@ -104,7 +108,11 @@ TOOLS = [
                     **_TEXTS,
                     "description": "Boundaries to discover and fully cover, e.g. every boss, chapters 2–4, or crafting.",
                 },
-                "count": {"type": "integer", "minimum": 1, "description": "Test the first N distinct units"},
+                "count": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Test the first N distinct units",
+                },
                 "unit": {**_TEXT, "description": "Singular unit for count, default level"},
                 "slug": _TEXT,
                 "build_dir": _TEXT,
@@ -137,7 +145,8 @@ TOOLS = [
             "additionalProperties": False,
             "properties": {
                 "players": PLAYERS,
-                "resolution": RESOLUTION,
+                **mcp_typed.DISPLAY,
+                "corrupt_save": {"type": "string", "enum": list(snapshots.CORRUPT_MODES)},
                 "no_audio": {"type": "boolean"},
                 "no_virtual_clock": {"type": "boolean"},
                 "campaign": _TEXT,
@@ -160,6 +169,7 @@ TOOLS = [
                 **dict.fromkeys(
                     ("campaign", "finding", "session", "snapshot", "target", "build_dir"), _TEXT
                 ),
+                "no_rumble": {"type": "boolean"},
                 "no_audio": {"type": "boolean"},
                 "no_virtual_clock": {"type": "boolean"},
                 "from": {
@@ -283,7 +293,7 @@ TOOLS = [
             "additionalProperties": False,
             "properties": {
                 "players": PLAYERS,
-                "resolution": RESOLUTION,
+                **mcp_typed.DISPLAY,
                 "no_audio": {"type": "boolean"},
                 "no_virtual_clock": {"type": "boolean"},
                 "target": _TEXT,
@@ -313,7 +323,10 @@ TOOLS = [
                 "session": _TEXT,
                 "commands": {**_TEXTS, "minItems": 1},
                 "note": {"type": "string"},
-                "stage": {**_TEXT, "description": "Use access for prerequisite moves outside the requested test."},
+                "stage": {
+                    **_TEXT,
+                    "description": "Use access for prerequisite moves outside the requested test.",
+                },
                 "burst": {"type": "integer", "minimum": 1, "maximum": 12},
                 "each": {"type": "boolean"},
                 "stop_on_change": {
@@ -340,7 +353,10 @@ TOOLS = [
                 "pad": {"type": "integer", "minimum": 1, "maximum": 4, "default": 1},
                 "session": _TEXT,
                 "controls": {**_TEXTS, "minItems": 1},
-                "stage": {**_TEXT, "description": "Use access for probes outside the requested test."},
+                "stage": {
+                    **_TEXT,
+                    "description": "Use access for probes outside the requested test.",
+                },
                 "hold": {"type": "integer", "minimum": 1, "maximum": 120},
                 "rest": {"type": "integer", "minimum": 0, "maximum": 180},
                 "stop_on_change": {"type": "boolean"},
@@ -478,6 +494,37 @@ TOOLS = [
 ]
 
 
+for _tool, _actions in (("live_console", ["suspend"]), ("live_pad", ["disconnect", "reconnect"])):
+    _pad = _tool == "live_pad"
+    TOOLS.append(
+        {
+            "name": _tool,
+            "description": (
+                "Disconnect or reconnect a virtual pad. Use with_suspend on disconnect to reconnect on resume."
+                if _pad
+                else "Simulate console Home suspend and return, with real elapsed time by default."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "session": _TEXT,
+                    "action": {"type": "string", "enum": _actions},
+                    "seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 120},
+                    "pause_clock": {"type": "boolean"},
+                    **(
+                        {
+                            "pad": {"type": "integer", "minimum": 1, "maximum": 4},
+                            "with_suspend": {"type": "boolean"},
+                        }
+                        if _pad
+                        else {}
+                    ),
+                },
+                "required": ["session", "action", *(["pad"] if _pad else [])],
+            },
+        }
+    )
 TOOLS.extend(mcp_typed.TOOLS)
 TYPED = {tool["name"] for tool in mcp_typed.TOOLS}
 VALIDATORS = mcp_schema.validators(TOOLS)
@@ -534,6 +581,8 @@ def dispatch_tool(name: str, args: dict, access: Access | None = None) -> dict:
             Path(args["campaign"]),
             args["name"],
             count=args.get("count", 1),
+            corrupt_save=args.get("corrupt_save"),
+            **{k: args[k] for k in ("no_rumble", "cap_height", "performance_mode") if k in args},
             players=args.get("players"),
             resolution=args.get("resolution"),
             no_audio=bool(args.get("no_audio", False)),
@@ -541,10 +590,16 @@ def dispatch_tool(name: str, args: dict, access: Access | None = None) -> dict:
         )
     if name == "campaign_reproduce":
         return reproduce.reproduce(
-            Path(args["campaign"]), args.get("finding"), session=args.get("session"),
-            start=args.get("from"), end=args.get("to"), snapshot=args.get("snapshot"),
-            target=args.get("target"), build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
+            Path(args["campaign"]),
+            args.get("finding"),
+            session=args.get("session"),
+            start=args.get("from"),
+            end=args.get("to"),
+            snapshot=args.get("snapshot"),
+            target=args.get("target"),
+            build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
             box=args.get("box"),
+            **({"no_rumble": True} if args.get("no_rumble") else {}),
             no_audio=bool(args.get("no_audio", False)),
             no_virtual_clock=bool(args.get("no_virtual_clock", False)),
         )
@@ -620,6 +675,7 @@ def dispatch_tool(name: str, args: dict, access: Access | None = None) -> dict:
             build_dir=Path(args["build_dir"]) if args.get("build_dir") else None,
             players=args.get("players"),
             resolution=args.get("resolution"),
+            **{k: args[k] for k in ("no_rumble", "cap_height", "performance_mode") if k in args},
             no_audio=bool(args.get("no_audio", False)),
             no_virtual_clock=bool(args.get("no_virtual_clock", False)),
             replay_from=Path(args["replay_from"]) if args.get("replay_from") else None,
@@ -628,6 +684,9 @@ def dispatch_tool(name: str, args: dict, access: Access | None = None) -> dict:
             boot=args.get("boot"),
             idle_timeout=float(args.get("idle_timeout", 1200.0)),
         )
+    if name in ("live_console", "live_pad"):
+        session = Path(args.pop("session"))
+        return lifecycle_session(session, {"op": args.pop("action"), **args})
     if name == "live_act":
         return act_session(
             Path(args["session"]),
@@ -698,7 +757,7 @@ def _content(name: str, payload: dict, access: Access | None = None) -> list[dic
         key = next((k for k in ("sheet", "strip", "screen") if payload.get(k)), None)
     elif name in ("campaign_reproduce", "campaign_branch", "campaign_snapshot", "campaign_command"):
         key = "sheet" if payload.get("sheet") else "screen"
-    elif name in ("live_start", "campaign_resume"):
+    elif name in ("live_start", "campaign_resume", "live_console", "live_pad"):
         key = "screen"
     elif name == "campaign_look":
         key = "image"

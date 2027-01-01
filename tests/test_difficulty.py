@@ -91,6 +91,21 @@ def test_preflight_runs_nothing(camp, options, match):
     assert not (camp / "difficulty").exists()
 
 
+@pytest.mark.parametrize("window", [None, (1, 2)])
+def test_console_event_rejected_before_control_or_baselines(camp, monkeypatch, window):
+    folder = camp / "sessions/win"
+    trace = state.read_trace(camp, "win")
+    trace["frames"][2].update(
+        source="lifecycle", lifecycle={"op": "suspend"}, input="wait:12", ticks=42
+    )
+    trace["frames"][3]["ticks"] = 72
+    session.write_json(folder / "trace.json", trace)
+    monkeypatch.setattr(difficulty, "_trial", lambda *a, **kw: pytest.fail("Launched a trial"))
+    with pytest.raises(ValueError, match="without console events"):
+        difficulty.run(camp, attempt="A01", success_box=BOX, window=window)
+    assert not (camp / "difficulty").exists()
+
+
 def test_changed_game_and_disabled_clock_rejected(camp, game, monkeypatch):
     monkeypatch.setenv("PLAYTEST_VIRTUAL_CLOCK", "0")
     with pytest.raises(ValueError, match="virtual clock"):

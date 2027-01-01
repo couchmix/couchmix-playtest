@@ -66,6 +66,32 @@ def parse_resolution(value: str | tuple[int, int] | list[int] | None = None) -> 
     raise ValueError("Choose resolution 540p (960x540) or 1080p (1920x1080)")
 
 
+def display_options(resolution=None, cap_height=None, performance_mode=False, *, recorded=None):
+    """Resolve console output and the smaller game surface independently."""
+    previous = recorded or {}
+    if performance_mode:
+        if cap_height not in (None, 720):
+            raise ValueError("Performance mode uses a 720 pixel cap")
+        cap_height = 720
+    # Choosing an output explicitly also lets an operator remove a recorded cap.
+    if resolution is None:
+        resolution = previous.get("resolution")
+        if cap_height is None:
+            cap_height = previous.get("cap_height")
+        elif resolution is None or (
+            type(cap_height) is int and cap_height >= parse_resolution(resolution)[1]
+        ):
+            resolution = "1080p"
+    size = parse_resolution(resolution)
+    if cap_height is not None and (
+        type(cap_height) is not int or not 120 <= cap_height <= 4320 or cap_height >= size[1]
+    ):
+        raise ValueError(
+            f"Use a cap height between 120 and 4320 below the {size[1]}p output height"
+        )
+    return size, cap_height
+
+
 @dataclass(frozen=True, init=False)
 class Step:
     """A timed chord. Omitted pads are neutral. Pad 0 is a pending all= request."""

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from playtester import briefing, goals, state, verdicts
+from playtester import briefing, goals, report, state, verdicts
 from playtester.campaign import init_campaign
 from playtester.campaign_report import render_campaign
 from playtester.session import write_json
@@ -40,6 +40,28 @@ def test_reports_identify_only_the_hd_session(tmp_path, pad_game_fixture, trial_
     hd_line = next(line for line in packet.splitlines() if line.startswith("- `close look`"))
     assert "1920×1080" in hd_line and f"{players}P roster" in hd_line
     assert packet.count("1920×1080") == 1 and "960×540" not in packet
+
+
+def test_report_explains_console_events_and_save_damage():
+    row = {
+        "source": "lifecycle",
+        "input": "wait:12",
+        "ticks": 12,
+        "lifecycle": {"op": "suspend", "seconds": 3},
+    }
+    trace = {
+        "runtime": {"backend": "couchmix", "resolution": [1920, 1080], "cap_height": 720},
+        "corrupt_save": {"mode": "truncate"},
+        "frames": [{"ticks": 0, "source": "boot"}, row],
+    }
+    summary = {"readback": "evdev", "unstable_intervals": 0, "verified_intervals": 1}
+    for text in (
+        report.input_evidence(summary, trace),
+        "\n".join(verdicts._facts({"trial": trace})),
+    ):
+        assert "game capped at 720p" in text
+        assert "assisted · damaged save (truncate)" in text
+    assert "console suspend (3 s, clock advancing)" in report.phrase(row)
 
 
 def test_legacy_campaign_has_no_inspection_section(tmp_path, game, trial_factory):

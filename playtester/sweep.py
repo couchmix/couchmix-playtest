@@ -19,6 +19,8 @@ def _variant(trial, number, command):
     if number is None:
         number = len(frames)
         frames.append({})
+    if frames[number].get("lifecycle"):
+        raise ValueError("Choose a controller move outside a console event")
     frames[number]["input"] = str(command)
     # check_sweep compares the preceding screen, and the result shows the immediate
     # response. Without a freeze either could be an earlier picture from the film.
@@ -56,7 +58,16 @@ def alternatives(trial, game, number, commands):
 
 
 def sweep(
-    game, source, out, number, holds=None, *, commands=None, no_audio=False, no_virtual_clock=False
+    game,
+    source,
+    out,
+    number,
+    holds=None,
+    *,
+    commands=None,
+    no_audio=False,
+    no_virtual_clock=False,
+    no_rumble=False,
 ):
     trial = load_trace(source)
     replay_actions(trial, game)
@@ -86,6 +97,8 @@ def sweep(
         "trials": [],
     }
     options = {"no_audio": True} if no_audio else {}
+    if no_rumble:
+        options["no_rumble"] = True
     if no_virtual_clock:
         options["no_virtual_clock"] = True
     for label, variant in cases:

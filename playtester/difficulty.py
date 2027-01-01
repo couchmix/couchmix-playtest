@@ -241,6 +241,7 @@ def run(
     window = tuple(window) if window is not None else (start, end)
     if len(window) != 2 or not start <= window[0] < window[1] <= end:
         raise ValueError("Use a nonempty --window of frame IDs within the selected range")
+    difficulty_timing.check_events(trace, *window)
     prefix = trace["frames"][window[0]]["ticks"] / FPS
     if prefix > max_prefix_seconds and not allow_long_prefix:
         raise ValueError(

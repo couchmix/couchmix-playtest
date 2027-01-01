@@ -38,6 +38,23 @@ def shortcut(camp, start=2, end=4):
     return probe(camp, "shortcut", sessions=["sessions/test"], starts=[start], ends=[end])
 
 
+def test_console_return_can_start_a_span_without_counting_as_play(camp):
+    change_trace(camp, frame=2, source="lifecycle", input="wait:12")
+    with pytest.raises(ValueError, match="Start at"):
+        shortcut(camp)
+    change_trace(camp, frame=2, lifecycle={"op": "disconnect", "pad": 1})
+    change_trace(
+        camp, frame=4, source="lifecycle", lifecycle={"op": "reconnect", "pad": 1}, input="wait:12"
+    )
+    with pytest.raises(ValueError, match="End the probe"):
+        shortcut(camp)
+    with pytest.raises(ValueError, match="2 live gameplay"):
+        shortcut(camp, 2, 3)
+    with pytest.raises(ValueError, match="2 live gameplay"):
+        shortcut(camp, 3, 5)
+    assert shortcut(camp, 2, 5)["spans"] == [{"session": "test", "start": 2, "end": 5}]
+
+
 def test_ledger_accepts_assisted_tries_and_independent_shortcuts(camp):
     assert stress.listing(camp)["missing"] == list(stress.AXES)
     change_trace(camp, snapshot="mid-course")

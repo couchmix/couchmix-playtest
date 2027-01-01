@@ -28,6 +28,8 @@ def _assisted(
     directory: Path, rows, trace: dict, challenge: str, start: int, from_start: bool
 ) -> bool:
     """Did a named save or replay carry the player partway through this challenge?"""
+    if trace.get("corrupt_save"):
+        return True
     branch = trace.get("branched_from")
     replay_end = _branch_point(trace) if branch else 0
     # A session can spend many moves navigating after loading a partial save.

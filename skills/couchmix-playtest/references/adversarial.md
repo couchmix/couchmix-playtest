@@ -61,3 +61,23 @@ Check all three axes with `campaign stress <camp> list`. Reopen the goal before 
 ```
 
 Ask the independent reviewer to check each start, result, setup and absence reason against the game, and to flag any unreported exploit.
+
+## Optional console checks
+
+Start with a known-good save. Compare the same action before and after each change. These checks add no campaign requirements.
+
+```bash
+./playtest campaign branch <camp> dock --performance-mode
+./playtest live console <session> suspend --seconds 3
+./playtest live pad <session> disconnect 2
+./playtest live act <session> p2=a:18
+./playtest live pad <session> reconnect 2
+./playtest live act <session> p2=a:18
+./playtest campaign branch <camp> dock --corrupt-save truncate
+```
+
+- **Display.** Performance mode asks the console for a 720p game surface on 1920×1080 output. Use output pixels for HUD watches. Replays and branches inherit a saved cap. Choose `--resolution 540p` or `--resolution 1080p` alone to clear it. A new `--cap-height` keeps the recorded resolution when it fits.
+- **Home.** Suspend releases controls and mutes rumble. Engine clocks advance through the gap by default. Use `--pause-clock` with a working virtual clock to compare. Inspect the return frame, audio, errors and next move. A successful compositor request cannot prove the game received a focus notification.
+- **Pad loss.** Choose an active pad in a live session. Its virtual device stays present and neutral until reconnect. Compare the recorded `requested_input`, actual `input`, and visible response. For a single Home cycle with automatic reconnect, use `disconnect 2 --with-suspend`. MCP exposes `live_pad` and `live_console` with `session` and `action`. Cite the resulting lifecycle frame for a defect. Use gameplay frames for progress.
+- **Damaged saves.** Choose `truncate`, `garbage` or `empty`. Only the branch's private starting copy is changed. Check whether recovery warns, repairs or silently resets progress. These runs are assisted. Automatic resume skips them.
+- **Rumble.** Inspect `runtime.rumble` and `runtime.rumble_events` in the trace. Check for dropped telemetry before drawing conclusions. A five-second continuous effect is a prompt to investigate. Counters measure game requests. Physical vibration requires a hardware check. Compare with `--no-rumble` on a fresh launch.

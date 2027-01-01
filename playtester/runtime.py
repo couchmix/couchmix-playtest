@@ -27,7 +27,7 @@ from pathlib import Path
 
 from PIL import Image, ImageStat
 
-from . import audio, roster, virtual_clock
+from . import audio, lifecycle, roster, virtual_clock
 from .film import Filmer
 from .game import FPS, HEIGHT, WIDTH, Game, Step, parse_resolution
 from .proxy import CONSOLE, RUNTIME, Proxy, awaiting_read
@@ -257,11 +257,16 @@ class CouchmixRuntime:
         save_seed: Path | None = None,
         save_export: Path | None = None,
         resolution: tuple[int, int] = (WIDTH, HEIGHT),
+        cap_height: int | None = None,
         no_audio: bool = False,
+        no_rumble: bool = False,
         no_virtual_clock: bool = False,
     ):
         self.game = game
         self.no_audio = no_audio
+        self.cap_height = cap_height
+        self.no_rumble = no_rumble
+        self._final_rumble: dict | None = None
         self.audio: audio.Capture | None = None
         self.clock: virtual_clock.VirtualClock | None = None
         self.clock_stats = {
@@ -271,7 +276,10 @@ class CouchmixRuntime:
             "stop_timeouts": 0,
             "pauses": 0,
             "clocks": ["monotonic", "monotonic_raw", "boottime"],
-            "caveat": "Date.now(), CLOCK_REALTIME and display refresh can differ from nominal ticks / 60.",
+            "caveat": (
+                "frozen_ms measures process stop time, including suspends where engine clocks advance. "
+                "Date.now(), CLOCK_REALTIME and display refresh can differ from nominal ticks / 60."
+            ),
         }
         self._frozen_at = None
         self.last_virtual_ms = None
@@ -308,6 +316,36 @@ class CouchmixRuntime:
     @property
     def pad_opened(self):
         return any(self.proxy.pads_opened.values())
+
+    @property
+    def disconnected_pads(self) -> frozenset[int]:
+        pads = getattr(self.proxy, "disconnected_pads", None)
+        return frozenset(pads) if isinstance(pads, set | frozenset) else frozenset()
+
+    def effective_step(self, step: Step) -> Step:
+        """Expand all= and validate every requested chord before silencing absent pads."""
+        step = self.game.validate(step, pad_count=len(self.tokens))
+        lost = self.disconnected_pads
+        if not lost:
+            return step
+        return replace(step, pads=tuple(item for item in step.pads if item[0] not in lost))
+
+    def _rumble_control(self, command: bytes):
+        control = getattr(self.proxy, "rumble_control", None)
+        if control and not self.no_rumble:
+            control(command)
+
+    def rumble_summary(self) -> dict:
+        if self._final_rumble is not None:
+            return self._final_rumble
+        summarize = getattr(self.proxy, "rumble_summary", None)
+        report = summarize() if summarize else None
+        if isinstance(report, dict):
+            return report
+        return {
+            "rumble": {"enabled": not self.no_rumble, "available": False},
+            "rumble_events": [],
+        }
 
     def _start_compositor(self):
         for tool in ("labwc", "grim", "wlr-randr", "bwrap"):
@@ -461,6 +499,7 @@ class CouchmixRuntime:
             data_dir=str(self.work / "data"),
             web_runtime=str(self.web_runtime) if self.web_runtime else None,
             allow_software_gpu=False,
+            cap_height=self.cap_height,
             **opts,
         )
         argv, fds = self.jail.build()
@@ -602,6 +641,7 @@ class CouchmixRuntime:
                 # pause. Subtracting it would send that clock backwards.
                 self.clock_stats["stop_timeouts"] += 1
         self._frozen_at = time.monotonic()
+        self._rumble_control(b"F\n")
         self.clock_stats["stop_wait_ms"] = round(
             self.clock_stats["stop_wait_ms"] + 1000 * (self._frozen_at - started), 3
         )
@@ -614,6 +654,7 @@ class CouchmixRuntime:
         # Discover helpers while time is still stopped. Walking /proc after
         # SIGCONT would spend part of the first input holding the old state.
         pids = _descendants(self.proc.pid, self.children_fn)
+        self._rumble_control(b"U\n")
         if self.clock:
             self.clock.resume()
         resumed_at = time.monotonic()
@@ -627,6 +668,71 @@ class CouchmixRuntime:
             self.jail.proxy.set_frozen(False)
         self.frozen = False
         return resumed_at
+
+    def _toplevel(self, action: str) -> bool | None:
+        """Headless labwc has no launcher. Command success cannot prove engine focus events."""
+        if not shutil.which("wlrctl"):
+            return None
+        try:
+            result = subprocess.run(
+                ["wlrctl", "toplevel", action, "app_id:couchmix-game"],
+                env=self.wl_env,
+                check=False,
+                capture_output=True,
+                timeout=1.0,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+        return result.returncode == 0
+
+    def lifecycle(self, event: dict) -> dict:
+        """Apply a console probe between turns. The caller runs a neutral step to resume."""
+        request = lifecycle.normalize(event, len(self.tokens))
+        if not self.proc or not self.frozen:
+            raise RuntimeError("Console probes require a frozen, running session")
+        self._ensure_alive()
+        paused = self.clock is not None and self.clock.paused is not None
+        if request.get("pause_clock") and not paused:
+            raise ValueError(
+                "Paused-clock suspend needs an enabled, successfully frozen virtual clock"
+            )
+
+        op = request["op"]
+        if op == "disconnect":
+            self.proxy.disconnect(request["pad"])
+        elif op == "reconnect":
+            self.proxy.reconnect(request["pad"])
+
+        observed = {}
+        if op == "suspend" or request.get("with_suspend"):
+            # The ordinary turn boundary already froze wlproxy and SIGSTOPped
+            # the tree. Keep it stopped until the caller's recorded wait.
+            self.proxy.release_all()
+            self._rumble_control(b"M\n")
+            observed["minimize_requested"] = self._toplevel("minimize")
+            try:
+                # Expose exactly the requested gap to engine clocks. Exclude
+                # agent think time on both sides; if the stop handshake failed,
+                # leave clocks running rather than risking a backwards step.
+                advance = paused and not request["pause_clock"]
+                if advance:
+                    self.clock.resume()
+                start = time.monotonic()
+                try:
+                    self._sleep_alive(request["seconds"])
+                finally:
+                    if advance:
+                        self.clock.freeze()
+                observed["elapsed_ms"] = round((time.monotonic() - start) * 1000, 3)
+                observed["clock_paused"] = request["pause_clock"]
+                if request.get("with_suspend"):
+                    self.proxy.reconnect(request["pad"])
+            finally:
+                # The supervisor restores game focus before SIGCONT.
+                observed["focus_requested"] = self._toplevel("focus")
+
+        observed["disconnected_pads"] = sorted(self.disconnected_pads)
+        return {**request, "observed": observed}
 
     def _capture(self) -> Image.Image:
         result = subprocess.run(
@@ -785,7 +891,7 @@ class CouchmixRuntime:
         """Play a continuous sequence at game speed, freezing only at the end or a watch."""
         if not actions or (boot and len(actions) != 1):
             raise ValueError("A batch needs at least one command, and boot takes exactly one")
-        actions = [self.game.validate(action, pad_count=len(self.tokens)) for action in actions]
+        actions = [self.effective_step(action) for action in actions]
         burst = max(1, min(12, int(burst)))
         film = None if boot else self.film
         self.burst_frames = []
@@ -906,6 +1012,8 @@ class CouchmixRuntime:
                 self.film.close()
             forced = False
             if self.proc:
+                # Window-close and save-flush activity is outside the recorded run.
+                self._final_rumble = self.rumble_summary()
                 self._unfreeze()
                 if self.proc.poll() is None:
                     if shutil.which("wlrctl"):
@@ -984,7 +1092,9 @@ def launch(
     save_seed: Path | None = None,
     save_export: Path | None = None,
     resolution: tuple[int, int] = (WIDTH, HEIGHT),
+    cap_height: int | None = None,
     no_audio: bool = False,
+    no_rumble: bool = False,
     no_virtual_clock: bool = False,
 ):
     with (
@@ -996,7 +1106,7 @@ def launch(
             players = roster.parse(None, game)
         elif roster.parse(roster.selector(players), game) != players:
             raise ValueError('Roster does not match the game')
-        proxy = Proxy(directory, work, pad_count=len(players))
+        proxy = Proxy(directory, work, pad_count=len(players), no_rumble=no_rumble)
         stack.callback(proxy.close)
         proxy.start(game.kind)
         renderer = CouchmixRuntime(
@@ -1008,7 +1118,9 @@ def launch(
             save_seed=save_seed,
             save_export=save_export,
             resolution=resolution,
+            cap_height=cap_height,
             no_audio=no_audio,
+            no_rumble=no_rumble,
             no_virtual_clock=no_virtual_clock,
         )
         stack.callback(renderer.close)

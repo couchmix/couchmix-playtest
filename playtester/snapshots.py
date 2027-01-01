@@ -12,8 +12,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import live, resume, roster, runtime, state
-from .game import parse_resolution
+from .game import display_options
 from .session import write_json
+
+CORRUPT_MODES = ("truncate", "garbage", "empty")
+_BAD_SAVE = b"\xff\xfeCORRUPT\x00"
+_SKIP_DIRS = {"webdata", "shader_cache", "vulkan", ".cache", "mesa_shader_cache", "logs"}
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 
@@ -165,6 +169,12 @@ def capture(directory: Path, name: str, session: str, note: str) -> dict:
             "note": note,
             "screen": f"snapshots/{name}/screen.jpg",
         }
+        if (runtime_info := trace.get("runtime") or {}).get("cap_height") is not None:
+            info.update(
+                cap_height=runtime_info["cap_height"], resolution=runtime_info.get("resolution")
+            )
+        if trace.get("corrupt_save"):
+            info.update(corrupt_save=trace["corrupt_save"], assisted=True)
         with tempfile.TemporaryDirectory(dir=path.parent) as temp:
             stage = Path(temp) / "snapshot"
             runtime.copy_saves(seed, stage)
@@ -181,23 +191,87 @@ def capture(directory: Path, name: str, session: str, note: str) -> dict:
     return {"ok": True, "snapshot": info, "screen": str(path / "screen.jpg")}
 
 
+def _targets(stage: Path, *, web: bool):
+    """Select game files on a validated copy, never the browser profile or system caches."""
+    for part in runtime.save_parts(stage):
+        root = part / "kv" if web and part == stage / "save" else part
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(part)
+            if _SKIP_DIRS.intersection(rel.parts[:-1]) or rel.suffix.lower() == ".log":
+                continue
+            if rel.is_relative_to(".config/pulse"):
+                continue
+            yield path
+
+
+def _damage(path: Path, mode: str) -> bool:
+    size = path.stat().st_size
+    if mode == "garbage":
+        if size == len(_BAD_SAVE) and path.read_bytes() == _BAD_SAVE:
+            return False
+        path.write_bytes(_BAD_SAVE)
+    else:
+        limit = max(1, size // 2) if mode == "truncate" else 0
+        if size <= limit:
+            return False
+        with path.open("r+b") as stream:
+            stream.truncate(limit)
+    return True
+
+
+def _corrupt_seed(source: Path, destination: Path, game: dict, mode: str) -> Path:
+    """Keep the initial damaged bytes for replay, separate from the game's eventual export."""
+    info = _metadata(source, game["slug"])
+    with tempfile.TemporaryDirectory(dir=destination) as temp:
+        stage = Path(temp) / source.name
+        runtime.copy_saves(source, stage)
+        shutil.copyfile(source / "screen.jpg", stage / "screen.jpg")
+        if _fingerprint(stage, info) != info["sha256"]:
+            raise ValueError("Snapshot changed while copying the branch seed")
+        changed = sorted(
+            path.relative_to(stage).as_posix()
+            for path in _targets(stage, web=game["kind"] == "web")
+            if _damage(path, mode)
+        )
+        if not changed:
+            raise ValueError(f"No game save data can be changed by --corrupt-save {mode}")
+        info["corrupt_save"] = {"mode": mode, "files": changed, "source_sha256": info["sha256"]}
+        info["assisted"] = True
+        info["sha256"] = _fingerprint(stage, info)
+        write_json(stage / "snapshot.json", info)
+        initial = destination / "initial-save" / source.name
+        initial.parent.mkdir()
+        stage.rename(initial)
+    return initial
+
+
 def branch(
     directory: Path,
     name: str,
     *,
     count: int = 1,
+    corrupt_save: str | None = None,
     players=None,
     resolution=None,
+    cap_height=None,
+    performance_mode=False,
+    no_rumble=False,
     no_audio=False,
     no_virtual_clock=False,
 ) -> dict:
     """Start independent sessions in parallel. A failed launch stops its siblings."""
     if type(count) is not int or count < 1:
         raise ValueError("Choose a positive integer for the number of branches")
-    if resolution is not None:
-        parse_resolution(resolution)
+    if corrupt_save is not None and corrupt_save not in CORRUPT_MODES:
+        raise ValueError(f"Choose --corrupt-save from {', '.join(CORRUPT_MODES)}")
     with resume.session_lock(directory) as camp:
         seed = resolve(camp, name)
+        saved = state.load(seed, "snapshot", {})
+        size, cap_height = display_options(resolution, cap_height, performance_mode, recorded=saved)
+        if cap_height is not None:
+            resolution = size
         campaign = state.load(camp, "campaign", {})
         if players is not None:
             roster.parse(players, campaign["game"])
@@ -210,9 +284,13 @@ def branch(
                         resume.start,
                         campaign["game"],
                         path,
-                        seed,
+                        _corrupt_seed(seed, path, campaign["game"], corrupt_save)
+                        if corrupt_save
+                        else seed,
                         players=players,
                         resolution=resolution,
+                        cap_height=cap_height,
+                        no_rumble=no_rumble,
                         no_audio=no_audio,
                         no_virtual_clock=no_virtual_clock,
                     )
@@ -228,6 +306,8 @@ def branch(
                         if status and status.get("running"):
                             exc.add_note(f"Still running: {path}")
                             continue
+                    if corrupt_save and list(path.iterdir()) == [path / "initial-save"]:
+                        shutil.rmtree(path / "initial-save")
                     if not any(path.iterdir()):
                         path.rmdir()
                     elif succeeded:

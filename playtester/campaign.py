@@ -288,6 +288,10 @@ def session_inputs(trace: dict, played: list[dict]) -> dict:
         },
         "active_fps": fps,
         "resolution": list(parse_resolution(runtime.get("resolution"))),
+        "cap_height": runtime.get("cap_height"),
+        "rumble": runtime.get("rumble"),
+        "corrupt_save": trace.get("corrupt_save"),
+        "lifecycle_events": sum("lifecycle" in row for row in trace.get("frames", [])),
         "audio": runtime.get("audio") or {"captured": False, "driver": "dummy"},
     }
 
@@ -295,6 +299,8 @@ def session_inputs(trace: dict, played: list[dict]) -> dict:
 def inspection_resolution(session: dict) -> str | None:
     """Highlight non-default display sizes without changing older reports."""
     width, height = session.get("resolution") or (WIDTH, HEIGHT)
+    if session.get("cap_height"):
+        return f"{width}×{height} · game capped at {session['cap_height']}p"
     if (width, height) != (WIDTH, HEIGHT):
         return f"{width}×{height}"
     return None
@@ -349,7 +355,7 @@ def _coverage(directory, sessions, visuals):
         played = []
         ticks = 0
         for before, row in pairwise(frames):
-            if row.get("source") in REPLAYED:
+            if row.get("source") in REPLAYED or row.get("lifecycle"):
                 continue
             duration = row["ticks"] - before["ticks"]
             if state.is_access(row):
@@ -493,7 +499,9 @@ def _finding_rules(directory: Path, entry: dict):
         entry["session"] = state.session_name(directory, entry["session"])
         for frame in entry["frames"]:
             # A defect on the way to a target can be the reason the player never reached it.
-            row = state.live_frame(directory, entry["session"], frame, allow_access=True)
+            row = state.live_frame(
+                directory, entry["session"], frame, allow_access=True, allow_lifecycle=True
+            )
             if state.is_access(row):
                 entry.setdefault("access_frames", []).append(frame)
     entry["seen_in_play"] = bool(entry["session"] and entry["frames"])

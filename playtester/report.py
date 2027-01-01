@@ -11,7 +11,7 @@ from pathlib import Path
 from string import Template
 from urllib.parse import quote
 
-from . import roster
+from . import lifecycle, roster
 from .analysis import aggregate, analyze, condition, inspect_first, opening_cycle
 from .anchors import cue_responses, resolve, rule_id
 from .batching import sample_label
@@ -223,8 +223,12 @@ def input_evidence(summary, trace=None):
         kind = runtime.get("kind", "game")
         extra = f" · {runtime['web_runtime']}" if runtime.get("web_runtime") else ""
         width, height = parse_resolution(runtime.get("resolution"))
-        if (width, height) != (WIDTH, HEIGHT):
+        if (width, height) != (WIDTH, HEIGHT) or runtime.get("cap_height"):
             extra += f" · {width}×{height}"
+        if cap := runtime.get("cap_height"):
+            extra += f" · game capped at {cap}p"
+        if damage := trace.get("corrupt_save"):
+            extra += f" · assisted · damaged save ({damage['mode']})"
         pads = ", ".join(f"P{pad}" for pad in summary.get("pads", [1]))
         note = (
             f'<p class="muted">Universal Couchmix runtime ({escape(kind)}{escape(extra)}) · '
@@ -320,6 +324,7 @@ def phrase(row):
     timing = sample_label(row)
     return (
         f"{row['source'].title()} · {row['input']} · {row['ticks'] / 60:.2f} s of requested inputs"
+        + (f" · {lifecycle.describe(row['lifecycle'])}" if row.get("lifecycle") else "")
         + (f" · {timing}" if timing else "")
     )
 

@@ -25,12 +25,12 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import audio, roster, virtual_clock
+from . import audio, lifecycle, roster, virtual_clock
 from .batching import replay_groups, sample_label, stream
 from .controls import AXES, BUTTONS, PAD_PROTOCOL
 from .film import FILM_FPS, Watch, finish
 from .film import strip as film_strip
-from .game import FPS, ROOT, Game, Step, load_game, parse_resolution
+from .game import FPS, ROOT, Game, Step, display_options, load_game, parse_resolution
 from .report import render
 from .runtime import launch, validate_save_tree
 from .session import _extract_runtime_errors, replay_actions, source_id, visual_change, write_json
@@ -49,8 +49,20 @@ DEFAULT_IDLE_TIMEOUT = 1200.0
 # Inputs repeated from another recording, by a branch or by an experiment.
 REPLAYED = ("branch", "replay")
 # An act reply lists every command briefly, and leaves these to `live status` and trace.json.
-STEP_KEYS = ("frame_id", "input", "ticks", "change", "is_new_screen")
-SESSION_KEYS = ("players", "pads_live", "stalled_drops", "audio", "virtual_clock", "clock_note")
+STEP_KEYS = ("frame_id", "input", "requested_input", "ticks", "change", "is_new_screen")
+SESSION_KEYS = (
+    "players",
+    "pads_live",
+    "stalled_drops",
+    "audio",
+    "virtual_clock",
+    "clock_note",
+    "disconnected_pads",
+    "cap_height",
+    "rumble",
+    "corrupt_save",
+    "assisted",
+)
 QUIET_KEYS = ("dhash", "closest_prior_frame", "closest_hamming", "unread_bytes", "loading_ticks")
 PRIMARY_CONTROLS = (
     "a",
@@ -124,7 +136,7 @@ def live_ticks(frames: list[dict], stages: set[str] | None = None) -> int:
     """Game time the agent actually played, leaving out boot and replayed inputs."""
     total = 0
     for before, row in pairwise(frames):
-        if row.get("source") in REPLAYED:
+        if row.get("source") in REPLAYED or row.get("lifecycle"):
             continue
         if stages is not None and (row.get("stage_before") or "untagged") not in stages:
             continue
@@ -263,7 +275,7 @@ def _resolve_seed(game: Game, save_from: Path | None, replay: dict | None):
     if inherit and replay.get("save_from"):
         save_from = Path(replay["save_from"])
     if save_from is None:
-        if inherit and replay.get("snapshot"):
+        if inherit and (replay.get("snapshot") or replay.get("corrupt_save")):
             raise ValueError("Recording is missing its initial save. Supply --save-from explicitly")
         return None, {}, None
     if save_from.is_symlink():
@@ -301,6 +313,10 @@ def _resolve_seed(game: Game, save_from: Path | None, replay: dict | None):
                 info[key] = data[key]
         if not (seed / "save").is_dir() or not validate_save_tree(seed):
             raise ValueError(f"No usable save snapshot in {origin}. Supply --save-from explicitly")
+    if data.get("corrupt_save"):
+        info.update(corrupt_save=data["corrupt_save"], assisted=True)
+    if inherit and replay.get("corrupt_save") != info.get("corrupt_save"):
+        raise ValueError("Recording's corrupt save provenance changed")
     source = data.get("game")
     if source and (source.get("slug") != game.slug or source.get("device", game.device) != game.device):
         raise ValueError(f"Save at {origin} is for a different game or input device")
@@ -348,7 +364,7 @@ def _serve(config_path: Path):
         else:
             branch_actions = all_actions
 
-    size = parse_resolution(resolution)
+    size, cap_height = display_options(resolution, cfg.get("cap_height"))
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "screens").mkdir(exist_ok=True)
     (directory / "clips").mkdir(exist_ok=True)
@@ -375,6 +391,7 @@ def _serve(config_path: Path):
             "sandbox": "bwrap+seccomp+wlproxy",
             "kind": game.kind,
             "resolution": list(size),
+            "cap_height": cap_height,
             "audio": {"captured": False, "driver": "dummy"},
         },
         "controller": roster.controller(tokens),
@@ -385,7 +402,7 @@ def _serve(config_path: Path):
             "session": str(replay_from),
             "until": len(branch_actions),
         }
-    for key in ("save_from", "snapshot", "snapshot_source"):
+    for key in ("save_from", "snapshot", "snapshot_source", "corrupt_save", "assisted"):
         if key in cfg:
             trace[key] = cfg[key]
     recording = _LiveRecording(directory, trace)
@@ -417,6 +434,10 @@ def _serve(config_path: Path):
         return {
             "players": list(tokens),
             "resolution": list(size),
+            "cap_height": cap_height,
+            "disconnected_pads": sorted(getattr(renderer_ref, "disconnected_pads", ())),
+            **{k: trace[k] for k in ("corrupt_save", "assisted") if k in trace},
+            **({"rumble": trace["runtime"]["rumble"]} if "rumble" in trace["runtime"] else {}),
             "audio": trace["runtime"]["audio"],
             "virtual_clock": trace["runtime"].get("virtual_clock"),
             "clock_note": trace.get("clock_note"),
@@ -455,6 +476,8 @@ def _serve(config_path: Path):
         sample=None,
         trip=None,
         watch_config=None,
+        event=None,
+        requested=None,
     ) -> dict:
         nonlocal prev_thumb, prev_hash, elapsed, stuck_streak
         row_id = len(rows)
@@ -513,6 +536,12 @@ def _serve(config_path: Path):
             row["new_errors"] = new_errors
         if watch_config:
             row["watch_config"] = watch_config
+        if event:
+            row["lifecycle"] = event
+        if requested is not None:
+            row["requested_input"] = str(requested)
+        if getattr(renderer, "disconnected_pads", None):
+            row["disconnected_pads"] = sorted(renderer.disconnected_pads)
         if trip:
             row["watch_event"] = trip
         recording.append(row)
@@ -529,6 +558,7 @@ def _serve(config_path: Path):
             "screen": str(directory / filename),
             "strip": str(directory / strip_rel) if strip_rel else None,
             "input": row["input"],
+            **{k: row[k] for k in ("requested_input", "lifecycle") if k in row},
             "ticks": elapsed,
             "change": chg,
             "dhash": h,
@@ -544,7 +574,12 @@ def _serve(config_path: Path):
             "watch_event": trip,
         }
 
-    def take(renderer, action, source, *, cue="", stage=None):
+    def refresh(renderer):
+        roster.refresh(trace["controller"], renderer)
+        if hasattr(renderer, "rumble_summary"):
+            trace["runtime"].update(renderer.rumble_summary())
+
+    def take(renderer, action, source, *, cue="", stage=None, event=None):
         """Boot and probes require the exact screen after every input."""
         before = time.monotonic()
         extra = renderer.idle_ticks
@@ -560,8 +595,9 @@ def _serve(config_path: Path):
             virtual_ms=getattr(renderer, "last_virtual_ms", None),
             cue=cue,
             stage=stage,
+            event=event,
         )
-        roster.refresh(trace["controller"], renderer)
+        refresh(renderer)
         recording.save()
         return info
 
@@ -583,6 +619,9 @@ def _serve(config_path: Path):
         """
         results = []
         watch_config = None
+        requested = actions
+        if getattr(renderer, "disconnected_pads", None):
+            actions = [renderer.effective_step(a) for a in requested]
         if source == "live":
             watches = trace.get("watches", []) if stage != "menu" else []
             if watches or stop_on_change or stop_on_stall:
@@ -623,12 +662,15 @@ def _serve(config_path: Path):
                         sample=sample,
                         trip=None if sample else renderer.film.trip,
                         watch_config=watch_config,
+                        requested=requested[len(results)]
+                        if actions[len(results)] != requested[len(results)]
+                        else None,
                     )
                     results.append(info)
                 if results[-1]["watch_event"]:
                     break
         finally:
-            roster.refresh(trace["controller"], renderer)
+            refresh(renderer)
             recording.save()
         return results
 
@@ -640,6 +682,8 @@ def _serve(config_path: Path):
             directory,
             players=tokens,
             resolution=size,
+            **({"cap_height": cap_height} if cap_height is not None else {}),
+            **({"no_rumble": True} if cfg.get("no_rumble") else {}),
             no_audio=cfg.get("no_audio", False),
             no_virtual_clock=cfg.get("no_virtual_clock", False),
             save_seed=save_seed,
@@ -662,7 +706,12 @@ def _serve(config_path: Path):
             renderer.start_film(directory)
             if branch_actions:
                 for group in replay_groups(branch_actions, base_trace["frames"]):
-                    last_info = act(renderer, group, "branch")[-1]
+                    if event := base_trace["frames"][len(rows)].get("lifecycle"):
+                        last_info = take(
+                            renderer, group[0], "branch", event=renderer.lifecycle(event)
+                        )
+                    else:
+                        last_info = act(renderer, group, "branch")[-1]
                 # The game runs in real time, so a long replay can end up somewhere else.
                 source = base_trace["frames"][len(branch_actions)]
                 distance = (
@@ -738,6 +787,28 @@ def _serve(config_path: Path):
                                 "runtime_errors": _extract_runtime_errors(directory / "game.log"),
                                 "stats": recording.stats(),
                             }
+                        elif cmd == "lifecycle":
+                            request = lifecycle.normalize(req.get("event"), len(tokens))
+                            try:
+                                event = renderer.lifecycle(request)
+                                last = take(renderer, Step((), 12), "lifecycle", event=event)
+                            except (RuntimeError, OSError) as exc:
+                                trace["error"] = str(exc) or type(exc).__name__
+                                stopping = True
+                                raise
+                            resp = {
+                                "ok": True,
+                                **last,
+                                "stats": recording.stats(),
+                                "runtime_errors": _extract_runtime_errors(directory / "game.log"),
+                            }
+                            write_meta(
+                                ready=True,
+                                stopped=False,
+                                pad_opened=bool(renderer.pad_opened),
+                                dhash=last["dhash"],
+                                stats=resp["stats"],
+                            )
                         elif cmd == "act":
                             raw_cmds = req.get("commands") or []
                             if not raw_cmds:
@@ -794,6 +865,8 @@ def _serve(config_path: Path):
                             pad = req.get("pad", 1)
                             if type(pad) is not int or not 1 <= pad <= len(tokens):
                                 raise ValueError(f"Choose a pad from 1 to {len(tokens)}")
+                            if pad in getattr(renderer, "disconnected_pads", ()):
+                                raise ValueError(f"Reconnect pad {pad} before probing controls")
                             req_ctrls = req.get("controls")
                             if req_ctrls:
                                 probe_list = [str(c).lower() for c in req_ctrls]
@@ -896,7 +969,7 @@ def _serve(config_path: Path):
                             resp = {"ok": False, "error": f"Unknown command {cmd!r}"}
                     except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
                         resp = {"ok": False, "error": str(exc) or type(exc).__name__}
-                    if resp.get("ok") and cmd in ("status", "act", "probe"):
+                    if resp.get("ok") and cmd in ("status", "act", "probe", "lifecycle"):
                         resp.update(session_status())
                     last_activity = time.monotonic()
                     with contextlib.suppress(OSError):
@@ -915,7 +988,7 @@ def _serve(config_path: Path):
             with contextlib.suppress(OSError):
                 sock_path.unlink()
         if renderer_ref is not None:
-            roster.refresh(trace["controller"], renderer_ref)
+            refresh(renderer_ref)
         if renderer_ref and getattr(renderer_ref, "frame_summary", None):
             trace["runtime"]["frame_summary"] = renderer_ref.frame_summary
         if renderer_ref and getattr(renderer_ref, "save_status", None):
@@ -985,6 +1058,9 @@ def start_session(
     save_from: Path | None = None,
     players: int | str | None = None,
     resolution: str | tuple[int, int] | list[int] | None = None,
+    cap_height: int | None = None,
+    performance_mode: bool = False,
+    no_rumble: bool = False,
     no_audio: bool = False,
     no_virtual_clock: bool = False,
     idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
@@ -993,7 +1069,7 @@ def start_session(
     directory = directory.resolve()
     if (directory / "trace.json").exists():
         raise ValueError(f"Session directory already contains a recording: {directory}")
-    size = parse_resolution(resolution)
+    size, cap_height = display_options(resolution, cap_height, performance_mode)
     # Validate target (and optionally run build) synchronously so failures surface cleanly.
     game = load_game(
         target,
@@ -1010,8 +1086,9 @@ def start_session(
     extra_time = 0
     if replay_from:
         replay = json.loads((replay_from / "trace.json").read_text())
-        if resolution is None:
-            size = parse_resolution((replay.get("runtime") or {}).get("resolution"))
+        previous = replay.get("runtime") or {}
+        size, cap_height = display_options(resolution, cap_height, recorded=previous)
+        no_rumble = no_rumble or (previous.get("rumble") or {}).get("enabled") is False
         inherited = roster.signature(replay)
         if players is not None and tokens != inherited:
             raise ValueError("Replay must use the same players in the same order")
@@ -1023,6 +1100,11 @@ def start_session(
         if not 0 <= until < len(rows):
             raise ValueError(f"--until must be between 0 and {len(rows) - 1}")
         extra_time = 1.5 * rows[until]["ticks"] / FPS + 0.5 * until
+        extra_time += sum(
+            lifecycle.normalize(r["lifecycle"], len(tokens)).get("seconds", 0)
+            for r in rows[1 : until + 1]
+            if r.get("lifecycle")
+        )
     seed, provenance, saved_players = _resolve_seed(game, save_from, replay)
     if not replay and players is None and saved_players:
         tokens = roster.parse(roster.selector(saved_players), game)
@@ -1034,6 +1116,8 @@ def start_session(
         "players": list(tokens),
         "resolution": list(size),
         "directory": str(directory),
+        "cap_height": cap_height,
+        "no_rumble": no_rumble,
         "no_audio": no_audio,
         "no_virtual_clock": no_virtual_clock,
         "socket": str(sock_path),
@@ -1173,6 +1257,19 @@ def probe_session(
     if not resp.get("ok"):
         raise RuntimeError(resp.get("error", "Control probe failed"))
     return resp
+
+
+def lifecycle_session(directory: Path, event: dict) -> dict:
+    meta = _read_meta(directory)
+    request = lifecycle.normalize(event, len(meta.get("players") or [1]))
+    result = _send_rpc(
+        Path(meta["socket"]),
+        {"cmd": "lifecycle", "event": request},
+        timeout=180 + request.get("seconds", 0),
+    )
+    if not result.get("ok"):
+        raise RuntimeError(result.get("error", "Console event failed"))
+    return result
 
 
 def watch_session(directory: Path, specs: list[str] | None = None, *, clear: bool = False) -> dict:

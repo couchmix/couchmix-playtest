@@ -8,7 +8,7 @@ from itertools import count
 from pathlib import Path
 
 from . import live, roster, runtime, state, virtual_clock
-from .game import parse_resolution
+from .game import display_options, parse_resolution
 
 
 def has_save(directory: Path, name: str) -> bool:
@@ -68,6 +68,8 @@ def checkpoint(directory: Path, session: str, note: str) -> dict:
     """Keep this save and its descendants as the default across unrelated detours."""
     state.need_current(directory)
     name = _require_save(directory, session)
+    if state.read_trace(directory, name).get("corrupt_save"):
+        raise ValueError("A corrupt-save branch cannot be a checkpoint. Use --save-from explicitly")
     notebook = state.load(directory, "notebook", {})
     pin = {"session": name, "note": state.required(note, "where to pick up play")}
     notebook["checkpoint"] = pin
@@ -84,6 +86,7 @@ def plan(
     fresh: bool = False,
     players: int | str | None = None,
     resolution=None,
+    cap_height=None,
 ) -> dict:
     """Use the same choice in the campaign briefing and at the point of launch."""
     if fresh and save_from is not None:
@@ -103,8 +106,13 @@ def plan(
         path = root / name / "trace.json"
         return traces[name].get("created", ""), path.stat().st_mtime_ns
 
-    newest = sorted(traces, key=recorded, reverse=True)
+    # Corruption probes stay off the main route, even if the game repaired or
+    # replaced its files. An explicit --save-from can still examine that result.
+    clean = [name for name, trace in traces.items() if not trace.get("corrupt_save")]
+    newest = sorted(clean, key=recorded, reverse=True)
     pin = (state.load(directory, "notebook", {}).get("checkpoint") or {}).get("session")
+    if pin in traces and traces[pin].get("corrupt_save"):
+        pin = None
     main = roster.signature(traces[pin]) if pin in traces else roster.default(campaign)
     requested = roster.parse(players, campaign["game"]) if players is not None else main
     size = parse_resolution(resolution) if resolution is not None else None
@@ -132,6 +140,17 @@ def plan(
                 raise ValueError(
                     f"No running session for these players at resolution {size[0]}x{size[1]}. "
                     f"Use live stop on {', '.join(active)} before changing resolution."
+                )
+            active = matching
+        if cap_height is not None:
+            matching = [
+                name
+                for name in active
+                if (traces[name].get("runtime") or {}).get("cap_height") == cap_height
+            ]
+            if not matching:
+                raise ValueError(
+                    f"Use live stop on {', '.join(active)} before changing the render cap"
                 )
             active = matching
         if len(active) > 1:
@@ -224,6 +243,8 @@ def start(
     *,
     players=None,
     resolution=None,
+    cap_height=None,
+    no_rumble=False,
     no_audio=False,
     no_virtual_clock=False,
 ) -> dict:
@@ -236,6 +257,8 @@ def start(
         save_from=save_from,
         **({"players": players} if players is not None else {}),
         **({"resolution": resolution} if resolution is not None else {}),
+        **({"cap_height": cap_height} if cap_height is not None else {}),
+        **({"no_rumble": True} if no_rumble else {}),
         **({"no_audio": True} if no_audio else {}),
         **({"no_virtual_clock": True} if no_virtual_clock else {}),
     )
@@ -260,10 +283,15 @@ def resume(
     fresh: bool = False,
     players=None,
     resolution=None,
+    cap_height=None,
+    performance_mode=False,
+    no_rumble=False,
     no_audio=False,
     no_virtual_clock=False,
 ) -> dict:
     """Reattach without sending input, or reserve and launch one new session."""
+    if cap_height is not None or performance_mode:
+        resolution, cap_height = display_options(resolution, cap_height, performance_mode)
     with session_lock(directory) as folder:
         with state.locked(folder):
             campaign = state.load(folder, "campaign", {})
@@ -281,6 +309,7 @@ def resume(
                 fresh=fresh,
                 players=players,
                 resolution=resolution,
+                cap_height=cap_height,
             )
             if choice["action"] == "choose":
                 raise ValueError(choice["reason"])
@@ -289,6 +318,8 @@ def resume(
         if choice["action"] == "attach":
             result = running[name]
             active = state.read_trace(folder, name).get("runtime") or {}
+            if no_rumble and (active.get("rumble") or {}).get("enabled", True):
+                raise ValueError(f"Stop {name} before changing rumble")
             if not virtual_clock.enabled(no_virtual_clock) and (active.get("virtual_clock") or {}).get("enabled"):
                 raise ValueError(
                     f"This session uses a virtual clock. Stop {name} with live stop before resuming with --no-virtual-clock"
@@ -316,6 +347,8 @@ def resume(
                 root / name if name else None,
                 players=players,
                 resolution=resolution,
+                cap_height=cap_height,
+                no_rumble=no_rumble,
                 no_audio=no_audio,
                 no_virtual_clock=no_virtual_clock,
             )

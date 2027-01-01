@@ -125,10 +125,13 @@ def _stop(proc):
 class Proxy:
     """Private Couchmix controllers using couchmix-input's dev_input socket."""
 
-    def __init__(self, directory: Path, work: Path, *, pad_count: int = 1):
+    def __init__(self, directory: Path, work: Path, *, pad_count: int = 1, no_rumble: bool = False):
         if type(pad_count) is not int or not 1 <= pad_count <= 4:
             raise ValueError("Expected 1 to 4 pads")
         self.pad_count = pad_count
+        self.disconnected_pads: set[int] = set()
+        self.no_rumble = no_rumble
+        self.rumble_control_errors = 0
         self.pads = range(1, pad_count + 1)
         self.pads_opened = {str(pad): False for pad in self.pads}
         self.pads_live = self.pads_opened.copy()
@@ -145,7 +148,11 @@ class Proxy:
 
     def _start(self, args):
         log = self.stack.enter_context(self.log.open("ab"))
-        env = {"PATH": os.environ["PATH"], "HOME": str(self.work)}
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self.work),
+            "PLAYTEST_PAD_RUMBLE": "0" if self.no_rumble else "1",
+        }
         proc = subprocess.Popen(
             args,
             cwd=self.work,
@@ -179,6 +186,38 @@ class Proxy:
             with contextlib.suppress(OSError, RuntimeError, ValueError):
                 self._request(op, pad)
 
+    def _check_pad(self, pad: int):
+        if type(pad) is not int or pad not in self.pads:
+            raise ValueError(f"Expected a pad number in 1..{self.pad_count}")
+
+    def disconnect(self, pad: int):
+        self._check_pad(pad)
+        if pad in self.disconnected_pads:
+            raise ValueError(f"P{pad} is already disconnected")
+        # Couchmix zeroes the virtual pad and retains the same evdev device.
+        self._request("disconnect", pad)
+        self.disconnected_pads.add(pad)
+        self.rumble_control(f"M{pad}\n".encode())
+
+    def reconnect(self, pad: int):
+        self._check_pad(pad)
+        if pad not in self.disconnected_pads:
+            raise ValueError(f"P{pad} is already connected")
+        neutral = State.from_controls(())
+        try:
+            self._request("connect", pad)
+            self._request("state", pad, buttons=neutral.buttons, axes=neutral.axes)
+        except (OSError, RuntimeError, ValueError):
+            self._disconnect(pad)
+            raise
+        self.disconnected_pads.remove(pad)
+        self.rumble_control(f"C{pad}\n".encode())
+
+    def release_all(self):
+        for pad in self.pads:
+            if pad not in self.disconnected_pads:
+                self._request("release", pad)
+
     def start(self, kind: str = "native"):
         fingerprint(kind)
         self.shim_path = ensure_pad_shim()
@@ -208,18 +247,51 @@ class Proxy:
         if _line(helper, self.log, time.monotonic() + 10) != "READY":
             raise RuntimeError(f"Couchmix could not prepare evdev devices. See {self.log}")
 
-    def evdev_state(self) -> dict:
+    def _control(self, command: bytes) -> dict:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(2.0)
             conn.connect(str(self.ctl_sock))
-            conn.sendall(b"S\n")
+            conn.sendall(command)
             data = b""
             while not data.endswith(b"\n"):
                 chunk = conn.recv(4096)
                 if not chunk:
                     break
                 data += chunk
-        observed = json.loads(data)
+        response = json.loads(data)
+        if not isinstance(response, dict):
+            raise TypeError("Malformed evdev control response")
+        return response
+
+    def rumble_control(self, command: bytes):
+        """Unavailable telemetry must never strand a stopped game on shutdown."""
+        if self.no_rumble:
+            return
+        try:
+            if self._control(command).get("ok") is True:
+                return
+        except (OSError, TypeError, ValueError):
+            pass
+        self.rumble_control_errors += 1
+
+    def rumble_summary(self) -> dict:
+        try:
+            report = self._control(b"R\n")
+            if isinstance(report.get("rumble"), dict) and isinstance(
+                report.get("rumble_events"), list
+            ):
+                if self.rumble_control_errors:
+                    report["rumble"]["control_errors"] = self.rumble_control_errors
+                return report
+        except (OSError, TypeError, ValueError):
+            pass
+        return {
+            "rumble": {"enabled": not self.no_rumble, "available": False},
+            "rumble_events": [],
+        }
+
+    def evdev_state(self) -> dict:
+        observed = self._control(b"S\n")
         for key, slot in observed.items():
             self.pads_opened[key] = slot["total_opens"] > 0
             self.stalled_drops[key] = slot["stalled_drops"]
@@ -242,6 +314,10 @@ class Proxy:
         # Validate the whole segment before changing any pad. Omission releases a hold.
         states = {pad: State.from_controls(controls.get(pad, ())) for pad in self.pads}
         for pad, state in states.items():
+            # Even a neutral dev_input state implicitly reconnects a missing pad.
+            if pad in self.disconnected_pads:
+                states[pad] = State.from_controls(())
+                continue
             self._request("state", pad, buttons=state.buttons, axes=state.axes)
         return states
 

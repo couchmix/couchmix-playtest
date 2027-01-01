@@ -123,6 +123,15 @@ def _fill(rows, duration, *, stream, pads=()):
         rows.append(row)
 
 
+def check_events(trace, left, right):
+    """The picture at left is the starting state. Only later inputs can be retimed."""
+    if any(
+        "lifecycle" in row or row.get("source") == "lifecycle"
+        for row in trace["frames"][left + 1 : right + 1]
+    ):
+        raise ValueError("Choose a timing window without console events")
+
+
 def variant(trace, start, end, *, jitter, mode, window, rng, control=False, grace_ticks=0):
     """Replay through end, perturbing (start, end] or its narrower frame window.
 
@@ -134,6 +143,8 @@ def variant(trace, start, end, *, jitter, mode, window, rng, control=False, grac
         raise ValueError("Choose an attempt and window within the recorded frames")
     if mode not in ("both", "press", "release"):
         raise ValueError("Choose both, press or release for timing jitter")
+    if jitter and not control:
+        check_events(trace, left, right)
     if type(jitter) is not int or jitter < 0 or type(grace_ticks) is not int or grace_ticks < 0:
         raise ValueError("Jitter and grace must be nonnegative whole ticks")
 

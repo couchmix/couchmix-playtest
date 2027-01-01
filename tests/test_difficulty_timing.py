@@ -164,6 +164,15 @@ def test_control_silences_whole_attempt_and_grace_begins_at_nominal_end():
         assert all(row.get("sample") for row in rows[6:-1]) and not rows[-1].get("sample")
 
 
+def test_console_return_can_precede_a_timing_window_but_cannot_be_retimed():
+    trace = recording("wait:12", "a:12:8")
+    trace["frames"][1].update(source="lifecycle", lifecycle={"op": "suspend"})
+    with pytest.raises(ValueError, match="without console events"):
+        variant(trace, 0, 2, jitter=2, mode="both", window=(0, 1), rng=random.Random(1))
+    result = variant(trace, 0, 2, jitter=2, mode="both", window=(1, 2), rng=random.Random(1))
+    assert result["frames"][1] == trace["frames"][1]
+
+
 @pytest.mark.parametrize("window", [(0, 2), (1, 1), (2, 1), (2, 4)])
 def test_window_must_be_nonempty_and_within_attempt(window):
     trace = recording("a:1", "b:2", "x:3", "y:4")

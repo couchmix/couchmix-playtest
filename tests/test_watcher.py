@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from playtester import film, state, watcher
+from playtester import film, state, watch_observations, watcher
 from playtester.session import write_json
 
 
@@ -40,6 +40,47 @@ def test_listing_requires_a_current_campaign(tmp_path):
     write_json(tmp_path / "campaign.json", {"format": 1})
     with pytest.raises(ValueError, match="old format"):
         watcher.listing(tmp_path)
+
+
+def test_console_return_is_observable_but_does_not_establish_play(camp, tmp_path, monkeypatch):
+    session = camp / "sessions/private-tactic"
+    trace = state.load(session, "trace", {})
+    rows = trace["frames"]
+    event = rows[6]
+    event.update(source="lifecycle", lifecycle={"op": "suspend"}, input="wait:12")
+    event["ticks"] = rows[5]["ticks"] + 12
+    write_json(session / "trace.json", trace)
+    assert state.live_frame(camp, session.name, 6, allow_lifecycle=True) == event
+    with pytest.raises(ValueError, match="live play"):
+        state.live_frame(camp, session.name, 6)
+    assert watch_observations.frame_ids(rows, rows[5]["ticks"], event["ticks"]) == [6]
+    monkeypatch.setattr(film, "cut", lambda *a, **kw: a[3].write_bytes(b"clip"))
+    monkeypatch.setattr(watcher, "_check_media", lambda *a, **kw: False)
+    watcher.prepare(camp, out_dir=tmp_path / "good")
+    event["source"] = "branch"
+    write_json(session / "trace.json", trace)
+    assert not watch_observations.frame_ids(rows, rows[5]["ticks"], event["ticks"])
+    with pytest.raises(ValueError, match="prefix"):
+        watcher.prepare(camp, out_dir=tmp_path / "bad")
+
+
+def test_post_branch_console_event_is_included_in_film(camp, tmp_path, monkeypatch):
+    session = camp / "sessions/private-tactic"
+    trace = state.load(session, "trace", {})
+    event = trace["frames"][3]
+    event.pop("sample")
+    event.update(source="lifecycle", lifecycle={"op": "suspend"}, input="wait:12", ticks=72)
+    write_json(session / "trace.json", trace)
+    cuts = []
+
+    def cut(folder, first, last, out, **kwargs):
+        cuts.append((first, last))
+        out.write_bytes(b"video")
+
+    monkeypatch.setattr(film, "cut", cut)
+    monkeypatch.setattr(watcher, "_check_media", lambda *a, **kw: False)
+    watcher.prepare(camp, out_dir=tmp_path / "out")
+    assert cuts == [(60, 330)]
 
 
 def test_export_is_blind_and_skips_replayed_inputs(camp, tmp_path, monkeypatch):

@@ -13,16 +13,23 @@ import array
 import contextlib
 import fcntl
 import json
+import mmap
+import os
 import select
 import socket
 import struct
 import sys
 import termios
 import time
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 
 EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+EV_FF, FF_RUMBLE, FF_GAIN = 0x15, 0x50, 0x60
+_FF = struct.Struct("<IIQ6Hi")
+_MAGIC = b"PFF1"
+_COUNTER, _UPLOAD, _PLAY, _ERASE, _GAIN = range(5)
 ABS_CNT = 64
 # Matches console/input/virtualpad.py DEV_KEYS and DEV_AXES.
 KEY_NAMES = {
@@ -60,6 +67,148 @@ def _listen(path: Path) -> socket.socket:
     return server
 
 
+class Rumble:
+    """One pair of virtual motors, with the game's pauses removed from elapsed time."""
+
+    def __init__(self, slot, *, enabled=None):
+        self.pad = slot + 1
+        self.enabled = os.environ.get("PLAYTEST_PAD_RUMBLE") != "0" if enabled is None else enabled
+        self.stats = dict.fromkeys(
+            (
+                "uploads",
+                "plays",
+                "stops",
+                "zero_uploads",
+                "max_strong",
+                "max_weak",
+                "dropped_telemetry",
+            ),
+            0,
+        )
+        self.events = deque(maxlen=64)
+        self.counters = []
+        self.origin = time.monotonic_ns()
+        self.frozen = None
+        self.last = self.total = self.longest = 0
+        self.active = self.owner = self.started = self.until = None
+        self.muted = self.disconnected = False
+        self.gain = 65535
+
+    def add_counter(self, fd):
+        # Mapped size-sealed counters still report drops if a game exits with a
+        # full socket. Accept no arbitrary files, resizable mappings or unbounded fds.
+        try:
+            seals = fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL
+            if (
+                len(self.counters) < 64
+                and os.fstat(fd).st_size == 8
+                and fcntl.fcntl(fd, fcntl.F_GET_SEALS) & seals == seals
+            ):
+                self.counters.append(mmap.mmap(fd, 8, access=mmap.ACCESS_READ))
+        except (OSError, ValueError):
+            pass
+        finally:
+            os.close(fd)
+
+    def _event(self, at, op, **fields):
+        self.events.append({"pad": self.pad, "at_ms": round(at / 1e6, 3), "op": op, **fields})
+
+    def _stop(self, at, reason):
+        if self.active is not None:
+            duration = at - self.started
+            self.total += duration
+            self.longest = max(self.longest, duration)
+            self.stats["stops"] += 1
+            self._event(at, "stop", id=self.active, reason=reason)
+            self.active = self.owner = self.started = self.until = None
+
+    def _advance(self, now):
+        raw = now if self.frozen is None else self.frozen
+        self.last = max(self.last, raw - self.origin)
+        if self.until is not None and self.until <= self.last:
+            self._stop(self.until, "expired")
+        return self.last
+
+    def control(self, command, now):
+        at = self._advance(now)
+        if command == b"F" and self.frozen is None:
+            self.frozen = now
+        elif command == b"U":
+            if self.frozen is not None:
+                self.origin += now - self.frozen
+                self.frozen = None
+            self.muted = False
+        elif command == b"M":
+            self._stop(at, "suspend")
+            self.muted = True
+        elif command == f"M{self.pad}".encode():
+            self._stop(at, "disconnect")
+            self.disconnected = True
+        elif command == f"C{self.pad}".encode():
+            self.disconnected = False
+
+    def closed(self, client):
+        # Each independent evdev open has one socket. The kernel only reports
+        # EOF once all dup aliases have closed, including on process exit.
+        if self.owner is client:
+            self._stop(self._advance(time.monotonic_ns()), "close")
+
+    def observe(self, frame, client=None):
+        _, drops, timestamp, op, effect, strong, weak, length, _, value = frame
+        if op == _COUNTER or not self.enabled:
+            return
+        self.stats["dropped_telemetry"] += drops
+        at = self._advance(min(timestamp, time.monotonic_ns()))
+        owns_active = self.owner is client and self.active == effect
+        if op == _UPLOAD:
+            self.stats["uploads"] += 1
+            self._event(at, "upload", id=effect, strong=strong, weak=weak, length_ms=length)
+            if not (strong or weak):
+                self.stats["zero_uploads"] += 1
+                if owns_active:
+                    self._stop(at, "zero_upload")
+        elif op == _PLAY:
+            if not value:
+                if owns_active:
+                    self._stop(at, "explicit")
+                return
+            self.stats["plays"] += 1
+            self.stats["max_strong"] = max(self.stats["max_strong"], strong)
+            self.stats["max_weak"] = max(self.stats["max_weak"], weak)
+            running = bool(self.gain and (strong or weak) and not (self.disconnected or self.muted))
+            self._event(
+                at, "play", id=effect, strong=strong, weak=weak, length_ms=length, active=running
+            )
+            if not running:
+                if owns_active:
+                    self._stop(at, "silent")
+                return
+            if self.active is None:
+                self.started = at
+            self.active, self.owner = effect, client
+            # The console treats a zero length as play-until-stopped.
+            self.until = at + length * 1_000_000 if length else None
+        elif op == _ERASE and owns_active:
+            self._stop(at, "erase")
+        elif op == _GAIN:
+            self.gain = value
+            self._event(at, "gain", value=value)
+            if not value:
+                self._stop(at, "gain")
+
+    def summary(self, now):
+        at = self._advance(now)
+        duration = at - self.started if self.started is not None else 0
+        return {
+            **self.stats,
+            "dropped_telemetry": self.stats["dropped_telemetry"]
+            + sum(struct.unpack_from("<Q", view)[0] for view in self.counters),
+            "active_ms_total": round((self.total + duration) / 1e6, 3),
+            "longest_continuous_ms": max(self.longest, duration) // 1000 / 1000,
+            "active": self.active is not None,
+        }
+
+
 class SocketEvdev:
     """Broadcasts couchmix-input's evdev SYN_REPORT packets to jailed game clients."""
 
@@ -67,6 +216,8 @@ class SocketEvdev:
 
     def __init__(self, ipc: Path, slot: int, minor: int):
         self.minor = minor
+        self.rumble = Rumble(slot)
+        self.pending = {}
         self.meta_path = ipc / f"pad{slot}.meta"
         self.server = _listen(ipc / f"evdev{slot}.sock")
         # True only after this reader received a broadcast. A late open cannot
@@ -85,16 +236,25 @@ class SocketEvdev:
         if self.ready:
             raise RuntimeError(f"Duplicate controller {phys}")
         axes = dict(caps[3])
+        # DevPad has no physical motors, so explicitly offer the same rumble
+        # slots as a real rumble-capable VirtualPad to the game in the jail.
+        events = {0, *caps} - {EV_FF}
+        effects = 0
+        if self.rumble.enabled:
+            events.add(EV_FF)
+            effects = (1 << FF_RUMBLE) | (1 << FF_GAIN)
         blob = (
             struct.pack("<I4H", self.minor, bustype, vendor, product, version)
             + name.encode().ljust(128, b"\0")[:128]
             + phys.encode().ljust(128, b"\0")[:128]
-            + sum(1 << k for k in [0, *caps]).to_bytes(8, "little")
+            + sum(1 << k for k in events).to_bytes(8, "little")
             + sum(1 << k for k in caps[1]).to_bytes(96, "little")
             + sum(1 << k for k in axes).to_bytes(8, "little")
             + b"".join(
                 struct.pack("6i", *axes.get(code, (0, 0, 0, 0, 0, 0))) for code in range(ABS_CNT)
             )
+            + effects.to_bytes(16, "little")
+            + struct.pack("<I", 16 if effects else 0)
         )
         self.meta_path.write_bytes(blob)
         self.ready = True
@@ -121,6 +281,55 @@ class SocketEvdev:
             self.reports_sent += 1
             self._broadcast(data)
 
+    def _drain(self, client, *, final=False) -> bool:
+        """Read bounded reverse traffic, returning true on EOF or a dead socket."""
+        pending = self.pending[client]
+        # Limit live input latency. Before closing or reporting, allow up to
+        # 1 MiB (32,768 frames) even when a sender is flooding the socket.
+        for _ in range(128 if final else 4):
+            try:
+                data, ancillary, _, _ = client.recvmsg(
+                    8192, socket.CMSG_SPACE(4), socket.MSG_CMSG_CLOEXEC
+                )
+            except BlockingIOError:
+                return False
+            except OSError:
+                return True
+            for level, kind, raw in ancillary:
+                if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                    for (fd,) in struct.iter_unpack("i", raw):
+                        self.rumble.add_counter(fd)
+            if not data:
+                return True
+            pending.extend(data)
+            cursor = 0
+            while cursor + _FF.size <= len(pending):
+                start = pending.find(_MAGIC, cursor)
+                if start == -1:
+                    cursor = len(pending) - len(_MAGIC) + 1
+                    break
+                if start + _FF.size > len(pending):
+                    cursor = start
+                    break
+                self.rumble.observe(_FF.unpack_from(pending, start), client)
+                cursor = start + _FF.size
+            del pending[:cursor]
+        return False
+
+    def collect_feedback(self, *, final=False):
+        self.accept_clients()
+        for client in list(self.clients):
+            if self._drain(client, final=final):
+                self._remove(client, drained=True)
+
+    def _remove(self, client, *, drained=False):
+        if not drained:
+            self._drain(client, final=True)
+        self.rumble.closed(client)
+        del self.pending[client]
+        del self.clients[client]
+        client.close()
+
     def _broadcast(self, data: bytes):
         self.accept_clients()
         for client in list(self.clients):
@@ -133,8 +342,7 @@ class SocketEvdev:
                 pass
             except OSError:
                 self.stalled_drops += 1
-            del self.clients[client]
-            client.close()
+            self._remove(client)
 
     def _buttons(self) -> list[str]:
         pressed = [KEY_NAMES[k] for k in self.keys_down if k in KEY_NAMES]
@@ -168,8 +376,7 @@ class SocketEvdev:
                     continue
                 except OSError:
                     pass
-            del self.clients[client]
-            client.close()
+            self._remove(client)
         return drained, total
 
     def snapshot(self) -> dict:
@@ -195,6 +402,7 @@ class SocketEvdev:
                 break
             conn.setblocking(False)
             self.clients[conn] = False
+            self.pending[conn] = bytearray()
             self.total_opens += 1
 
     def close(self):
@@ -202,9 +410,10 @@ class SocketEvdev:
         pass
 
     def destroy(self):
-        for client in self.clients:
-            client.close()
-        self.clients.clear()
+        for client in list(self.clients):
+            self._remove(client)
+        for view in self.rumble.counters:
+            view.close()
         self.server.close()
 
 
@@ -230,9 +439,37 @@ class SocketPadManager:
     def snapshot(self) -> dict:
         return {str(n): pad.snapshot() for n, pad in enumerate(self.slots, 1)}
 
+    def feedback(self, command):
+        # Control boundaries, especially freeze and the last pre-shutdown
+        # summary, must include writes queued since the last service tick.
+        for pad in self.slots:
+            pad.collect_feedback(final=True)
+        now = time.monotonic_ns()
+        if command != b"R":
+            for pad in self.slots:
+                pad.rumble.control(command, now)
+            return {"ok": True}
+        pads = {str(pad.rumble.pad): pad.rumble.summary(now) for pad in self.slots}
+        total = {"enabled": self.slots[0].rumble.enabled, "pads": pads}
+        for key in (
+            "uploads",
+            "plays",
+            "stops",
+            "zero_uploads",
+            "dropped_telemetry",
+        ):
+            total[key] = sum(row[key] for row in pads.values())
+        total["active_ms_total"] = round(sum(row["active_ms_total"] for row in pads.values()), 3)
+        for key in ("max_strong", "max_weak", "longest_continuous_ms"):
+            total[key] = max(row[key] for row in pads.values())
+        if total["longest_continuous_ms"] >= 5000:
+            total["note"] = "long_continuous_rumble"
+        events = [row for pad in self.slots for row in pad.rumble.events]
+        return {"rumble": total, "rumble_events": sorted(events, key=lambda row: row["at_ms"])}
+
     def poll_sockets(self):
         for pad in self.slots:
-            pad.accept_clients()
+            pad.collect_feedback()
         while True:
             try:
                 req, _ = self.ctl.accept()
@@ -241,8 +478,9 @@ class SocketPadManager:
             with req:
                 req.settimeout(1.0)
                 with contextlib.suppress(OSError):
-                    req.recv(64)
-                    req.sendall(json.dumps(self.snapshot()).encode() + b"\n")
+                    command = req.recv(64).strip()
+                    result = self.snapshot() if command == b"S" else self.feedback(command)
+                    req.sendall(json.dumps(result).encode() + b"\n")
 
     def destroy(self):
         for pad in self.slots:

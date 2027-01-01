@@ -10,7 +10,16 @@ from pathlib import Path
 from textwrap import indent
 from urllib.parse import quote
 
-from . import attempts, audio_metrics, diagnostics, difficulty_report, scope, state, watch_report
+from . import (
+    attempts,
+    audio_metrics,
+    diagnostics,
+    difficulty_report,
+    lifecycle,
+    scope,
+    state,
+    watch_report,
+)
 from .batching import sample_label
 from .campaign import inspection_resolution, session_inputs
 from .game import FPS, ROOT
@@ -110,6 +119,8 @@ def _facts(sessions: dict, directory: Path | None = None) -> list[str]:
             text += f" (drift unverified, reference was a {trace['branch_reference']})"
         if trace.get("snapshot"):
             text += f", named snapshot `{trace['snapshot']}`"
+        if damaged := trace.get("corrupt_save"):
+            text += f", assisted · damaged save ({damaged['mode']})"
         if trace.get("save_from") and Path(trace["save_from"]).name != trace.get("snapshot"):
             text += f", continues the save from {Path(trace['save_from']).name}"
         details = session_inputs(trace, live)
@@ -340,6 +351,10 @@ def packet(directory: Path) -> dict:
         if row.get("source") in REPLAYED:
             stage += " (replayed)"
         text = f"[{place}]({_link(picture, folder)}){stage} {timing} `{row['input']}`"
+        if event := row.get("lifecycle"):
+            text += f" · {lifecycle.describe(event)}"
+        if requested := row.get("requested_input"):
+            text += f" · requested `{requested}`"
         if row.get("controller") and (pads := row["controller"][0].get("pads")) and len(pads) > 1:
             delivered = [f"P{p}" for p, report in pads.items() if report.get("delivered")]
             text += " (pads reading during hold: " + (", ".join(delivered) or "none") + ")"

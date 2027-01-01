@@ -30,7 +30,7 @@ static atomic_int cond_clock_known;
     X(pthread_cond_signal) X(pthread_cond_broadcast) \
     X(pthread_cond_timedwait) X(pthread_cond_clockwait) X(sem_clockwait) \
     X(pthread_mutex_clocklock) X(pthread_rwlock_clockrdlock) X(pthread_rwlock_clockwrlock) \
-    X(timerfd_create) X(timerfd_settime) X(read)
+    X(timerfd_create) X(timerfd_settime) X(read) X(write)
 #define DECLARE(name) static _Atomic(__typeof__(&name)) real_##name;
 CLOCK_SYMBOLS(DECLARE)
 #undef DECLARE
@@ -52,7 +52,7 @@ static int check_cond_clock(void) {
 
 /* An earlier DSO constructor may use a pthread wait before this DSO's
  * constructor runs. Only those non-signal-safe waits need early resolution.
- * read, clocks, sleeps and timerfds have direct syscall fallbacks instead. */
+ * read, write, clocks, sleeps and timerfds have direct syscall fallbacks instead. */
 static void resolve_clock_symbols(void) {
 #define LOAD(name) real_##name = dlsym(RTLD_NEXT, #name);
     CLOCK_SYMBOLS(LOAD)

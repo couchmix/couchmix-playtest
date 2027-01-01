@@ -28,8 +28,9 @@ def _check_span(directory, span, linked):
     if type(start) is not int or type(end) is not int or not 0 <= start < end < len(frames):
         raise ValueError(f"Use 0 <= from < to <= {len(frames) - 1} for session {session}")
     # A replay can supply the starting state. Only new play supplies the outcome.
-    if frames[start].get("source") not in ("boot", "live", *REPLAYED):
-        raise ValueError("Start at a recorded live, boot or replay frame")
+    first = frames[start]
+    if not state.observed_frame(first) and first.get("source") not in ("boot", *REPLAYED):
+        raise ValueError("Start at a recorded live, console, boot or replay frame")
     if frames[end].get("source") != "live":
         raise ValueError("End the probe on a live frame")
     folder = state.session_dir(directory, session)
@@ -42,7 +43,7 @@ def _check_span(directory, span, linked):
     moves = frames[start + 1 : end + 1]
     if any(state.is_access(row) for row in moves):
         raise ValueError("Start the test after prerequisite access play")
-    if not linked and any(row.get("source") != "live" for row in moves):
+    if not linked and any(not state.observed_frame(row) for row in moves):
         raise ValueError("Start the probe after the replay and use live moves")
     # Attempts already have a minimum duration and move count, including the result.
     play = sum(scope.play_frame(row) for row in moves)

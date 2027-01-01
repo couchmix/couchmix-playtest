@@ -50,10 +50,8 @@ def expect(
     if trace.get("state") != "running" or frame != len(frames) - 1:
         raise ValueError("Predict at the current frame of a running session, before the next input")
     head = frames[frame]
-    if (
-        head.get("source") not in ("boot", "live", *REPLAYED)
-        or (head.get("sample") or {}).get("step", frame) != frame
-    ):
+    valid = state.observed_frame(head) or head.get("source") in ("boot", *REPLAYED)
+    if not valid or (head.get("sample") or {}).get("step", frame) != frame:
         raise ValueError("Use a fresh picture of the current screen, not a reused film sample")
     rows = state.load(directory, "impressions", [])
     row = {
