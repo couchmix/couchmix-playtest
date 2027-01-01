@@ -191,6 +191,7 @@ def test_failed_launch_stops_siblings(camp, monkeypatch):
     def start(target, folder, **kwargs):
         if folder.name.endswith("01"):
             raise RuntimeError("Failed to boot")
+        write_json(folder / "trace.json", {"state": "complete", "frames": [{"id": 0}]})
         return {"session": str(folder), "screen": "ready.jpg"}
 
     monkeypatch.setattr(live, "start_session", start)
@@ -201,6 +202,8 @@ def test_failed_launch_stops_siblings(camp, monkeypatch):
     with pytest.raises(RuntimeError, match="Failed to boot"):
         snapshots.branch(camp, "harbor", count=2)
     assert stopped == [camp / "sessions/session-02"]
+    assert not list((camp / "sessions").glob("session-*"))
+    assert len(list((camp / "failed-branches").glob("*/session-02/trace.json"))) == 1
     assert (snapshots.resolve(camp, "harbor") / "save/world").read_text() == "3"
 
 

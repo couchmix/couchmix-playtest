@@ -10,8 +10,8 @@ from PIL import Image
 
 from . import live, roster, snapshots, state
 from .batching import sample_label
-from .film import changed_fraction
-from .game import FPS, HEIGHT, WIDTH
+from .film import FILM_FPS, changed_fraction
+from .game import FPS, HEIGHT, WIDTH, Step, archive_path
 from .review import load_trace
 from .session import write_json
 from .visuals import SAME_SCREEN_HAMMING, dhash, hamming, make_contact_sheet
@@ -72,6 +72,35 @@ def _events(rows):
     return [{"frame": row["id"], **event} for row in rows if (event := row.get("watch_event"))]
 
 
+def _names(event):
+    return {event["name"], *event.get("also", [])} if event else set()
+
+
+def _early_watch(row, result):
+    """The same watch may stop the same input up to one film sample earlier."""
+    expected, observed = row.get("watch_event"), result.get("watch_event")
+    if not expected or _names(expected) != _names(observed):
+        return False
+    old, new = Step.parse(row["input"]), Step.parse(result["input"])
+    tolerance = FPS // FILM_FPS
+    # A shortened command must be a prefix, including the release if it began.
+    if (
+        old.pads != new.pads
+        or new.frames > old.frames
+        or (new.rest and new.frames != old.frames)
+        or not 0 < old.ticks - new.ticks <= tolerance
+    ):
+        return False
+    if "tick" in expected and "tick" in observed:
+        # Earlier watches can have shifted the replay clock. Compare elapsed
+        # ticks within this command when both clocks are recorded.
+        offset = 0
+        if "ticks" in result and "ticks" in row:
+            offset = (result["ticks"] - new.ticks) - (row["ticks"] - old.ticks)
+        return abs(observed["tick"] - expected["tick"] - offset) <= tolerance
+    return True
+
+
 def _play(run, trace, end):
     active = (None, [])
     for group, config in _groups(trace["frames"], end):
@@ -88,18 +117,12 @@ def _play(run, trace, end):
             stop_on_change=config.get("stop_on_change", False),
             stop_on_stall=config.get("stop_on_stall", False),
         )
-        # A new interrupt can shorten an input even when nothing was dropped.
-        # Continuing from there would no longer be the same replay.
-        if result.get("dropped_commands") or result["input"] != group[-1]["input"]:
-            # A repeat of the terminal interrupt can be a few ticks earlier.
-            # Report its timing and keep comparing the observed outcome.
-            event = result.get("watch_event")
-            if (
-                event
-                and result["frame_id"] == end
-                and group[-1].get("watch_event", {}).get("name") == event["name"]
-            ):
-                return None
+        last = group[-1]
+        if (
+            result.get("dropped_commands")
+            or result["frame_id"] != last["id"]
+            or (result["input"] != last["input"] and not _early_watch(last, result))
+        ):
             return f"Watch interrupted the recorded input at frame {result['frame_id']}"
     return None
 
@@ -158,11 +181,7 @@ def _signal(expected, observed, *, known=True):
 
 
 def _watch_names(events):
-    return [
-        (event["frame"], name)
-        for event in events
-        for name in sorted([event["name"], *event.get("also", [])])
-    ]
+    return [(event["frame"], name) for event in events for name in sorted(_names(event))]
 
 
 def _diagnose(folder, run, trace, replay, start, end, cited, box, interruption):
@@ -188,20 +207,29 @@ def _diagnose(folder, run, trace, replay, start, end, cited, box, interruption):
     def errors(rows):
         return sorted({error for row in rows for error in row.get("new_errors", [])})
 
-    error = _signal(errors(before), errors(after), known=not drift)
+    # Errors are collected only on a frozen screen. Ending mid-batch leaves
+    # the source log unread until a later command, even if this replay froze.
+    sampled_end = any(rows and rows[-1].get("sample") for rows in (before, after))
+    error = _signal(errors(before), errors(after), known=not drift and not sampled_end)
+    at_end = end == len(trace["frames"]) - 1
     # Old traces and shutdown messages may only have session-level attribution.
     # Show them separately rather than blaming a particular move for them.
     session_errors = _signal(
         sorted(trace.get("runtime_errors", [])),
         sorted(replay.get("runtime_errors", [])),
-        known=not drift and end == len(trace["frames"]) - 1,
+        known=not drift and at_end and "runtime_errors" in trace and "runtime_errors" in replay,
     )
-    unattributed = set(session_errors["expected"]) - set(errors(trace["frames"]))
-    if unattributed or (not trace.get("frame_errors") and session_errors["expected"]):
-        # Old logs can corroborate that an error happened somewhere in the session.
-        # Even a modern log can contain a final error after the last screenshot.
+    frame_errors = trace.get("frame_errors")
+    # With per-frame logs, messages first seen at shutdown have no bearing
+    # on earlier ranges. Old logs cannot narrow down when an error appeared.
+    unattributed = (
+        set(session_errors["expected"]) - set(errors(trace["frames"]))
+        if at_end or not frame_errors
+        else set()
+    )
+    if unattributed or (not frame_errors and session_errors["expected"]):
         error["unattributed"] = sorted(unattributed)
-        if not error["expected"] or not trace.get("frame_errors"):
+        if not error["expected"] or not frame_errors:
             error["status"] = "inconclusive"
     visual = "matched" if all(x["match"] for x in outcomes) else "different"
     if drift or any(x["match"] is None for x in outcomes):
@@ -296,8 +324,8 @@ def reproduce(
     if not target and not build_dir and not game.get("archive"):
         build_dir = Path(game["app_root"])
     target = target or game.get("archive") or game["repo"]
-    if build_dir and str(target).endswith(".tar.gz"):
-        raise ValueError("Choose a cart or an unpacked build directory")
+    if build_dir is not None:
+        archive_path(target, build_dir)  # Validate before reserving a reproduction ID.
     output = _reserve(directory)
     run = output / "replay"
     # Reuse live's validated boot, save inheritance, and controller path. Start at

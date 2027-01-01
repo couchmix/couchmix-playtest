@@ -393,9 +393,14 @@ def _serve(config_path: Path):
     elapsed = 0
     stuck_streak = 0
     stopping = False
+    starting = True
 
     def handle_sig(_signum, _frame):
         nonlocal stopping
+        if starting and not stopping:
+            stopping = True
+            # Abort blocked boot/replay promptly and unwind launch's cleanup stack.
+            raise InterruptedError("Live startup cancelled")
         stopping = True
 
     signal.signal(signal.SIGTERM, handle_sig)
@@ -655,6 +660,7 @@ def _serve(config_path: Path):
             srv.bind(str(sock_path))
             srv.listen(4)
             srv.setblocking(False)
+            starting = False
 
             write_meta(
                 ready=True,
@@ -916,6 +922,26 @@ def _serve(config_path: Path):
         )
 
 
+def _cancel_start(proc):
+    """Allow a timed-out launch to close its game, then reap any stuck subprocesses."""
+    if proc.poll() is not None:
+        return
+    with contextlib.suppress(ProcessLookupError):
+        proc.terminate()
+    try:
+        proc.wait(timeout=25)
+    except subprocess.TimeoutExpired:
+        # The private compositor and game are separate process groups.
+        from .runtime import _descendants, _import_console
+
+        jail, *_ = _import_console()
+        if proc.poll() is None:
+            for pid in reversed(_descendants(proc.pid, jail.children)):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+        proc.wait(timeout=5)
+
+
 def start_session(
     target: str | Path,
     directory: Path,
@@ -976,7 +1002,7 @@ def start_session(
         "directory": str(directory),
         "socket": str(sock_path),
         "slug": game.slug,
-        "build_dir": str(build_dir.resolve()) if build_dir else None,
+        "build_dir": str(game.app_root) if not game.archive else None,
         "brief": brief,
         "controls": controls,
         "boot": boot,
@@ -1034,8 +1060,7 @@ def start_session(
                 f"Live session daemon exited early (code {proc.returncode}): {detail}"
             )
         time.sleep(0.15)
-    with contextlib.suppress(OSError):
-        proc.terminate()
+    _cancel_start(proc)
     raise TimeoutError(f"Timed out waiting for live Couchmix session in {directory}")
 
 

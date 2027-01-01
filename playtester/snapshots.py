@@ -198,14 +198,29 @@ def branch(directory: Path, name: str, *, count: int = 1, players=None) -> dict:
                 started = [job.result() for job in jobs.values()]
         except BaseException as exc:
             # The pool has settled. A sibling can finish booting after the first failure.
-            for path, job in jobs.items():
-                if not job.cancelled() and (
-                    job.exception() is None or (path / "live.json").is_file()
-                ):
-                    try:
-                        live.stop_session(path)
-                    except (ValueError, OSError, RuntimeError) as error:
-                        exc.add_note(f"Could not stop {path}: {error}")
+            for path in destinations:
+                job = jobs.get(path)
+                succeeded = job is not None and not job.cancelled() and job.exception() is None
+                try:
+                    if succeeded or (path / "live.json").is_file():
+                        status = live.stop_session(path)
+                        if status and status.get("running"):
+                            exc.add_note(f"Still running: {path}")
+                            continue
+                    if not any(path.iterdir()):
+                        path.rmdir()
+                    elif succeeded:
+                        # A boot-only sibling was never handed to the player. Keep
+                        # its logs out of coverage, preserving any diagnostic evidence.
+                        trace = state.load(path, "trace", {})
+                        if len(trace.get("frames", [])) <= 1 and trace.get("state") == "complete":
+                            failed = camp / "failed-branches"
+                            if failed.is_symlink():
+                                raise ValueError("Failed branch storage cannot be a link")
+                            failed.mkdir(exist_ok=True)
+                            path.rename(Path(tempfile.mkdtemp(dir=failed)) / path.name)
+                except (ValueError, OSError, RuntimeError) as error:
+                    exc.add_note(f"Could not clean up {path}: {error}")
             raise
         if campaign["phase"] == "stopped-early":
             resume._clear_stop(camp, campaign.get("stopped"))

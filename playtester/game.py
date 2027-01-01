@@ -350,6 +350,16 @@ def discover_games(games_root: Path) -> dict[str, Path]:
     return found
 
 
+def archive_path(target: str | Path, build_dir: Path | None = None) -> Path | None:
+    """Detect a packed cart and reject an unpacked override before launching."""
+    path = Path(target).expanduser()
+    named = path.name.endswith((".tar.gz", ".tgz", ".tar")) and not path.is_dir()
+    packed = path.is_file() and (named or tarfile.is_tarfile(path))
+    if build_dir is not None and (named or packed):
+        raise ValueError("Choose a cart or an unpacked build directory (--dir)")
+    return path if packed else None
+
+
 def load_game(
     target: str | Path,
     *,
@@ -363,8 +373,8 @@ def load_game(
 ) -> Game:
     """Resolve any Couchmix game path, archive, or slug with zero game-specific config."""
     raw = Path(target).expanduser()
-    if raw.is_file() and (raw.name.endswith((".tar.gz", ".tgz", ".tar")) or tarfile.is_tarfile(raw)):
-        return _load_archive(raw, slug=slug, brief=brief, controls=controls, boot=boot)
+    if archive := archive_path(raw, build_dir):
+        return _load_archive(archive, slug=slug, brief=brief, controls=controls, boot=boot)
 
     if raw.is_dir():
         start = raw.resolve()

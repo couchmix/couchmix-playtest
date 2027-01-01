@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -253,3 +254,132 @@ def test_unattributed_error_cannot_be_confirmed_by_the_last_screen(recorded, rep
     info = reproduce.reproduce(camp, session="visit", start=4, end=5)
     assert info["runtime_error"]["unattributed"] == ["Shutdown crash"]
     assert info["result"] == "inconclusive"
+
+
+def test_exit_error_does_not_contaminate_an_earlier_window(recorded, replay):
+    camp, folder, trace = recorded
+    trace["runtime_errors"].append("Shutdown crash")
+    write_json(folder / "trace.json", trace)
+    info = reproduce.reproduce(camp, session="visit", start=2, end=3)
+    assert info["result"] == "matched"
+    assert info["runtime_error"]["status"] == "not observed"
+    assert "unattributed" not in info["runtime_error"]
+    assert info["session_errors"]["status"] == "inconclusive"
+
+
+@pytest.mark.parametrize("source_state", ["running", "interrupted"])
+def test_missing_session_log_cannot_establish_a_new_error(
+    recorded, replay, monkeypatch, source_state
+):
+    camp, folder, trace = recorded
+    trace["state"] = source_state
+    trace.pop("runtime_errors")
+    write_json(folder / "trace.json", trace)
+
+    def stop(run):
+        actual = state.load(run, "trace", {})
+        actual.update(state="complete", runtime_errors=["On shutdown"])
+        write_json(run / "trace.json", actual)
+
+    monkeypatch.setattr(live, "stop_session", stop)
+    info = reproduce.reproduce(camp, session="visit", start=4, end=5)
+    assert info["session_errors"]["observed"] == ["On shutdown"]
+    assert info["session_errors"]["status"] == "inconclusive"
+    assert info["runtime_error"]["status"] == "not observed"
+    assert info["result"] == "matched"
+
+
+def test_error_at_an_intermediate_film_sample_is_unattributed(recorded, replay, monkeypatch):
+    camp, _, _ = recorded
+
+    def stop(run):
+        # Freezing at move 1 makes a log line visible that the original
+        # continuous batch did not collect until move 2.
+        actual = state.load(run, "trace", {})
+        row = actual["frames"][-1]
+        row.pop("sample")
+        row["new_errors"] = ["Setup"]
+        write_json(run / "trace.json", actual)
+
+    monkeypatch.setattr(live, "stop_session", stop)
+    info = reproduce.reproduce(camp, session="visit", start=0, end=1)
+    assert info["runtime_error"]["observed"] == ["Setup"]
+    assert info["runtime_error"]["status"] == "inconclusive"
+    assert info["result"] == "inconclusive"
+
+
+@pytest.mark.parametrize("end", [4, 5])
+def test_repeat_watch_can_interrupt_a_few_ticks_early(recorded, replay, monkeypatch, end):
+    camp, _, _ = recorded
+    act = live.act_session
+
+    def early(run, commands, **opts):
+        response = act(run, commands, **opts)
+        frame = response["frame_id"]
+        if frame >= 4:
+            actual = state.load(run, "trace", {})
+            row = actual["frames"][frame]
+            row["ticks"] -= 3
+            if frame == 4:
+                # The two co-firing watches returned in the other order.
+                event = {"name": "mana", "also": ["hp"], "tick": 116}
+                row.update(input="right:20:7", watch_event=event)
+                response.update(input=row["input"], watch_event=event, ticks=row["ticks"])
+            write_json(run / "trace.json", actual)
+        return response
+
+    monkeypatch.setattr(live, "act_session", early)
+    info = reproduce.reproduce(camp, session="visit", start=2, end=end)
+    assert info["result"] == info["watch"]["status"] == "matched"
+    assert info["timing_delta_ticks"] == -3
+    assert info["visual"]["frames"][-1]["frame"] == end
+    assert not info["interruption"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"watch_event": None},
+        {"watch_event": {"name": "hp"}},
+        {"watch_event": {"name": "hp", "also": ["gold"]}},
+        {"watch_event": {"name": "hp", "also": ["mana"], "tick": 60}},
+        {"dropped_commands": ["a:5"]},
+        {"frame_id": 3},
+        {"input": "right:20:4"},
+        {"input": "right:20:11"},
+        {"input": "right:19:9"},
+        {"input": "right:28"},
+        {"input": "left:20:8"},
+    ],
+)
+def test_watch_exception_preserves_divergence_checks(recorded, replay, monkeypatch, change):
+    camp, _, trace = recorded
+    act = live.act_session
+
+    def diverged(run, commands, **opts):
+        response = act(run, commands, **opts)
+        if response["frame_id"] == 4:
+            response.update(input="right:20:8", watch_event=trace["frames"][4]["watch_event"])
+            response.update(change)
+        return response
+
+    monkeypatch.setattr(live, "act_session", diverged)
+    info = reproduce.reproduce(camp, session="visit", start=2, end=4)
+    assert info["result"] == "inconclusive" and info["drift"]
+    assert "Watch interrupted" in info["interruption"]
+
+
+@pytest.mark.parametrize("suffix", [".tar.gz", ".tgz", ".tar", ".cart"])
+def test_live_and_reproduce_reject_cart_with_build_dir(recorded, tmp_path, suffix):
+    camp, _, _ = recorded
+    cart = tmp_path / f"game{suffix}"
+    with tarfile.open(cart, "w" if suffix == ".tar" else "w:gz"):
+        pass
+    build = tmp_path / "build"
+    build.mkdir()
+    with pytest.raises(ValueError, match="--dir"):
+        live.start_session(cart, tmp_path / "run", build_dir=build)
+    with pytest.raises(ValueError, match="--dir"):
+        reproduce.reproduce(camp, "F01", target=str(cart), build_dir=build)
+    assert not (camp / "reproductions").exists()
+    assert not (tmp_path / "run").exists()

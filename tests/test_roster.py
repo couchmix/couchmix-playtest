@@ -179,7 +179,7 @@ poll()
 </script>""")
     first = tmp_path / "first"
     result = live.start_session(
-        repo, first, build_dir=repo / "web-build", boot=30, players="guest,p4"
+        repo, first, build_dir=Path("web-build"), boot=30, players="guest,p4"
     )
     try:
         assert result["pads_live"] == {"1": True, "2": True}
@@ -197,7 +197,7 @@ poll()
     assert trace["frames"][3]["input"] == "p1=a,p2=a:18:12"
     assert "both held" in json.dumps(trace["runtime_errors"])
     replay = tmp_path / "replay"
-    result = live.start_session(repo, replay, build_dir=repo / "web-build", replay_from=first)
+    result = live.start_session(repo, replay, build_dir=Path("web-build"), replay_from=first)
     try:
         assert result["players"] == ["guest", "p4"]
     finally:

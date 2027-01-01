@@ -2,8 +2,9 @@
 
 import os
 import shutil
+import signal
 import subprocess
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from PIL import Image
@@ -175,3 +176,18 @@ play()
     for directory in (second, replay):
         with Image.open(directory / "screens/002.jpg") as image:
             assert image.getpixel((330, 220)) == pytest.approx((100, 100, 150), abs=4)
+
+
+def test_start_timeout_reaps_daemon_and_separate_process_groups(monkeypatch):
+    proc = Mock(pid=101)
+    proc.poll.return_value = None
+    proc.wait.side_effect = [subprocess.TimeoutExpired("boot", 25), -9]
+    jail = Mock()
+    jail.children.side_effect = lambda pid: {101: [102], 102: [103]}.get(pid, [])
+    monkeypatch.setattr(runtime, "_import_console", lambda: (jail,))
+    kill = Mock()
+    monkeypatch.setattr(live.os, "kill", kill)
+    live._cancel_start(proc)
+    proc.terminate.assert_called_once()
+    assert kill.call_args_list == [call(pid, signal.SIGKILL) for pid in (103, 102, 101)]
+    assert proc.wait.call_count == 2
