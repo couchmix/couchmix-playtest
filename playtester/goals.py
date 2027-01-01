@@ -54,7 +54,10 @@ def _by_key(rows, key):
 
 def _isolated_pad(frame: dict, trace: dict) -> int | None:
     """Only the held segment establishes delivery. Its release is neutral on every pad."""
-    if not scope.play_frame(frame):
+    # Character selection and join prompts also respond to isolated pads. Require
+    # the player to identify gameplay before asking a reviewer to verify the actor.
+    stage = (frame.get("stage_before") or "").strip().casefold()
+    if frame.get("source") != "live" or stage not in ("play", "gameplay", "combat"):
         return None
     pads = Step.parse(frame["input"]).pads
     segments = frame.get("controller")
@@ -96,12 +99,12 @@ def _check_multiplayer(directory: Path, places, frames, update):
             update["attempts"] = [a["id"]]
             break
     else:
-        raise ValueError("Cite live play with each pad acting alone during the same 2P attempt")
+        raise ValueError("Cite each pad acting alone with --stage play during the same 2P attempt")
     if maximum > 2 and not any(
         sizes[name] == maximum and set(pads.values()) == set(range(1, maximum + 1))
         for name, pads in isolated.items()
     ):
-        raise ValueError(f"Cite live play with each pad acting alone in one {maximum}P session")
+        raise ValueError(f"Cite each pad acting alone with --stage play in one {maximum}P session")
     state.required(update["reason"], "a --reason describing who joined, HUD or viewport layout and FPS")
 
 

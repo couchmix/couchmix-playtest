@@ -82,7 +82,7 @@ Ask for “room 7 with a guest” or “the first three levels with two players.
 
 Choose multiplayer in the game and follow its prompts to join. An unqualified command drives pad 1. Omitted pads are neutral. `all=a:6:20` presses A on every pad and then releases them together. The [multiplayer guide](skills/couchmix-playtest/references/multiplayer.md) covers changing rosters, controller evidence, saves and HUD checks.
 
-New Full campaigns on multiplayer games require a completed two-player unit and a check at the maximum supported count. Cite each pad acting alone in gameplay. A multiplayer defect that prevents the check needs a linked, independently upheld finding. The report retains the gap.
+New Full campaigns on multiplayer games require a completed two-player unit and a check at the maximum supported count. Cite each pad acting alone during gameplay with `--stage play`. A multiplayer defect that prevents the check needs a linked, independently upheld finding. The report retains the gap.
 
 ### Try another route or recheck a finding
 

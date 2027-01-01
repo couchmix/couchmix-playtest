@@ -71,6 +71,8 @@ These are separate starts. Stop each session when finished. Snapshot capture sto
 
 ## Prove Full multiplayer coverage
 
+Use `--stage play` on each isolated control test during gameplay. The equivalent MCP argument is `"stage": "play"`. The gate also accepts `combat` and `gameplay`. Menu, lobby and untagged inputs cannot establish actor control.
+
 1. **Two players.** Complete a whole unit and record an unassisted win or a completed run with its score. Cite its end frame. Within that same attempt, cite at least one live gameplay frame for each pad acting alone.
 2. **Maximum players, when three or more.** Get everyone into play in one session at the advertised limit. Cite a separate live gameplay frame for each pad acting alone. Inspect joining, HUD, viewports and FPS. No additional win is required.
 3. Check the trace. `controller.pads_live` records whether the game read from each pad. The held segment of the cited move must have `delivered` true for that pad. A successful release, menu tap, replay, stale picture or simultaneous chord cannot prove independent control. The reviewer still needs to see the correct actor respond.

@@ -170,14 +170,14 @@ def test_only_cited_isolated_reads_in_one_session_and_inside_the_unit_count(camp
     goals.close(camp, "G07", "reached", at=both + max_pads, reason=NOTE)
 
 
-@pytest.mark.parametrize("defect", ["menu", "branch", "stale", "offline", "unread", "chord"])
+@pytest.mark.parametrize("defect", ["menu", "lobby", "untagged", "branch", "stale", "offline", "unread", "chord"])
 def test_reject_nonplay_and_undelivered_max_pad_even_with_live_release(camp, defect):
     record(camp, "two", 2)
     final = "p1=x,p4=y:20:40" if defect == "chord" else "p4=y:20:40"
     trace = record(camp, "four", 4, ["a:60", "p2=b:60", "p3=x:60", final])
     row = trace["frames"][4]
-    if defect == "menu":
-        row["stage_before"] = "menu"
+    if defect in ("menu", "lobby", "untagged"):
+        row["stage_before"] = None if defect == "untagged" else defect
     elif defect == "branch":
         row["source"] = "branch"
     elif defect == "stale":

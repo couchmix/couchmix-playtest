@@ -72,7 +72,7 @@ def _append_multiplayer(rows: list[dict], players: int):
         return
     text = "Finish a unit with two players. Show each pad controlling its own actor"
     text += f" at 2P and {players}P." if players > 2 else "."
-    text += " Check the HUD, viewports and FPS."
+    text += " Tag independent moves with --stage play. Check the HUD, viewports and FPS."
     rows.append(
         {"id": state.next_id(rows, "G"), "key": "multiplayer", "text": text, "status": "open"}
     )
