@@ -8,15 +8,17 @@ Set up https://github.com/couchmix/couchmix-playtest and use its skill to playte
 
 ## Features
 
-- Full playthroughs or focused tests of specific levels, bosses and mechanics
-- Solo and local multiplayer testing on Linux without a paired console
-- Saved checkpoints for exploring alternate routes
-- Recorded controller inputs for replaying bugs on new builds
-- Checks for crashes, visual glitches, confusing menus and broken missions
-- Independently reviewed findings ranked by severity
-- Screenshots of issues and gameplay clips for players to rate
-- Wins, losses and causes of failure by challenge
-- Offline HTML and Markdown reports showing test coverage and gaps
+- Full playthroughs
+- Targeted playtests
+- Local multiplayer
+- Saved checkpoints
+- Controller input replay
+- Independent bug review
+- Screenshots and clips
+- Win/loss stats
+- Offline coverage reports
+
+![Pastelle report with bug screenshots, a suggested fix, test coverage, input replay and a clip to rate](docs/pastelle-report.webp)
 
 ## Quick start
 
