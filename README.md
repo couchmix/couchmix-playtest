@@ -1,12 +1,14 @@
 # Couchmix Playtest
 
+Couchmix Playtest lets an AI agent play your native or web game with up to four virtual controllers. We draw inspiration from [Specular](https://github.com/specular-org/Specular) and [Ephyra](https://github.com/datadog-labs/ephyra).
+
 ```text
 Set up https://github.com/couchmix/couchmix-playtest and use its skill to playtest the game in this folder. Show me the report.
 ```
 
 From your game folder on Linux, paste that line into an AI agent that can run commands and view screenshots.
 
-Couchmix Playtest runs native and web games with up to four virtual controllers. The game pauses while the agent decides what to do. The offline report shows what went wrong, the screenshots and clips behind each finding, and what went untested.
+The game pauses while the agent decides what to do. The offline report shows what went wrong, the screenshots and clips behind each finding, and what went untested.
 
 ## Quick start
 
