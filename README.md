@@ -3,7 +3,8 @@
 Couchmix Playtest lets an AI agent play your native or web game with up to four virtual controllers. We draw inspiration from [Specular](https://github.com/specular-org/Specular) and [Ephyra](https://github.com/datadog-labs/ephyra).
 
 ```text
-Set up https://github.com/couchmix/couchmix-playtest and use its skill to playtest the game in this folder. Show me the report.
+Set up https://github.com/couchmix/couchmix-playtest and use its skill
+to playtest the game in this folder. Show me the report.
 ```
 
 ## Features
